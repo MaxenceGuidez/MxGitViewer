@@ -318,7 +318,7 @@ impl FilesPanel {
                     .when(!is_selected, |row| row.hover(|style| style.bg(rgb(HOVER))));
                 let base = if is_directory {
                     let glyph: &str = if is_open { "folder-open" } else { "folder" };
-                    let color: u32 = if row.is_ignored { IGNORED } else { 0xb4b8bf };
+                    let color: u32 = if row.is_ignored { IGNORED } else { FOLDER };
                     base.child(chevron(is_open)).child(icon(glyph, px(14.), rgb(color)))
                 } else {
                     base.when(!self.was_flat, |row| row.child(div().flex_none().w(px(14.)))).child(file_icon(&row.name))

@@ -138,6 +138,11 @@ impl ViewerPanel {
         });
     }
 
+    /// Looks for some words in the file on screen. Returns whether it can.
+    pub fn search(&self, cx: &mut Context<Self>) -> bool {
+        self.tabs.get(self.active).is_some_and(|tab| tab.update(cx, |tab, cx| tab.search(cx)))
+    }
+
     pub fn close_active(&mut self, cx: &mut Context<Self>) {
         self.close(self.active, cx);
     }

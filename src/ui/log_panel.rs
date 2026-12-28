@@ -80,6 +80,11 @@ impl LogPanel {
         }
     }
 
+    /// Whether the keyboard goes to this panel.
+    pub fn has_focus(&self, window: &Window, cx: &App) -> bool {
+        self.focus.contains_focused(window, cx) || self.search.focus_handle(cx).contains_focused(window, cx)
+    }
+
     pub fn focus_search(&self, window: &mut Window, cx: &mut Context<Self>) {
         self.search.update(cx, |search, cx| search.focus(window, cx));
     }

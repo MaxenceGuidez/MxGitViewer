@@ -13,9 +13,12 @@ use gpui_base::text::{CaretAffinity, CodeBlock, MarkdownExtensions, MarkdownNode
 use gpui_base::{TextView, TextViewState, TextViewStyle};
 use mx_git_viewer::git::ObjectId;
 use mx_git_viewer::git::contents::{self, Version};
+use mx_git_viewer::git::line_changes::{self, LineChange};
 use rustc_hash::FxHashMap;
+use std::cell::Cell;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
 const MAX_SIZE: usize = 2 * 1024 * 1024;
@@ -49,7 +52,8 @@ impl Source {
     pub fn read(workdir: &Path, version: &Version, commit: Option<ObjectId>) -> Result<Self> {
         let content: Vec<u8> = version.read(workdir)?;
         ensure!(content.len() <= MAX_SIZE, "This file is too large to be formatted. Its source can still be read.");
-        Ok(Self { text: String::from_utf8_lossy(&content).into_owned(), commit })
+        // pages count their places without the other half of these endings
+        Ok(Self { text: String::from_utf8_lossy(&content).replace("\r\n", "\n"), commit })
     }
 }
 
@@ -58,6 +62,148 @@ impl Source {
     pub fn edited(text: String) -> Option<Self> {
         (text.len() <= MAX_SIZE).then_some(Self { text, commit: None })
     }
+}
+
+/// Places of two versions of a text that go together.
+pub struct Twins {
+    texts: [String; 2],
+    /// Where the lines of both start.
+    starts: [Vec<usize>; 2],
+    changes: Vec<LineChange>,
+}
+
+impl Twins {
+    /// None unless there are two versions.
+    pub fn read(sources: &[Option<Source>; 2]) -> Option<Self> {
+        let [Some(before), Some(after)] = sources else { return None };
+        Some(Self::new(before.text.clone(), after.text.clone()))
+    }
+
+    fn new(before: String, after: String) -> Self {
+        let changes: Vec<LineChange> = line_changes::between(&before, &after);
+        let starts_of = |text: &str| [0].into_iter().chain(text.match_indices('\n').map(|(end, _)| end + 1)).collect();
+        Self { starts: [starts_of(&before), starts_of(&after)], texts: [before, after], changes }
+    }
+
+    /// Place in the other version of a place of this one.
+    fn across(&self, side: usize, place: usize) -> usize {
+        let other: usize = 1 - side;
+        let of = |change: &LineChange, side: usize| if side == 0 { change.before.clone() } else { change.after.clone() };
+        let end: usize = self.texts[side].len();
+        // room under the text, the same in both
+        if place > end { return self.texts[other].len() + place - end; }
+        let line: usize = self.starts[side].partition_point(|start| *start <= place) - 1;
+        let start_of = |line: usize| self.starts[other].get(line).copied().unwrap_or(self.texts[other].len());
+        let next: usize = self.changes.partition_point(|change| of(change, side).end <= line);
+        let found: usize = match self.changes.get(next).map(|change| (of(change, side), of(change, other))) {
+            Some((from, to)) if from.contains(&line) => {
+                // as far in the lines that took their place
+                let (first, last): (usize, usize) = (self.starts[side][from.start], self.starts[side].get(from.end).copied().unwrap_or(end));
+                let (start, stop): (usize, usize) = (start_of(to.start), start_of(to.end));
+                start + ((place - first) as f64 / (last - first).max(1) as f64 * (stop - start) as f64) as usize
+            }
+            _ => {
+                let shift: Option<&LineChange> = next.checked_sub(1).map(|above| &self.changes[above]);
+                let line_there: usize = shift.map_or(line, |change| line - of(change, side).end + of(change, other).end);
+                start_of(line_there) + place - self.starts[side][line]
+            }
+        };
+        self.texts[other].floor_char_boundary(found)
+    }
+}
+
+/// Moves one side of a change along with the other.
+struct Follow {
+    twins: Twins,
+    /// Side that the user scrolls.
+    leader: Cell<usize>,
+    /// Where it was when the other side was last put next to it.
+    seen: Cell<Option<ListOffset>>,
+    /// Attempts to reach a place that is out of sight.
+    tries: Cell<usize>,
+    /// Moves again only once the last move is drawn.
+    is_moving: Cell<bool>,
+}
+
+impl Follow {
+    fn new(twins: Twins) -> Rc<Self> {
+        Rc::new(Self {
+            twins,
+            leader: Cell::new(1),
+            seen: Cell::new(Some(ListOffset::default())),
+            tries: Cell::new(0),
+            is_moving: Cell::new(false),
+        })
+    }
+
+    fn lead(&self, side: usize, seen: Option<ListOffset>) {
+        if self.leader.replace(side) == side { return; }
+        self.seen.set(seen);
+    }
+
+    fn is_behind(&self, texts: &[Entity<TextViewState>; 2], cx: &App) -> bool {
+        self.seen.get() != Some(texts[self.leader.get()].read(cx).list_state().logical_scroll_top())
+    }
+
+    fn catch_up(&self, texts: &[Entity<TextViewState>; 2], cx: &mut App) {
+        self.is_moving.set(false);
+        let side: usize = self.leader.get();
+        let leader: &TextViewState = texts[side].read(cx);
+        let top: ListOffset = leader.list_state().logical_scroll_top();
+        let is_at_end: bool = leader.list_state().is_scrolled_to_end() == Some(true);
+        // the middle stays on screen on both sides, whatever the way
+        let area: gpui::Bounds<Pixels> = leader.list_state().viewport_bounds();
+        let anchor: Option<(usize, CaretAffinity, Pixels)> =
+            leader.source_offset_for_point(area.center()).and_then(|hit| {
+                let bounds: gpui::Bounds<Pixels> = leader.bounds_for_source_offset(hit.offset(), hit.affinity())?;
+                Some((self.twins.across(side, hit.offset()), hit.affinity(), bounds.top() - area.top()))
+            });
+        texts[1 - side].update(cx, |text, cx| {
+            let is_done: bool = if top == ListOffset::default() {
+                text.list_state().scroll_to(top);
+                true
+            } else if is_at_end {
+                text.list_state().scroll_to_end();
+                true
+            } else if let Some((place, affinity, height)) = anchor {
+                match text.bounds_for_source_offset(place, affinity) {
+                    Some(bounds) => {
+                        let area: gpui::Bounds<Pixels> = text.list_state().viewport_bounds();
+                        text.list_state().scroll_by(bounds.top() - area.top() - height);
+                        true
+                    }
+                    // once at the top, the place can still be just above it
+                    None if self.tries.get() % 2 == 1 => {
+                        text.list_state().scroll_by(-height);
+                        false
+                    }
+                    None => {
+                        reveal(text, place, cx);
+                        false
+                    }
+                }
+            } else {
+                false
+            };
+            // a picture may have no place at all
+            let is_done: bool = is_done || self.tries.replace(self.tries.get() + 1) >= 3;
+            if is_done {
+                self.tries.set(0);
+                self.seen.set(Some(top));
+            }
+            cx.notify();
+        });
+    }
+}
+
+/// Brings a place of the source that is out of sight to the top of its page.
+fn reveal(text: &mut TextViewState, offset: usize, cx: &mut Context<TextViewState>) {
+    let rendered = text.rendered_text();
+    let end: usize = rendered.source().len();
+    let Some(place) = rendered.range_for_source(offset.min(end)..end) else { return };
+    // coming from below, it stops at the top
+    text.list_state().scroll_to_end();
+    let _ = text.reveal_range(place.start..place.start, cx);
 }
 
 struct Page {
@@ -72,6 +218,7 @@ pub struct Pages {
     path: String,
     sides: [Option<Page>; 2],
     is_change: bool,
+    follow: Option<Rc<Follow>>,
     /// Kept, since another one parses the text again.
     extensions: MarkdownExtensions,
     /// Room of the page, known once it was drawn.
@@ -83,6 +230,7 @@ impl Pages {
         model: Entity<RepoModel>,
         path: String,
         sources: [Option<Source>; 2],
+        twins: Option<Twins>,
         is_change: bool,
         cx: &mut Context<T>,
     ) -> Self {
@@ -94,11 +242,16 @@ impl Pages {
                 _ => None,
             })
             .block_renderer("end", |_, _, _| div().h(END_GAP));
-        Self { model, path, sides, is_change, extensions, width: px(0.) }
+        Self { model, path, sides, is_change, follow: twins.map(Follow::new), extensions, width: px(0.) }
     }
 
     /// Takes other versions of the same file, without moving in the pages that go on.
-    pub fn update<T: 'static>(&mut self, sources: [Option<Source>; 2], cx: &mut Context<T>) {
+    pub fn update<T: 'static>(&mut self, sources: [Option<Source>; 2], twins: Option<Twins>, cx: &mut Context<T>) {
+        let leader: usize = self.follow.take().map_or(1, |follow| follow.leader.get());
+        self.follow = twins.map(Follow::new);
+        if let Some(follow) = &self.follow {
+            follow.lead(leader, None);
+        }
         for (side, source) in self.sides.iter_mut().zip(sources) {
             match (side.as_mut(), source) {
                 (Some(page), Some(source)) if page.commit == source.commit => {
@@ -117,7 +270,6 @@ impl Pages {
     pub fn scroll_to_source(&self, offset: usize, cx: &mut App) {
         let Some(page) = &self.sides[1] else { return };
         page.text.update(cx, |text, cx| {
-            text.set_hit_testable(true, cx);
             if offset == 0 {
                 text.list_state().scroll_to(ListOffset::default());
                 cx.notify();
@@ -128,12 +280,8 @@ impl Pages {
                 cx.notify();
                 return;
             }
-            // out of sight, so its place is not known
-            let rendered = text.rendered_text();
-            let end: usize = rendered.source().len();
-            let Some(place) = rendered.range_for_source(offset.min(end)..end) else { return };
-            text.list_state().scroll_to_end();
-            let _ = text.reveal_range(place.start..place.start, cx);
+            // its place is not known
+            reveal(text, offset, cx);
         });
     }
 
@@ -162,8 +310,36 @@ impl Pages {
         let measure: Div = div().absolute().inset_0().child(measure.size_full());
         let row: Div = div().flex().size_full();
         if !self.is_change { return row.child(self.render_side(1, None, cx).child(measure)); }
-        row.child(self.render_side(0, Some("Before"), cx).child(measure).border_r_1().border_color(rgb(BORDER)))
+        // before the texts, which keep the wheel for themselves
+        row.children(self.render_follow())
+            .child(self.render_side(0, Some("Before"), cx).child(measure).border_r_1().border_color(rgb(BORDER)))
             .child(self.render_side(1, Some("After"), cx))
+    }
+
+    /// Compares both sides once they are drawn.
+    fn render_follow(&self) -> Option<Div> {
+        let follow: Rc<Follow> = self.follow.clone()?;
+        let texts: [Entity<TextViewState>; 2] = [self.sides[0].as_ref()?.text.clone(), self.sides[1].as_ref()?.text.clone()];
+        let compare = canvas(
+            |_, _, _| (),
+            move |_, (), window, cx| {
+                let (wheeled, sides) = (follow.clone(), texts.clone());
+                window.on_mouse_event(move |event: &ScrollEvent, phase, _, cx| {
+                    if !phase.capture() { return; }
+                    let areas: [gpui::Bounds<Pixels>; 2] =
+                        sides.each_ref().map(|text| text.read(cx).list_state().viewport_bounds());
+                    if event.position.y < areas[1].top() || event.position.y > areas[1].bottom() { return; }
+                    // their margins count too
+                    let middle: Pixels = (areas[0].center().x + areas[1].center().x) / 2.;
+                    let side: usize = usize::from(event.position.x > middle);
+                    wheeled.lead(side, Some(sides[side].read(cx).list_state().logical_scroll_top()));
+                });
+                if follow.is_behind(&texts, cx) && !follow.is_moving.replace(true) {
+                    window.defer(cx, move |_, cx| follow.catch_up(&texts, cx));
+                }
+            },
+        );
+        Some(div().absolute().child(compare))
     }
 
     pub fn set_width(&mut self, width: Pixels) {
@@ -172,7 +348,7 @@ impl Pages {
 
     fn render_side<T: 'static>(&self, index: usize, title: Option<&'static str>, cx: &mut Context<T>) -> Div {
         let view: AnyElement = match &self.sides[index] {
-            Some(page) => self.render_page(page, cx),
+            Some(page) => self.render_page(index, page, cx),
             None => empty_state(if index == 0 { "New file" } else { "Deleted file" }).into_any_element(),
         };
         let header: Option<Div> = title.map(|title| {
@@ -197,7 +373,7 @@ impl Pages {
             .child(div().flex_1().min_h_0().child(view))
     }
 
-    fn render_page<T: 'static>(&self, page: &Page, cx: &mut Context<T>) -> AnyElement {
+    fn render_page<T: 'static>(&self, index: usize, page: &Page, cx: &mut Context<T>) -> AnyElement {
         let margin: Pixels = ((self.width - PAGE_WIDTH) / 2.).max(MIN_MARGIN);
         let width: Pixels = self.width;
         let scrolled: Entity<TextViewState> = page.text.clone();
@@ -214,8 +390,15 @@ impl Pages {
             .pt(px(12.))
             .text_size(PAGE_FONT_SIZE)
             .line_height(gpui::relative(1.6));
+        let dragged: Option<Rc<Follow>> = self.follow.clone();
+        let clicked: Entity<TextViewState> = page.text.clone();
         div()
             .size_full()
+            .capture_any_mouse_down(move |_, _, cx| {
+                if let Some(follow) = &dragged {
+                    follow.lead(index, Some(clicked.read(cx).list_state().logical_scroll_top()));
+                }
+            })
             // the text only scrolls by itself where it is
             .on_scroll(move |event: &ScrollEvent, window, cx| {
                 let state: &TextViewState = scrolled.read(cx);
@@ -232,7 +415,7 @@ impl Pages {
 
 impl Page {
     fn new(source: Source, cx: &mut App) -> Self {
-        let text: Entity<TextViewState> = cx.new(|cx| TextViewState::markdown(&with_end(&source.text), cx));
+        let text: Entity<TextViewState> = cx.new(|cx| TextViewState::markdown(&with_end(&source.text), cx).hit_testable(true));
         Self { commit: source.commit, text, pictures: Pictures::default() }
     }
 
@@ -458,6 +641,26 @@ mod tests {
         assert_eq!(target("C:/Windows/a.png"), None);
         assert_eq!(target("//server/share"), None);
         assert_eq!(target("100%"), Some("docs/guide/100%".to_owned()));
+    }
+
+    #[test]
+    fn places_go_together() {
+        let (before, after): (&str, &str) = ("a\nsame\nold\nend", "a\nnew\nnew\nsame\n\u{e9}t\u{e9}s\nend");
+        let twins: Twins = Twins::new(before.into(), after.into());
+        assert_eq!(twins.across(0, 0), 0);
+        // the lines that do not change
+        assert_eq!(twins.across(0, before.find("me").unwrap()), after.find("me").unwrap());
+        assert_eq!(twins.across(1, after.find("me").unwrap()), before.find("me").unwrap());
+        assert_eq!(twins.across(0, before.find("nd").unwrap()), after.find("nd").unwrap());
+        // the ones that only one side has
+        assert_eq!(twins.across(1, after.rfind("new").unwrap()), before.find("same").unwrap());
+        assert_eq!(twins.across(0, before.len() + 3), after.len() + 3);
+        for side in [0, 1] {
+            let text: &str = [before, after][side];
+            let places: Vec<usize> = (0..=text.len()).filter(|&place| text.is_char_boundary(place)).collect();
+            let found: Vec<usize> = places.iter().map(|&place| twins.across(side, place)).collect();
+            assert!(found.is_sorted() && found.iter().all(|&place| [after, before][side].is_char_boundary(place)));
+        }
     }
 
     #[test]

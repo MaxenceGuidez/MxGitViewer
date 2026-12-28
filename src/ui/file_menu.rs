@@ -3,8 +3,9 @@
 
 use super::model::{Document, ModelEvent, RepoModel, native_path};
 use super::prompt::{self, Prompt};
-use super::widgets::path_menus;
-use gpui::{App, Context, Entity, SharedString, Window, prelude::FluentBuilder as _};
+use super::theme::FOLDER;
+use super::widgets::{file_icon, icon, path_menus};
+use gpui::{AnyElement, App, Context, Entity, IntoElement as _, SharedString, Window, prelude::FluentBuilder as _, px, rgb};
 use gpui_component::menu::{PopupMenu, PopupMenuItem};
 use mx_git_viewer::filesystem::shell::{self, Copied};
 use mx_git_viewer::filesystem;
@@ -53,7 +54,7 @@ pub fn file_menu(
     let mut menu: PopupMenu = menu;
     if !is_root {
         menu = menu
-            .when(is_in_list && !is_folder, |menu| menu.item(open("Open", file.clone())))
+            .when(is_in_list && !is_folder, |menu| menu.item(open("Open", file.clone())).separator())
             .when(!is_in_list && !is_file_shown, |menu| menu.item(open("Show file", file)))
             .item(open("Show diff", diff.filter(is_elsewhere)))
             .item(entry("Show history", has_history, |model, path, _, cx| {
@@ -63,16 +64,19 @@ pub fn file_menu(
     }
     if is_in_list {
         let (made, directory): (Entity<RepoModel>, String) = (model.clone(), directory_of(path).to_owned());
+        if is_folder {
+            menu = menu
+                .submenu("New…", window, cx, move |menu, _, _| {
+                    let entry = |label: &'static str, is_folder: bool| {
+                        let (model, directory): (Entity<RepoModel>, String) = (made.clone(), directory.clone());
+                        PopupMenuItem::new(label)
+                            .on_click(move |_, window, cx| ask_new(&model, &directory, is_folder, window, cx))
+                    };
+                    menu.item(entry("File", false)).item(entry("Folder", true))
+                })
+                .separator();
+        }
         menu = menu
-            .submenu("New…", window, cx, move |menu, _, _| {
-                let entry = |label: &'static str, is_folder: bool| {
-                    let (model, directory): (Entity<RepoModel>, String) = (made.clone(), directory.clone());
-                    PopupMenuItem::new(label)
-                        .on_click(move |_, window, cx| ask_new(&model, &directory, is_folder, window, cx))
-                };
-                menu.item(entry("File", false)).item(entry("Folder", true))
-            })
-            .separator()
             .when(!is_root, |menu| {
                 menu.item(entry("Cut", is_on_disk, |model, path, _, cx| copy(model, path, true, cx)))
                     .item(entry("Copy", is_on_disk, |model, path, _, cx| copy(model, path, false, cx)))
@@ -112,11 +116,20 @@ pub fn paste(model: &Entity<RepoModel>, path: &str, cx: &mut App) {
     model.update(cx, |model, cx| model.paste_files(directory_of(path).to_owned(), cx));
 }
 
+/// Icon that a name being typed gives.
+fn icon_of(is_folder: bool) -> fn(&str) -> AnyElement {
+    match is_folder {
+        true => |_| icon("folder", px(15.), rgb(FOLDER)).into_any_element(),
+        false => |name| file_icon(name.rsplit(['/', '\\']).next().unwrap_or_default()),
+    }
+}
+
 fn ask_new(model: &Entity<RepoModel>, directory: &str, is_folder: bool, window: &mut Window, cx: &mut App) {
     let (model, directory): (Entity<RepoModel>, String) = (model.clone(), directory.to_owned());
     let title: &str = if is_folder { "New folder" } else { "New file" };
     let mut prompt: Prompt = Prompt::new(title, "Create")
         .input("Name", "")
+        .icon(icon_of(is_folder))
         .check(|name| name.split(['/', '\\']).try_for_each(filesystem::check_name));
     if !directory.is_empty() {
         prompt = prompt.message(format!("In {}", directory.trim_end_matches('/')));
@@ -133,6 +146,7 @@ pub fn ask_rename(model: &Entity<RepoModel>, path: &str, window: &mut Window, cx
     let prompt: Prompt = Prompt::new(format!("Rename {name}"), "Rename")
         .input("New name", name)
         .select(0..kept)
+        .icon(icon_of(path.ends_with('/')))
         .check(filesystem::check_name);
     let (model, path): (Entity<RepoModel>, String) = (model.clone(), path.to_owned());
     prompt::open(prompt, window, cx, move |name, _, cx| {

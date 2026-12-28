@@ -150,7 +150,10 @@ impl RepoView {
         let is_secondary: bool = keystroke.modifiers.secondary(cx);
         let is_repository: bool = self.model.read(cx).is_repository();
         match keystroke.key.as_str() {
-            "f" if is_secondary && is_repository => {
+            "f" if is_secondary => {
+                let is_in_history: bool = self.log.read(cx).has_focus(window, cx);
+                let is_searched: bool = !is_in_history && self.viewer.update(cx, |viewer, cx| viewer.search(cx));
+                if is_searched || !is_repository { return cx.stop_propagation(); }
                 update_layout(cx, |layout| layout.set_open(Panel::History, true));
                 self.log.update(cx, |log, cx| log.focus_search(window, cx));
             }

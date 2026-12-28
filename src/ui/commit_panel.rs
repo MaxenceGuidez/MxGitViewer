@@ -493,7 +493,7 @@ impl CommitPanel {
                             this.include(paths.clone(), !is_all, cx);
                         },
                     )))
-                    .child(icon("folder", px(14.), rgb(0xb4b8bf)))
+                    .child(icon("folder", px(14.), rgb(FOLDER)))
                     .child(div().truncate().child(label))
                     .child(div().flex_none().text_color(rgb(TEXT_FAINT)).child(count_label(count)))
                     .on_click(cx.listener(move |this, _, _, cx| {

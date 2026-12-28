@@ -15,6 +15,8 @@ const FUNCTION: u32 = 0x56a8f5;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Syntax {
     Plain,
+    /// Without colors, but its titles make blocks.
+    Markdown,
     /// `//` and `/* */` comments.
     CLike,
     /// `#` comments.
@@ -32,8 +34,18 @@ impl Syntax {
             | "hpp" | "cc" | "go" | "swift" | "php" | "css" | "scss" | "less" | "json" | "shader" | "hlsl" | "cginc" | "dart" => Self::CLike,
             "py" | "rb" | "sh" | "yml" | "yaml" | "toml" | "ps1" | "env" | "gitignore" | "Dockerfile" | "Makefile" | "ini" => Self::Hash,
             "html" | "xml" | "svg" | "vue" | "svelte" | "csproj" | "uxml" => Self::Markup,
+            "md" | "markdown" | "mdown" | "mkd" => Self::Markdown,
             _ => Self::Plain,
         }
+    }
+
+    pub fn is_prose(self) -> bool {
+        matches!(self, Self::Plain | Self::Markdown)
+    }
+
+    /// Marks around a comment of several lines.
+    pub fn block_comment(self) -> (&'static str, &'static str) {
+        if self == Self::Markup { ("<!--", "-->") } else { ("/*", "*/") }
     }
 
     pub fn has_blocks(self) -> bool {
@@ -94,19 +106,25 @@ impl Highlighter {
 
     pub fn line(&mut self, text: &str) -> Spans {
         let mut spans: Spans = Vec::new();
-        self.scan(text, |range, color| spans.push((range, rgb(color).into())));
+        self.scan(text, |range, color| spans.push((range, rgb(color).into())), |_, _| {});
         spans
     }
 
     /// Goes over a line that is not displayed.
     pub fn skip(&mut self, text: &str) {
-        self.scan(text, |_, _| {});
+        self.scan(text, |_, _| {}, |_, _| {});
     }
 
-    fn scan(&mut self, text: &str, mut push: impl FnMut(Range<usize>, u32)) {
+    /// Goes over the brackets of a line, by their place. The ones of its texts and comments are left out.
+    pub fn brackets(&mut self, text: &str, mut found: impl FnMut(usize, u8)) {
+        if !self.syntax.is_prose() { return self.scan(text, |_, _| {}, found); }
+        text.bytes().enumerate().filter(|(_, byte)| is_bracket(*byte)).for_each(|(place, byte)| found(place, byte));
+    }
+
+    fn scan(&mut self, text: &str, mut push: impl FnMut(Range<usize>, u32), mut bracket: impl FnMut(usize, u8)) {
         // minified lines cost a lot and nobody reads them
-        if self.syntax == Syntax::Plain || text.len() > 2_000 { return; }
-        let (open, close): (&str, &str) = if self.syntax == Syntax::Markup { ("<!--", "-->") } else { ("/*", "*/") };
+        if self.syntax.is_prose() || text.len() > 2_000 { return; }
+        let (open, close): (&str, &str) = self.syntax.block_comment();
         let bytes: &[u8] = text.as_bytes();
         let mut position: usize = 0;
         while position < bytes.len() {
@@ -166,10 +184,18 @@ impl Highlighter {
                     }
                     position = end;
                 }
+                _ if is_bracket(byte) => {
+                    bracket(position, byte);
+                    position += 1;
+                }
                 _ => position += rest.chars().next().map_or(1, char::len_utf8),
             }
         }
     }
+}
+
+fn is_bracket(byte: u8) -> bool {
+    matches!(byte, b'(' | b')' | b'[' | b']' | b'{' | b'}')
 }
 
 fn word_end(bytes: &[u8], start: usize) -> usize {

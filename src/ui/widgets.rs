@@ -302,7 +302,7 @@ pub fn file_icon(name: &str) -> AnyElement {
         "css" | "scss" | "less" => glyph("palette", 0x5aa9e6),
         "json" | "yml" | "yaml" | "toml" | "xml" | "ini" | "env" | "lock" => glyph("braces", 0xc9a75a),
         "md" | "txt" | "rst" => glyph("file-text", 0x9aa0a8),
-                "mp3" | "wav" | "ogg" => glyph("music", 0xb086e8),
+        "mp3" | "wav" | "ogg" => glyph("music", 0xb086e8),
         "ttf" | "otf" | "woff" | "woff2" => glyph("type", 0x9aa0a8),
         "sh" | "ps1" | "bat" | "cmd" => glyph("terminal", 0x73bd79),
         "sql" | "db" => glyph("database", 0xc9a75a),
@@ -320,7 +320,7 @@ pub fn file_label(change: &FileChange) -> Div {
         .child(change.file_name().to_owned())
 }
 
-/// "Open in…" and "Copy path…" submenus of files, given by their relative path. The first one is opened.
+/// "Open in…" and "Copy…" submenus of files, given by their relative path. The first one is opened.
 pub fn path_menus(
     menu: PopupMenu,
     workdir: PathBuf,
@@ -341,12 +341,12 @@ pub fn path_menus(
         menu.item(PopupMenuItem::new("Explorer").on_click(move |_, _, _| open_in_explorer(&shown)))
             .item(PopupMenuItem::new("Terminal").on_click(move |_, _, _| open_in_terminal(&entered)))
     })
-    .submenu("Copy path…", window, cx, move |menu, _, _| {
+    .submenu("Copy…", window, cx, move |menu, _, _| {
         let entry = |label: &'static str, text: &String| {
             let text: String = text.clone();
             PopupMenuItem::new(label).on_click(move |_, window, cx| copy(text.clone(), label, window, cx))
         };
-        menu.item(entry("File name", &names))
+        menu.item(entry("Name", &names))
             .item(entry("Absolute path", &absolutes))
             .item(entry("Relative path", &relatives))
     })

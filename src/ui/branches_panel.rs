@@ -150,7 +150,7 @@ impl BranchesPanel {
             let prefix: String = format!("{base}{folder}/");
             let length: usize = references[start..].iter().take_while(|(name, _, _)| name.starts_with(&prefix)).count();
             let key: String = format!("{section}/{prefix}");
-            if self.push_group(rows, depth, folder, key, Some(("folder", 0xb4b8bf)), query) {
+            if self.push_group(rows, depth, folder, key, Some(("folder", FOLDER)), query) {
                 self.push_references(rows, &references[start..start + length], &prefix, section, depth + 1, query);
             }
             start += length;

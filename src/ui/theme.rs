@@ -21,6 +21,7 @@ pub const SELECTION_INACTIVE: u32 = 0x33353b;
 pub const HOVER: u32 = 0x26282c;
 pub const CONTROL_HOVER: u32 = 0x393b40;
 pub const CONTROL_ACTIVE: u32 = 0x43454a;
+pub const FOLDER: u32 = 0xb4b8bf;
 pub const IGNORED: u32 = 0x8f7f4b;
 pub const IN_HEAD: u32 = 0x1d2336;
 pub const IN_HEAD_HOVER: u32 = 0x2d3344;

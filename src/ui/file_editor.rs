@@ -4,8 +4,9 @@ use super::diff_lines::LINE_HEIGHT;
 use super::diff_panel::END_GAP_ROWS;
 use super::highlight::{Highlighter, Spans, Syntax};
 use super::model::{Document, ModelEvent, RepoModel};
+use super::outline::{Fold, Guide, Lexer, Outline, Pair, indentation};
 use super::theme::*;
-use super::widgets::{button, icon_button, separator};
+use super::widgets::{button, icon, icon_button, separator};
 use anyhow::Result;
 use gpui::{
     AnyElement, App, AppContext as _, Bounds, Context, CursorStyle, Div, Entity, EventEmitter, Focusable as _, HighlightStyle,
@@ -13,11 +14,14 @@ use gpui::{
     Point, Render, SharedString, StatefulInteractiveElement as _, Styled as _, StyledText, Subscription, Task, Window, anchored,
     canvas, deferred, div, fill, point, prelude::FluentBuilder as _, px, relative, rgb, size,
 };
+use gpui_base::input::{DiagnosticColors, InputEditorStyle};
+use gpui_component::ActiveTheme as _;
 use gpui_component::button::ButtonVariants as _;
 use gpui_component::input::{
     Copy, Cut, Editor, EditorState, Escape, FoldRange, GutterColumn, GutterStyle, HighlightStyleResolver, InputEdit, InputEvent,
     InputHighlighter, InputHighlighterFactory, InputHit, InputHitArea, OverviewRulerDecoration,
-    OverviewRulerDecorationCollection, Paste, Redo, Rope, RopeExt as _, SelectAll, TabSize, Undo,
+    OverviewRulerDecorationCollection, Paste, Position, RangeDecoration, RangeDecorationCollection, RangeDecorationStyle, Redo,
+    Rope, RopeExt as _, SelectAll, TabSize, Undo,
 };
 use gpui_component::menu::{ContextMenuExt as _, PopupMenu};
 use mx_git_viewer::filesystem::text::{self, Fingerprint, Format, Saved, TextFile};
@@ -38,13 +42,21 @@ const SMALL_TEXT: usize = 128 * 1024;
 /// Bar of the search, drawn by the editor.
 const SEARCH_HEIGHT: Pixels = px(32.);
 /// Room for the marks, which grow under the mouse.
-const STRIP_WIDTH: Pixels = px(16.);
-/// Between a line number and its mark.
-const MARK_GAP: Pixels = px(5.);
+const STRIP_WIDTH: Pixels = px(8.);
+/// From the left of a mark to the line that separates the text.
+const MARK_INSET: Pixels = px(10.);
+/// Between that line and the text.
+const TEXT_GAP: Pixels = px(8.);
 const MARK_WIDTH: Pixels = px(4.);
 const WIDE_MARK_WIDTH: Pixels = px(8.);
 /// Half of the height of the triangle that stands for deleted lines.
 const TRIANGLE_SIDE: Pixels = px(5.);
+const GUIDE: u32 = 0x313438;
+/// Guide of the brackets at the cursor.
+const GUIDE_ACTIVE: u32 = 0xced0d6;
+const BRACKET: u32 = 0x43454a;
+/// Behind what stands for a folded block.
+const FOLDED: u32 = 0x393b40;
 
 pub enum FileEditorEvent {
     Edited,
@@ -84,6 +96,18 @@ pub struct FileEditor {
     changes: Vec<LineChange>,
     changes_task: Option<Task<()>>,
     ruler: OverviewRulerDecorationCollection,
+    /// Shared with the colors of the editor.
+    lexer: Rc<RefCell<Lexer>>,
+    outline_task: Option<Task<()>>,
+    /// Selection that `pair` was looked for.
+    selection: Range<usize>,
+    /// Brackets at the cursor.
+    pair: Option<Pair>,
+    brackets: RangeDecorationCollection,
+    /// Starts of the folded blocks.
+    folded: RangeDecorationCollection,
+    /// Length and lines of the text that they were marked in.
+    folded_in: (usize, usize),
     /// Change under the mouse.
     hovered: Option<usize>,
     /// Change whose menu is open, and where it is once the text is laid out.
@@ -91,14 +115,16 @@ pub struct FileEditor {
     menu_place: Option<Point<Pixels>>,
     top_row: usize,
     is_searching: bool,
+    /// Match that the search is at.
+    found: Option<Range<usize>>,
     _subscriptions: Vec<Subscription>,
 }
 
 impl EventEmitter<FileEditorEvent> for FileEditor {}
 
-fn highlighter_factory(path: &str) -> InputHighlighterFactory {
-    let syntax: Syntax = Syntax::of(path);
-    Rc::new(move |_| Some(Box::new(EditorHighlighter::new(syntax))))
+fn highlighter_factory(lexer: &Rc<RefCell<Lexer>>) -> InputHighlighterFactory {
+    let lexer: Rc<RefCell<Lexer>> = lexer.clone();
+    Rc::new(move |_| Some(Box::new(EditorHighlighter { lexer: lexer.clone() })))
 }
 
 impl FileEditor {
@@ -111,19 +137,23 @@ impl FileEditor {
         cx: &mut Context<Self>,
     ) -> Self {
         let indentation: Option<usize> = text::indentation(&file.text);
-        let factory: InputHighlighterFactory = highlighter_factory(&path);
+        let tab_size: usize = indentation.unwrap_or(4);
+        let lexer: Rc<RefCell<Lexer>> = Rc::new(RefCell::new(Lexer::new(Syntax::of(&path), tab_size)));
+        let factory: InputHighlighterFactory = highlighter_factory(&lexer);
         let state: Entity<EditorState> = cx.new(|cx| {
             let mut state: EditorState = EditorState::new(window, cx)
                 .soft_wrap(false)
-                .folding(false)
+                .folding(true)
                 .auto_close(false)
                 .smart_indent(false)
+                // drawn here, to follow the brackets
                 .indent_guides(false)
+                .match_brackets(false)
                 .active_line_only_when_focused(true)
                 .scroll_beyond_last_line(Some(END_GAP_ROWS))
-                .gutter_order([GutterColumn::Decorations, GutterColumn::LineNumbers])
+                .gutter_order([GutterColumn::Decorations, GutterColumn::FoldIcons, GutterColumn::LineNumbers])
                 .gutter_decorations_width(STRIP_WIDTH)
-                .tab_size(TabSize { tab_size: indentation.unwrap_or(4), hard_tabs: indentation.is_none() })
+                .tab_size(TabSize { tab_size, hard_tabs: indentation.is_none() })
                 .default_value(file.text);
             state.set_highlighter_factory(factory, cx);
             state.set_context_menu_enabled(false);
@@ -133,6 +163,13 @@ impl FileEditor {
         });
         let ruler: OverviewRulerDecorationCollection =
             state.update(cx, |state, cx| state.create_overview_ruler_decorations_collection(Vec::new(), cx));
+        let brackets: RangeDecorationCollection =
+            state.update(cx, |state, cx| state.create_range_decorations_collection(Vec::new(), cx));
+        let folded: RangeDecorationCollection = state.update(cx, |state, cx| {
+            let drawn: Rc<RefCell<Lexer>> = lexer.clone();
+            state.set_fold_placeholder_renderer(Some(Rc::new(move |row| render_folded(&drawn.borrow(), row))), cx);
+            state.create_range_decorations_collection(Vec::new(), cx)
+        });
         let subscriptions: Vec<Subscription> = vec![
             cx.subscribe(&state, |this, _, event, cx| match event {
                 InputEvent::Change => this.on_edit(cx),
@@ -149,6 +186,14 @@ impl FileEditor {
                 if this.is_searching != is_searching {
                     this.is_searching = is_searching;
                     cx.emit(FileEditorEvent::Arranged);
+                }
+                this.show_found(cx);
+                if state.read(cx).selected_range() != this.selection {
+                    this.match_brackets(cx);
+                }
+                let folds: &[FoldRange] = state.read(cx).display_map().folded_ranges();
+                if !folds.iter().map(|fold| fold.start_line).eq(this.lexer.borrow().folded.iter().copied()) {
+                    this.mark_folded(cx);
                 }
             }),
             cx.observe_window_activation(window, |this, _, cx| this.save(cx)),
@@ -178,14 +223,23 @@ impl FileEditor {
             changes: Vec::new(),
             changes_task: None,
             ruler,
+            lexer,
+            outline_task: None,
+            selection: 0..0,
+            pair: None,
+            brackets,
+            folded,
+            folded_in: (0, 0),
             hovered: None,
             opened: None,
             menu_place: None,
             top_row: 0,
             is_searching: false,
+            found: None,
             _subscriptions: subscriptions,
         };
         editor.compare(cx);
+        editor.outline_later(cx);
         editor
     }
 
@@ -208,6 +262,27 @@ impl FileEditor {
         });
     }
 
+    pub fn search(&self, cx: &mut Context<Self>) {
+        self.state.update(cx, |state, cx| state.open_search(false, cx));
+    }
+
+    /// Unfolds what hides the match that the search goes to.
+    fn show_found(&mut self, cx: &mut Context<Self>) {
+        let state: &EditorState = self.state.read(cx);
+        let session = state.search_session();
+        let found: Option<Range<usize>> = match session.is_active() {
+            true => session.matcher.current().and_then(|index| session.matcher.matched_ranges().get(index).cloned()),
+            false => None,
+        };
+        if self.found == found { return; }
+        self.found = found.clone();
+        let Some(found) = found else { return };
+        let place: Position = state.text().offset_to_position(found.start.min(state.text().len()));
+        if state.display_map().is_buffer_line_hidden(place.line as usize) {
+            self.state.update(cx, |state, cx| state.unfold_at(place, cx));
+        }
+    }
+
     /// Room that bars take over the text.
     pub fn bars_height(&self) -> Pixels {
         let conflict: Pixels = if self.is_conflicted { TOOLBAR_HEIGHT } else { px(0.) };
@@ -225,9 +300,16 @@ impl FileEditor {
 
     /// Goes on with the same file at another path.
     pub fn set_path(&mut self, path: String, cx: &mut Context<Self>) {
-        let factory: InputHighlighterFactory = highlighter_factory(&path);
-        self.state.update(cx, |state, cx| state.set_highlighter_factory(factory, cx));
+        let tab_size: usize = self.lexer.borrow().tab;
+        self.lexer = Rc::new(RefCell::new(Lexer::new(Syntax::of(&path), tab_size)));
+        let factory: InputHighlighterFactory = highlighter_factory(&self.lexer);
+        let drawn: Rc<RefCell<Lexer>> = self.lexer.clone();
+        self.state.update(cx, |state, cx| {
+            state.set_highlighter_factory(factory, cx);
+            state.set_fold_placeholder_renderer(Some(Rc::new(move |row| render_folded(&drawn.borrow(), row))), cx);
+        });
         self.path = path;
+        self.outline_later(cx);
     }
 
     fn is_edited(&self, cx: &App) -> bool {
@@ -244,6 +326,9 @@ impl FileEditor {
     fn on_edit(&mut self, cx: &mut Context<Self>) {
         self.opened = None;
         self.compare(cx);
+        self.outline_later(cx);
+        self.match_brackets(cx);
+        self.mark_folded(cx);
         cx.emit(FileEditorEvent::Edited);
         cx.notify();
         if self.is_edited(cx) {
@@ -357,6 +442,78 @@ impl FileEditor {
         true
     }
 
+    /// Finds the blocks of a large text. The ones of a small text are always up to date.
+    fn outline_later(&mut self, cx: &mut Context<Self>) {
+        self.outline_task = None;
+        let text: Rope = self.state.read(cx).text().clone();
+        if text.len() <= SMALL_TEXT { return; }
+        let (syntax, tab): (Syntax, usize) = (self.lexer.borrow().syntax, self.lexer.borrow().tab);
+        let read: Task<Outline> =
+            cx.background_executor().spawn(async move { Outline::read(&text.to_string(), syntax, tab) });
+        self.outline_task = Some(cx.spawn(async move |this, cx| {
+            let outline: Outline = read.await;
+            let _ = this.update(cx, |this, cx| {
+                let folds: Vec<FoldRange> = outline.ranges();
+                this.lexer.borrow_mut().outline = outline;
+                this.state.update(cx, |state, cx| state.apply_highlighter_fold_candidates(folds, cx));
+            });
+        }));
+    }
+
+    /// Colors what a folded block keeps of its first line. The editor draws the rest after it.
+    fn mark_folded(&mut self, cx: &mut Context<Self>) {
+        let text: &Rope = self.state.read(cx).text();
+        let (old, new): ((usize, usize), (usize, usize)) = (self.folded_in, (text.len(), text.lines_len()));
+        self.folded_in = new;
+        if old.1 == new.1 && old.0 != new.0 {
+            // the editor opens the blocks whose first line is edited
+            let rows: Vec<usize> = self.lexer.borrow().folded.clone();
+            self.state.update(cx, |state, cx| {
+                for row in rows {
+                    if !state.display_map().is_folded_at(row) {
+                        state.set_folded(row, true, cx);
+                    }
+                }
+            });
+        }
+        let state: &EditorState = self.state.read(cx);
+        let mut lexer = self.lexer.borrow_mut();
+        lexer.folded = state.display_map().folded_ranges().iter().map(|fold| fold.start_line).collect();
+        let text: &Rope = state.text();
+        let marks: Vec<RangeDecoration> = lexer
+            .folded
+            .iter()
+            .filter(|row| **row < text.lines_len())
+            .filter_map(|&row| {
+                let start: usize = text.line_start_offset(row) + lexer.outline.fold_at(row)?.open?;
+                let end: usize = text.line_end_offset(row).max(start);
+                let mark: RangeDecoration = RangeDecoration::new(start..end);
+                Some(mark.with_style(RangeDecorationStyle::Fill).with_color(rgb(FOLDED).into()))
+            })
+            .collect();
+        drop(lexer);
+        self.folded.set(marks, cx);
+        cx.notify();
+    }
+
+    fn match_brackets(&mut self, cx: &mut Context<Self>) {
+        let state: &EditorState = self.state.read(cx);
+        self.selection = state.selected_range();
+        let mut lexer = self.lexer.borrow_mut();
+        // the colors are not drawn yet
+        let is_ready: bool = lexer.text.len() == state.text().len();
+        let pair: Option<Pair> = if is_ready { lexer.pair_at(&self.selection) } else { None };
+        drop(lexer);
+        if self.pair == pair { return; }
+        self.pair = pair;
+        let of = |start: usize| {
+            RangeDecoration::new(start..start + 1).with_style(RangeDecorationStyle::Fill).with_color(rgb(BRACKET).into())
+        };
+        let brackets: Vec<RangeDecoration> = self.pair.iter().flat_map(|pair| [of(pair.open), of(pair.close)]).collect();
+        self.brackets.set(brackets, cx);
+        cx.notify();
+    }
+
     fn compare(&mut self, cx: &mut Context<Self>) {
         self.changes_task = None;
         let Some(committed) = self.committed.clone() else {
@@ -401,12 +558,12 @@ impl FileEditor {
         let state: &EditorState = self.state.read(cx);
         let hit: InputHit = state.hit_test(position)?;
         if !matches!(hit.area, InputHitArea::Gutter { column: Some(GutterColumn::Decorations), .. }) { return None; }
-        let row: usize = hit.row?;
-        let is_low: bool = state.row_bounds(row).is_some_and(|bounds| position.y >= bounds.center().y);
-        let is_there = |change: &LineChange| match change.kind() {
-            // between two lines
-            LineChangeKind::Deleted => change.after.start == row + usize::from(is_low),
-            _ => change.after.contains(&row),
+        let left: Pixels = separator_left(state)? - MARK_INSET;
+        let is_there = |change: &LineChange| {
+            let Some(mark) = mark_bounds(state, change, left) else { return false };
+            // deleted lines are between two others
+            let reach: Pixels = if change.kind() == LineChangeKind::Deleted { LINE_HEIGHT / 2. } else { px(0.) };
+            position.y >= mark.top() - reach && position.y < mark.bottom() + reach
         };
         // deleted lines have the smallest mark
         let deleted: Option<usize> = self
@@ -422,11 +579,13 @@ impl FileEditor {
         self.opened = Some(index);
         self.state.update(cx, |state, cx| {
             state.focus(window, cx);
+            let row: u32 = change.after.start as u32;
+            let was_folded: bool = state.unfold_at(Position::new(row, 0), cx);
             let visible: Range<usize> = state.visible_row_range().unwrap_or_default();
             // the menu needs room under the change
             let margin: usize = 8;
-            let is_visible: bool =
-                change.after.start >= visible.start && change.after.end.max(change.after.start) + margin <= visible.end;
+            let is_visible: bool = !was_folded
+                && change.after.start >= visible.start && change.after.end.max(change.after.start) + margin <= visible.end;
             let scroll: Point<Pixels> = state.scroll_offset();
             let position: usize = state.text().line_start_offset(change.after.start.min(state.text().lines_len().saturating_sub(1)));
             state.set_selected_range(position..position, cx);
@@ -435,7 +594,7 @@ impl FileEditor {
                 return;
             }
             let half: Pixels = state.input_bounds().size.height / 3.;
-            let top: Pixels = (LINE_HEIGHT * change.after.start as f32 - half).max(px(0.));
+            let top: Pixels = (LINE_HEIGHT * state.display_map().buffer_line_to_display_row(change.after.start) as f32 - half).max(px(0.));
             state.set_scroll_offset(point(px(0.), -top), cx);
         });
         cx.notify();
@@ -485,9 +644,21 @@ impl FileEditor {
     fn place_of_menu(&self, cx: &App) -> Option<Point<Pixels>> {
         let change: &LineChange = self.changes.get(self.opened?)?;
         let state: &EditorState = self.state.read(cx);
-        let mark: Bounds<Pixels> = mark_bounds(state, change, strip_left(state)?)?;
+        let mark: Bounds<Pixels> = mark_bounds(state, change, separator_left(state)? - MARK_INSET)?;
         let is_visible: bool = mark.bottom() > state.input_bounds().top() && mark.top() < state.input_bounds().bottom();
         is_visible.then(|| point(mark.left(), mark.bottom().min(state.input_bounds().bottom() - LINE_HEIGHT)))
+    }
+
+    /// Replaces the arrows of the editor. It goes before it, since the editor takes its style back whenever it is drawn.
+    fn render_arrows(&self) -> impl IntoElement + use<> {
+        let state: Entity<EditorState> = self.state.clone();
+        let set_style = move |area: Bounds<Pixels>, window: &mut Window, cx: &mut App| {
+            let mouse: Point<Pixels> = window.mouse_position();
+            let is_near: bool = area.contains(&mouse) && separator_left(state.read(cx)).is_some_and(|left| mouse.x < left);
+            let style: InputEditorStyle = editor_style(is_near, cx);
+            state.update(cx, |state, _| state.set_editor_style(style));
+        };
+        canvas(set_style, |_, (), _, _| ()).absolute().size_full()
     }
 
     fn render_marks(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -499,7 +670,7 @@ impl FileEditor {
                 let state: &EditorState = this.state.read(cx);
                 let hovered: Option<Bounds<Pixels>> = this
                     .hovered
-                    .and_then(|index| mark_bounds(state, this.changes.get(index)?, strip_left(state)?));
+                    .and_then(|index| mark_bounds(state, this.changes.get(index)?, separator_left(state)? - MARK_INSET));
                 let place: Option<Point<Pixels>> = this.place_of_menu(cx);
                 if place != this.menu_place {
                     let editor: Entity<Self> = editor.clone();
@@ -512,16 +683,18 @@ impl FileEditor {
                 }
                 hovered.map(|bounds| window.insert_hitbox(bounds, HitboxBehavior::Normal))
             },
-            move |_, hitbox, window, cx| {
+            move |whole, hitbox, window, cx| {
                 if let Some(hitbox) = hitbox {
                     window.set_cursor_style(CursorStyle::PointingHand, &hitbox);
                 }
                 let this: &Self = drawn.read(cx);
                 let state: &EditorState = this.state.read(cx);
-                let Some(left) = strip_left(state) else { return };
+                let Some(left) = separator_left(state) else { return };
                 let area: Bounds<Pixels> = state.input_bounds();
+                window.paint_quad(fill(Bounds::new(point(left, whole.top()), size(px(1.), whole.size.height)), rgb(GUIDE)));
+                this.paint_guides(state, left, window);
                 for (index, change) in this.changes.iter().enumerate() {
-                    let Some(bounds) = mark_bounds(state, change, left) else { continue };
+                    let Some(bounds) = mark_bounds(state, change, left - MARK_INSET) else { continue };
                     let is_wide: bool = this.hovered == Some(index) || this.opened == Some(index);
                     paint_mark(change.kind(), bounds, is_wide, area, window);
                 }
@@ -529,6 +702,53 @@ impl FileEditor {
         )
         .absolute()
         .size_full()
+    }
+
+    /// `separator` is the line on the left of the text, which stands for the guide of its first column.
+    fn paint_guides(&self, state: &EditorState, separator: Pixels, window: &mut Window) {
+        let area: Bounds<Pixels> = state.input_bounds();
+        let Some(origin) = state.text_origin_offset() else { return };
+        let text_left: Pixels = area.left() + origin;
+        let font: gpui::FontId = window.text_system().resolve_font(&gpui::font(MONO_FONT));
+        let advance: Pixels = window.text_system().layout_width(font, FONT_SIZE, ' ');
+        let left_of = |column: usize| (text_left + state.scroll_offset().x + advance * column as f32).round();
+        let rows: Vec<(usize, Bounds<Pixels>)> = state
+            .visible_row_range()
+            .unwrap_or_default()
+            .filter_map(|row| Some((row, state.row_bounds(row)?)))
+            .collect();
+        let mut paint = |rows: &[(usize, Bounds<Pixels>)], left: Pixels, color: u32| {
+            let (Some((_, first)), Some((_, last))) = (rows.first(), rows.last()) else { return };
+            let line: Bounds<Pixels> = Bounds::from_corners(point(left, first.top()), point(left + px(1.), last.bottom()));
+            window.paint_quad(fill(line.intersect(&area), rgb(color)));
+        };
+        let on_screen = |guide: &Guide| {
+            let start: usize = rows.partition_point(|(row, _)| *row < guide.rows.start);
+            &rows[start..rows.partition_point(|(row, _)| *row < guide.rows.end).max(start)]
+        };
+        for guide in &self.lexer.borrow().outline.guides {
+            let left: Pixels = left_of(guide.column);
+            if left >= text_left {
+                paint(on_screen(guide), left, GUIDE);
+            }
+        }
+        let Some(Pair { guide, .. }) = &self.pair else { return };
+        if guide.column == 0 {
+            paint(on_screen(guide), separator, GUIDE_ACTIVE);
+            return;
+        }
+        let left: Pixels = left_of(guide.column);
+        if left < text_left { return; }
+        let tab: usize = self.lexer.borrow().tab;
+        // some lines of a block start before it
+        let is_free = |row: &(usize, Bounds<Pixels>)| {
+            indentation(state.text().slice_line(row.0).chars(), tab).is_none_or(|column| column > guide.column)
+        };
+        on_screen(guide).chunk_by(|above, below| is_free(above) == is_free(below)).for_each(|rows| {
+            if is_free(&rows[0]) {
+                paint(rows, left, GUIDE_ACTIVE);
+            }
+        });
     }
 
     /// Menu of a change, as the IDEs of JetBrains have it: a bar, then the lines that were there.
@@ -692,15 +912,81 @@ fn color_of(kind: LineChangeKind) -> u32 {
     }
 }
 
-/// Left side of the room of the marks, which the editor only tells by what is under a point.
-fn strip_left(state: &EditorState) -> Option<Pixels> {
-    let area: Bounds<Pixels> = state.input_bounds();
-    let width: usize = f32::from(state.text_origin_offset()?).max(0.).ceil() as usize;
-    let start: Option<Pixels> = (0..width).map(|offset| area.left() + px(offset as f32 + 0.5)).find(|&x| {
-        let hit: Option<InputHit> = state.hit_test(point(x, area.center().y));
-        hit.is_some_and(|hit| matches!(hit.area, InputHitArea::Gutter { column: Some(GutterColumn::Decorations), .. }))
-    });
-    Some(start?.floor() + MARK_GAP)
+/// Style that the library gives to its editors, with our arrows. The ones of open blocks only show under the mouse.
+fn editor_style(is_near: bool, cx: &App) -> InputEditorStyle {
+    let theme: &gpui_component::Theme = cx.theme();
+    let colors: &gpui_component::highlighter::HighlightThemeStyle = &theme.highlight_theme.style;
+    InputEditorStyle {
+        foreground: theme.foreground,
+        muted_foreground: theme.muted_foreground,
+        background: rgb(ISLAND).into(),
+        border: theme.border,
+        selection: theme.selection,
+        caret: theme.caret,
+        diagnostics: DiagnosticColors::default(),
+        highlight_styles: theme.highlight_theme.clone(),
+        editor_invisible: colors.editor_invisible,
+        editor_active_line: colors.editor_active_line,
+        editor_gutter_background: colors.editor_gutter_background,
+        fold_icon_renderer: Some(Rc::new(move |index, is_folded| {
+            let name: &str = if is_folded { "chevron-right" } else { "chevron-down" };
+            div()
+                .id(("fold-arrow", index))
+                .group("fold-arrow")
+                .size(px(14.))
+                .cursor_pointer()
+                .when(is_near || is_folded, |arrow| {
+                    let glyph = icon(name, px(14.), rgb(TEXT_FAINT));
+                    arrow.child(glyph.group_hover("fold-arrow", |style| style.text_color(rgb(TEXT))))
+                })
+                .into_any_element()
+        })),
+    }
+}
+
+/// What follows the first line of a folded block: dots, then the end of its last line.
+fn render_folded(lexer: &Lexer, row: usize) -> AnyElement {
+    let fold: Option<Fold> = lexer.outline.fold_at(row).copied();
+    let last: Option<usize> = fold.map(|fold| fold.end).filter(|end| *end < lexer.text.lines_len());
+    let tail: String = last
+        .zip(fold.and_then(|fold| fold.tail))
+        .and_then(|(end, (place, _))| Some(lexer.text.slice_line(end).to_string().get(place..)?.trim_end().to_owned()))
+        .unwrap_or_default();
+    let length: usize = fold.and_then(|fold| fold.tail).map_or(0, |(_, length)| length);
+    let (closing, rest): (&str, &str) = tail.split_at_checked(length).unwrap_or(("", &tail));
+    let mut spans: Spans = Highlighter::new(lexer.syntax).line(rest);
+    // the last line can start another block, folded as well
+    let next: Option<usize> = last.filter(|row| !rest.is_empty() && lexer.folded.binary_search(row).is_ok());
+    if next.is_some_and(|row| lexer.outline.fold_at(row).is_some_and(|fold| fold.open.is_some())) && rest.is_ascii() {
+        let folded: HighlightStyle = HighlightStyle { background_color: Some(rgb(FOLDED).into()), ..Default::default() };
+        spans.push((rest.len() - 1..rest.len(), folded));
+    }
+    div()
+        .flex()
+        .h(LINE_HEIGHT)
+        .line_height(LINE_HEIGHT)
+        .font_family(MONO_FONT)
+        .text_size(FONT_SIZE)
+        .whitespace_nowrap()
+        .when(fold.is_some_and(|fold| fold.open.is_none() && fold.tail.is_none_or(|(_, length)| length > 0)), |line| line.pl(px(4.)))
+        .child(div().bg(rgb(FOLDED)).text_color(rgb(TEXT_DIM)).child(format!("...{closing}")))
+        .when(!rest.is_empty(), |line| line.child(StyledText::new(rest.to_owned()).with_highlights(spans)))
+        .children(next.map(|row| render_folded(lexer, row)))
+        .into_any_element()
+}
+
+/// Place of the line between the gutter and the text.
+fn separator_left(state: &EditorState) -> Option<Pixels> {
+    Some((state.input_bounds().left() + state.text_origin_offset()? - TEXT_GAP).round())
+}
+
+/// Line that shows another one: itself, or the first of the folded block that hides it.
+fn shown_row(state: &EditorState, mut row: usize) -> usize {
+    let folds: &[FoldRange] = state.display_map().folded_ranges();
+    while let Some(fold) = folds.iter().find(|fold| row > fold.start_line && row < fold.end_line) {
+        row = fold.start_line;
+    }
+    row
 }
 
 /// Rectangle of a mark, as far as the lines are on screen. Deleted lines have none, so theirs is flat.
@@ -710,13 +996,16 @@ fn mark_bounds(state: &EditorState, change: &LineChange, left: Pixels) -> Option
     if start == end {
         let y: Pixels = match state.row_bounds(start) {
             Some(bounds) => bounds.top(),
-            None => state.row_bounds(start.checked_sub(1)?)?.bottom(),
+            None => state.row_bounds(shown_row(state, start.checked_sub(1)?))?.bottom(),
         };
         return Some(Bounds::new(point(left, y), size(WIDE_MARK_WIDTH, px(0.))));
     }
-    let (first, last): (usize, usize) = (start.max(visible.start), (end - 1).min(visible.end.saturating_sub(1)));
+    let (first, last): (usize, usize) = (shown_row(state, start), shown_row(state, end - 1));
+    let (first, last): (usize, usize) = (first.max(visible.start), last.min(visible.end.saturating_sub(1)));
     if first > last { return None; }
-    let (top, bottom): (Pixels, Pixels) = (state.row_bounds(first)?.top(), state.row_bounds(last)?.bottom());
+    // lines between them can be folded
+    let top: Pixels = (first..=last).find_map(|row| state.row_bounds(row))?.top();
+    let bottom: Pixels = (first..=last).rev().find_map(|row| state.row_bounds(row))?.bottom();
     Some(Bounds::from_corners(point(left, top), point(left + WIDE_MARK_WIDTH, bottom)))
 }
 
@@ -750,7 +1039,7 @@ impl Render for FileEditor {
             .and_then(|(index, place)| self.render_menu(index, place, cx));
         let state: Entity<EditorState> = self.state.clone();
         let numbers: GutterStyle = GutterStyle::default()
-            .with_gap(px(4.))
+            .with_gap(TEXT_GAP)
             .with_line_number_color(rgb(0x5a5d63).into())
             .with_active_line_number_color(rgb(TEXT_DIM).into());
         let editor: Editor = Editor::new(&self.state)
@@ -805,6 +1094,7 @@ impl Render for FileEditor {
                             cx.stop_propagation();
                         }
                     }))
+                    .child(self.render_arrows())
                     .child(editor)
                     .child(self.render_marks(cx))
                     .context_menu(move |menu: PopupMenu, _, cx| {
@@ -826,27 +1116,18 @@ impl Render for FileEditor {
 
 /// Colors the lines on screen. Only block comments make a line depend on the ones above.
 struct EditorHighlighter {
-    syntax: Syntax,
-    text: Rope,
-    /// Whether each line starts inside of a comment, as far as it was needed.
-    starts: RefCell<Vec<bool>>,
+    lexer: Rc<RefCell<Lexer>>,
 }
 
 impl EditorHighlighter {
-    fn new(syntax: Syntax) -> Self {
-        Self { syntax, text: Rope::new(), starts: RefCell::new(vec![false]) }
-    }
-
-    fn starts_in_comment(&self, row: usize) -> bool {
-        if !self.syntax.has_blocks() { return false; }
-        let mut starts = self.starts.borrow_mut();
-        while starts.len() <= row {
-            let above: usize = starts.len() - 1;
-            let mut highlighter: Highlighter = Highlighter::resume(self.syntax, starts[above]);
-            highlighter.line(&self.text.slice_line(above).to_string());
-            starts.push(highlighter.is_in_block());
+    /// Takes a text that is the same as before down to `row`.
+    fn set_text(&self, text: &Rope, row: usize) {
+        let mut lexer = self.lexer.borrow_mut();
+        lexer.set_text(text, row);
+        // larger ones are read in the background
+        if text.len() <= SMALL_TEXT {
+            lexer.outline = Outline::read(&text.to_string(), lexer.syntax, lexer.tab);
         }
-        starts[row]
     }
 }
 
@@ -856,19 +1137,25 @@ impl InputHighlighter for EditorHighlighter {
     }
 
     fn update(&mut self, edit: Option<InputEdit>, text: &Rope, _: bool, _: &mut Window, _: &mut Context<EditorState>) {
-        self.text = text.clone();
-        self.starts.borrow_mut().truncate(edit.map_or(1, |edit| edit.start_position.row + 1).max(1));
+        self.set_text(text, edit.map_or(0, |edit| edit.start_position.row));
+    }
+
+    fn update_batch(&mut self, edits: &[(InputEdit, Rope)], _: bool, _: &mut Window, _: &mut Context<EditorState>) {
+        let Some((_, text)) = edits.last() else { return };
+        self.set_text(text, edits.iter().map(|(edit, _)| edit.start_position.row).min().unwrap_or_default());
     }
 
     fn styles(&self, range: &Range<usize>, _: &dyn HighlightStyleResolver) -> Vec<(Range<usize>, HighlightStyle)> {
+        let mut lexer = self.lexer.borrow_mut();
+        let text: Rope = lexer.text.clone();
         let mut styles: Vec<(Range<usize>, HighlightStyle)> = Vec::new();
         let mut done: usize = range.start;
-        let end: usize = range.end.min(self.text.len());
-        let mut row: usize = self.text.offset_to_point(range.start.min(end)).row;
-        while done < end && row < self.text.lines_len() {
-            let start: usize = self.text.line_start_offset(row);
-            let mut highlighter: Highlighter = Highlighter::resume(self.syntax, self.starts_in_comment(row));
-            for (span, style) in highlighter.line(&self.text.slice_line(row).to_string()) {
+        let end: usize = range.end.min(text.len());
+        let mut row: usize = text.offset_to_point(range.start.min(end)).row;
+        while done < end && row < text.lines_len() {
+            let start: usize = text.line_start_offset(row);
+            let mut highlighter: Highlighter = lexer.highlighter_at(row);
+            for (span, style) in highlighter.line(&text.slice_line(row).to_string()) {
                 let span: Range<usize> = (start + span.start).max(done)..(start + span.end).min(end);
                 if span.is_empty() { continue; }
                 if span.start > done {
@@ -878,7 +1165,7 @@ impl InputHighlighter for EditorHighlighter {
                 styles.push((span, style));
             }
             row += 1;
-            if self.text.line_start_offset(row) >= end { break; }
+            if text.line_start_offset(row) >= end { break; }
         }
         if done < range.end {
             styles.push((done..range.end, HighlightStyle::default()));
@@ -887,7 +1174,13 @@ impl InputHighlighter for EditorHighlighter {
     }
 
     fn fold_ranges(&self, _: &Rope) -> Vec<FoldRange> {
-        Vec::new()
+        self.lexer.borrow().outline.ranges()
+    }
+
+    fn fold_ranges_for_edit(&self, _: Range<usize>, text: &Rope) -> Vec<FoldRange> {
+        // out of date until the background is done
+        if text.len() > SMALL_TEXT { return Vec::new(); }
+        self.fold_ranges(text)
     }
 }
 
@@ -918,8 +1211,9 @@ mod tests {
             }
         }
         let text: &str = "let a = 1;\n/* open\nstill let\n*/ let b = \"é\";\n\n";
-        let mut highlighter: EditorHighlighter = EditorHighlighter::new(Syntax::CLike);
-        highlighter.text = Rope::from(text);
+        let lexer: Rc<RefCell<Lexer>> = Rc::new(RefCell::new(Lexer::new(Syntax::CLike, 4)));
+        lexer.borrow_mut().set_text(&Rope::from(text), 0);
+        let highlighter: EditorHighlighter = EditorHighlighter { lexer };
         for start in (0..text.len()).filter(|start| text.is_char_boundary(*start)) {
             let styles: Vec<(Range<usize>, HighlightStyle)> = highlighter.styles(&(start..text.len()), &NoStyle);
             assert_eq!((styles[0].0.start, styles[styles.len() - 1].0.end), (start, text.len()));

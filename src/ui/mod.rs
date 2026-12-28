@@ -20,6 +20,7 @@ mod layout;
 mod log_panel;
 mod markdown_view;
 mod model;
+mod outline;
 mod prompt;
 mod repo_view;
 mod settings_dialog;

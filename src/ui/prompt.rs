@@ -1,8 +1,8 @@
 use super::theme::*;
 use super::widgets::{button, closes_from_title_bar, field, notify};
 use gpui::{
-    App, AppContext as _, FocusHandle, Entity, InteractiveElement as _, IntoElement as _, ParentElement as _, SharedString, Styled as _, Window, div,
-    prelude::FluentBuilder as _, px, rgb,
+    AnyElement, App, AppContext as _, Entity, FocusHandle, InteractiveElement as _, IntoElement as _, ParentElement as _,
+    SharedString, Styled as _, Window, div, prelude::FluentBuilder as _, px, rgb,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::WindowExt as _;
@@ -13,6 +13,7 @@ use std::rc::Rc;
 type Answer = dyn Fn(String, &mut Window, &mut App);
 type Submit = dyn Fn(&mut Window, &mut App) -> bool;
 type Check = fn(&str) -> anyhow::Result<()>;
+type Icon = fn(&str) -> AnyElement;
 
 /// A modal question with an optional text field.
 pub struct Prompt {
@@ -25,6 +26,7 @@ pub struct Prompt {
     allows_empty: bool,
     selected: Option<Range<usize>>,
     check: Option<Check>,
+    icon: Option<Icon>,
 }
 
 impl Prompt {
@@ -39,6 +41,7 @@ impl Prompt {
             allows_empty: false,
             selected: None,
             check: None,
+            icon: None,
         }
     }
 
@@ -72,6 +75,12 @@ impl Prompt {
     /// The question stays until its answer passes. The reason why it does not is shown.
     pub fn check(mut self, check: Check) -> Self {
         self.check = Some(check);
+        self
+    }
+
+    /// Drawn in the field, for the value in it.
+    pub fn icon(mut self, icon: Icon) -> Self {
+        self.icon = Some(icon);
         self
     }
 
@@ -109,7 +118,7 @@ pub fn open(prompt: Prompt, window: &mut Window, cx: &mut App, on_confirm: impl 
     // enter confirms, unless something would be lost
     let is_confirmed_by_enter: bool = input.is_none() && !prompt.is_danger;
     let tracked: FocusHandle = body.clone();
-    window.open_dialog(cx, move |dialog, _, _| {
+    window.open_dialog(cx, move |dialog, _, cx| {
         let on_ok = submit.clone();
         let submitted_by = |button: Button, submit: Rc<Submit>| {
             button.on_click(move |_, window, cx| {
@@ -137,7 +146,10 @@ pub fn open(prompt: Prompt, window: &mut Window, cx: &mut App, on_confirm: impl 
                     .when_some(prompt.message.clone(), |body, message| {
                         body.child(div().text_color(rgb(TEXT_DIM)).child(message))
                     })
-                    .when_some(input.clone(), |body, input| body.child(field(&input)))
+                    .when_some(input.clone(), |body, input| {
+                        let icon: Option<AnyElement> = prompt.icon.map(|icon| icon(input.read(cx).value().trim()));
+                        body.child(field(&input).when_some(icon, |field, icon| field.prefix(icon)))
+                    })
                     .child(
                         div()
                             .flex()

@@ -41,6 +41,7 @@ Speed is the main feature: judge every change by its cost at startup, on refresh
   - `viewer_panel.rs`: background of the window, tabs of files and diffs, each one a `DiffPanel`
   - `diff_lines.rs`: paints the lines of a `DiffPanel` and their boxes straight to the window
   - `file_editor.rs`: text of a file, with its marks, its saves and its conflicts, inside a `DiffPanel`
+  - `outline.rs`: blocks of a text that fold, its indentation guides, and the pair of brackets at the cursor
   - `file_menu.rs`: right-click menu of a file, the same in the files and on the tabs
   - `image_view.rs`: draws pictures, in place of the text of a `DiffPanel`
   - `markdown_view.rs`: draws Markdown, in place of the text of a `DiffPanel`
@@ -61,6 +62,7 @@ Speed is the main feature: judge every change by its cost at startup, on refresh
 - Nothing is written outside of `.git` without a request of the user, and nothing at all in a folder that is not a
   repository
 - `RepoModel::is_repository` is false for a plain folder, which only has files: anything that needs Git checks it
+- Both pages of a Markdown diff scroll together: `Twins` matches their places in the source, line by line
 - Pages of Markdown never reach the web: images from there leave their name, and only links that are clicked are opened
 - Build buttons and fields with the helpers of `widgets.rs`, never with sizes of their own
 - The arrangement of the interface belongs to `Layout`, never to `RepoModel`: `Settings` keeps one for the application,
@@ -97,6 +99,11 @@ Speed is the main feature: judge every change by its cost at startup, on refresh
 - Edits are saved after a short pause, and at once before their tab closes or the application quits
 - A file whose bytes would not come back the same is shown, not edited: `NotEditable` says why
 - Deleting goes to the recycle bin; renaming a tracked file goes through `git mv`
+- The gutter follows JetBrains: numbers, folding arrows, marks of changes, separator, text
+- `outline.rs` finds the blocks from the brackets, comments, tags, titles or indentation of a text, without parsing its
+  language. Texts over 128 KB are read in the background
+- A folded block never hides what the user goes to: the search and the marks of changes open it
+- `Ctrl+F` searches the history when it has the focus or when nothing else can be searched, the open file otherwise
 - An entry of `file_menu` that cannot apply here is left out; one that cannot apply now is disabled
 - A `DiffPanel` shows its content through `View`: source, split or rendered. The selector floats over the text and moves
   down with the bars of the editor

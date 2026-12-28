@@ -4,7 +4,7 @@ use super::highlight::Syntax;
 use super::image_view::{self, Picture, Pictures};
 use super::inclusion::Inclusion;
 use super::layout::is_simple;
-use super::markdown_view::{Pages, Source, is_markdown};
+use super::markdown_view::{Pages, Source, Twins, is_markdown};
 use super::model::{Document, ModelEvent, RepoModel};
 use super::theme::*;
 use super::widgets::{checkbox, empty_state, icon, icon_button, separator, toolbar};
@@ -73,7 +73,7 @@ enum Body {
 /// What the text of a document gives once it is drawn.
 enum Visual {
     Images(Pictures),
-    Pages([Option<Source>; 2]),
+    Pages([Option<Source>; 2], Option<Twins>),
 }
 
 /// What a document is read as. Only what its view shows is there.
@@ -106,6 +106,8 @@ pub struct DiffPanel {
     wanted: Option<usize>,
     /// Row that stands out, after `wanted`.
     selected: Option<usize>,
+    /// The search opens with the text.
+    is_search_wanted: bool,
     shaper: Shaper,
     scroll: UniformListScrollHandle,
     focus: FocusHandle,
@@ -161,6 +163,7 @@ impl DiffPanel {
             anchor: None,
             wanted: None,
             selected: None,
+            is_search_wanted: false,
             shaper: Shaper::default(),
             scroll: UniformListScrollHandle::new(),
             focus: cx.focus_handle(),
@@ -267,7 +270,10 @@ impl DiffPanel {
                 if images::is_image(document.path()) {
                     return read_images(&workdir, &document, &known, &svg).map(Visual::Images);
                 }
-                read_pages(&workdir, &document).map(Visual::Pages)
+                read_pages(&workdir, &document).map(|sources| {
+                    let twins: Option<Twins> = Twins::read(&sources);
+                    Visual::Pages(sources, twins)
+                })
             });
             Ok(Content { body, visual })
         });
@@ -317,19 +323,20 @@ impl DiffPanel {
         };
         match visual {
             Some(Ok(Visual::Images(pictures))) => self.pictures = Some(pictures),
-            Some(Ok(Visual::Pages(sources))) => {
+            Some(Ok(Visual::Pages(sources, twins))) => {
                 // the text can be ahead of the disk
                 let edited: Option<Source> =
                     self.editor.as_ref().and_then(|editor| Source::edited(editor.read(cx).text(cx)));
                 let sources: [Option<Source>; 2] = edited.map_or(sources, |edited| [None, Some(edited)]);
                 self.pages = Some(match old_pages.take() {
                     Some(mut pages) => {
-                        pages.update(sources, cx);
+                        pages.update(sources, twins, cx);
                         pages
                     }
                     None => {
                         let is_change: bool = matches!(self.document, Document::Diff { .. });
-                        Pages::new(self.model.clone(), self.document.path().to_owned(), sources, is_change, cx)
+                        let path: String = self.document.path().to_owned();
+                        Pages::new(self.model.clone(), path, sources, twins, is_change, cx)
                     }
                 });
             }
@@ -341,6 +348,9 @@ impl DiffPanel {
         }
         if let Some(old) = old_pages {
             old.release(cx);
+        }
+        if std::mem::take(&mut self.is_search_wanted) {
+            self.search(cx);
         }
         if let Some(line) = self.wanted.take() {
             self.go_to_line(line, window, cx);
@@ -387,7 +397,7 @@ impl DiffPanel {
                 let source: Option<Source> =
                     this.editor.as_ref().and_then(|editor| Source::edited(editor.read(cx).text(cx)));
                 if let (Some(pages), Some(source)) = (&mut this.pages, source) {
-                    pages.update([None, Some(source)], cx);
+                    pages.update([None, Some(source)], None, cx);
                     cx.notify();
                 }
             });
@@ -400,6 +410,26 @@ impl DiffPanel {
         if let (Some(pages), Some(editor)) = (&self.pages, &self.editor) {
             let offset: usize = editor.read(cx).top_offset(cx);
             pages.scroll_to_source(offset, cx);
+        }
+    }
+
+    /// Opens the search of the text. Returns false when there is no text to edit.
+    pub fn search(&mut self, cx: &mut Context<Self>) -> bool {
+        let is_file: bool = matches!(self.document, Document::File { .. });
+        if is_file && self.has_views() && self.view == View::Rendered {
+            self.is_search_wanted = true;
+            self.set_view(View::Split, cx);
+            return true;
+        }
+        let Some(editor) = self.editor.as_ref().filter(|_| self.drawn != View::Rendered) else { return false };
+        editor.update(cx, |editor, cx| editor.search(cx));
+        true
+    }
+
+    /// A row found from elsewhere stands out until the next click.
+    fn unselect(&mut self, cx: &mut Context<Self>) {
+        if self.selected.take().is_some() {
+            cx.notify();
         }
     }
 
@@ -725,6 +755,8 @@ impl DiffPanel {
                     .min_h_0()
                     .font_family(MONO_FONT)
                     .text_size(FONT_SIZE)
+                    .on_any_mouse_down(cx.listener(|this, _, _, cx| this.unselect(cx)))
+                    .on_mouse_down_out(cx.listener(|this, _, _, cx| this.unselect(cx)))
                     .on_click(cx.listener(|this, event: &ClickEvent, _, cx| this.on_click(event, cx)))
                     .on_scroll(cx.listener(|this, event: &gpui::ScrollEvent, _, cx| {
                         let delta: gpui::Point<Pixels> = event.delta.pixel_delta(LINE_HEIGHT);

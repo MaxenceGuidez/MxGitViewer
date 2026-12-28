@@ -55,6 +55,21 @@ fn lines(text: &str) -> impl Iterator<Item = &str> {
     text.split('\n').map(|line| line.strip_suffix('\r').unwrap_or(line))
 }
 
+/// Changes that lead from a text to another, in order.
+pub fn between(before: &str, after: &str) -> Vec<LineChange> {
+    let mut input: InternedInput<&str> = InternedInput::default();
+    input.update_before(lines(before));
+    input.update_after(lines(after));
+    let mut diff: Diff = Diff::compute(Algorithm::Histogram, &input);
+    diff.postprocess_lines(&input);
+    diff.hunks()
+        .map(|hunk| LineChange {
+            before: hunk.before.start as usize..hunk.before.end as usize,
+            after: hunk.after.start as usize..hunk.after.end as usize,
+        })
+        .collect()
+}
+
 impl Committed {
     /// None when there is nothing to compare the file with: it is new, or it is not a text.
     ///
@@ -80,17 +95,7 @@ impl Committed {
 
     /// Changes that lead to `text`, in order.
     pub fn changes(&self, text: &str) -> Vec<LineChange> {
-        let mut input: InternedInput<&str> = InternedInput::default();
-        input.update_before(lines(&self.text));
-        input.update_after(lines(text));
-        let mut diff: Diff = Diff::compute(Algorithm::Histogram, &input);
-        diff.postprocess_lines(&input);
-        diff.hunks()
-            .map(|hunk| LineChange {
-                before: hunk.before.start as usize..hunk.before.end as usize,
-                after: hunk.after.start as usize..hunk.after.end as usize,
-            })
-            .collect()
+        between(&self.text, text)
     }
 
     /// Lines that a change replaced.

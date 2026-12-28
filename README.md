@@ -15,6 +15,7 @@ windows, without opening a project in an IDE.
   diff can show both versions of the page
 - Markdown files and SVG images as code, as they look, or both side by side
 - Files edited in place, saved as you type, without autocompletion
+- Blocks of code, comments and sections of Markdown that fold, indentation guides, and the brackets around the cursor
 - Changes since the last commit marked beside the line numbers: a click shows the old lines, goes to the next change,
   rolls back or opens the diff
 - Files and folders created, renamed, copied, moved and deleted, with the clipboard of Windows and its recycle bin
@@ -49,7 +50,7 @@ windows, without opening a project in an IDE.
 | `Alt+0` | Show or hide the changes |
 | `Alt+9` | Show or hide the history |
 | `Ctrl+P` | Find files |
-| `Ctrl+F` | Search the history, or the file being edited |
+| `Ctrl+F` | Search the open file, or the history when it has the focus or no file is open |
 | `F2`, `Delete` | In the files, rename or delete |
 | `Ctrl+C`, `Ctrl+X`, `Ctrl+V` | In the files, copy, cut or paste them |
 | `Ctrl+S` | Save the open file now |
