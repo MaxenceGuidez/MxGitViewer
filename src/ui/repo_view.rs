@@ -1,23 +1,21 @@
 use super::branches_panel::BranchesPanel;
 use super::commit_panel::CommitPanel;
 use super::details_panel::DetailsPanel;
-use super::files_panel::FilesPanel;
+use super::files_panel::{FilesPanel, find_files};
 use super::layout::{self, Divider, DraggedDivider, GAP, Resize, SharedLayout, layout, update_layout};
 use super::log_panel::LogPanel;
 use super::model::{ModelEvent, RepoModel};
 use super::theme::*;
 use super::viewer_panel::ViewerPanel;
-use super::widgets::{dragged_label, icon, panel_header};
+use super::widgets::{dragged_label, icon, notify, panel_header};
 use gpui::{
     AnyElement, App, AppContext as _, Context, Div, DragMoveEvent, Entity, FocusHandle, Focusable, InteractiveElement as _,
     IntoElement, KeyDownEvent, MouseButton, ParentElement as _, Pixels, Render, Size, StatefulInteractiveElement as _, Styled as _,
     Subscription, Window, div, prelude::FluentBuilder as _, px, relative, rgb, rgba,
 };
-use gpui_component::WindowExt as _;
 use gpui_component::menu::{ContextMenuExt as _, PopupMenuItem};
-use gpui_component::notification::Notification;
 use gpui_component::tooltip::Tooltip;
-use mx_git_viewer::settings::{Panel, Zone};
+use mx_git_viewer::settings::{Layout, Panel, Zone};
 
 const RAIL_WIDTH: f32 = 44.;
 const TITLE_BAR_HEIGHT: f32 = 40.;
@@ -49,15 +47,8 @@ impl RepoView {
                 ModelEvent::Open(document) => {
                     this.viewer.update(cx, |viewer, cx| viewer.open(document.clone(), cx));
                 }
-                ModelEvent::Reveal => update_layout(cx, |layout| layout.set_open(Panel::History, true)),
-                ModelEvent::Notice { message, is_error } => {
-                    let notification: Notification = if *is_error {
-                        Notification::error(message.clone())
-                    } else {
-                        Notification::info(message.clone())
-                    };
-                    window.push_notification(notification, cx);
-                }
+                ModelEvent::Reveal | ModelEvent::FileHistory => update_layout(cx, |layout| layout.set_open(Panel::History, true)),
+                ModelEvent::Notice { message, is_error } => notify(message.clone(), *is_error, window, cx),
                 _ => {}
             }),
             cx.observe_global::<SharedLayout>(Self::follow_layout),
@@ -95,6 +86,7 @@ impl RepoView {
                 update_layout(cx, |layout| layout.set_open(Panel::History, true));
                 self.log.update(cx, |log, cx| log.focus_search(window, cx));
             }
+            "p" if is_secondary => find_files(&self.model, window, cx),
             "w" if is_secondary => self.viewer.update(cx, |viewer, cx| viewer.close_active(cx)),
             // digits need shift on an AZERTY keyboard
             "1" | "&" if is_alt => toggle(Panel::Files, cx),
@@ -229,16 +221,39 @@ impl RepoView {
         self.resize = Some(resize);
     }
 
-    fn render_history(&self, width: f32, cx: &mut Context<Self>) -> AnyElement {
-        let Some((branches, details)) = layout::history_widths(layout(cx), width) else {
-            return div()
-                .flex()
-                .flex_col()
-                .size_full()
-                .child(panel_header("History"))
-                .child(div().flex_1().min_h_0().child(self.log.clone()))
-                .child(div().flex_none().h(relative(0.4)).border_t_1().border_color(rgb(BORDER)).child(self.details.clone()))
-                .into_any_element();
+    /// History in a column: branches, log and details on top of each other.
+    fn render_history_column(&self, height: f32, cx: &mut Context<Self>) -> AnyElement {
+        let height: f32 = height - f32::from(TOOLBAR_HEIGHT);
+        let layout: &Layout = layout(cx);
+        let branches: Option<f32> = layout.has_branches.then_some(layout.branches_share);
+        let details: f32 = layout.details_share;
+        let row = |share: f32| div().flex_none().w_full().h(relative(share)).overflow_hidden().border_color(rgb(BORDER));
+        let handle = |top: f32, handle: gpui::Stateful<Div>| {
+            div().absolute().left_0().right_0().top(px(top - GAP / 2.)).child(handle)
+        };
+        let mut content: Div = div()
+            .relative()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .when_some(branches, |column, share| column.child(row(share).border_b_1().child(self.branches.clone())))
+            .child(div().flex_1().min_h_0().w_full().child(self.log.clone()))
+            .child(row(details).border_t_1().child(self.details.clone()));
+        if let Some(share) = branches {
+            let divider = layout::divider(Divider::BranchesAbove, share, height, cx, Self::begin_resize);
+            content = content.child(handle(height * share, divider));
+        }
+        let divider = layout::divider(Divider::DetailsBelow, details, height, cx, Self::begin_resize);
+        content = content.child(handle(height * (1. - details), divider));
+        div().flex().flex_col().size_full().child(panel_header("History")).child(content).into_any_element()
+    }
+
+    fn render_history(&self, width: f32, height: f32, cx: &mut Context<Self>) -> AnyElement {
+        let widths: Option<(f32, f32)> = layout::history_widths(layout(cx), width);
+        self.log.update(cx, |log, _| log.is_narrow = widths.is_none());
+        let Some((branches, details)) = widths else {
+            return self.render_history_column(height, cx);
         };
         let column = |width: f32| div().flex_none().h_full().w(px(width)).overflow_hidden();
         // borders are one pixel wide, what moves them lies over the content
@@ -256,45 +271,49 @@ impl RepoView {
             .child(div().flex_1().min_w_0().h_full().child(self.log.clone()))
             .child(column(details).border_l_1().border_color(rgb(BORDER)).child(self.details.clone()));
         if branches > 0. {
-            content = content.child(handle(branches, layout::divider(Divider::Branches, branches, cx, Self::begin_resize)));
+            content = content.child(handle(branches, layout::divider(Divider::Branches, branches, 1., cx, Self::begin_resize)));
         }
-        content = content.child(handle(width - details, layout::divider(Divider::Details, details, cx, Self::begin_resize)));
+        content = content.child(handle(width - details, layout::divider(Divider::Details, details, 1., cx, Self::begin_resize)));
         div().flex().flex_col().size_full().child(panel_header("History")).child(content).into_any_element()
     }
 
-    fn render_panel(&self, panel: Panel, width: f32, cx: &mut Context<Self>) -> Div {
+    fn render_panel(&self, panel: Panel, width: f32, height: f32, cx: &mut Context<Self>) -> Div {
+        if panel == Panel::Changes {
+            self.commit.update(cx, |commit, _| commit.width = width);
+        }
         island().child(match panel {
             Panel::Files => self.files.clone().into_any_element(),
             Panel::Changes => self.commit.clone().into_any_element(),
-            Panel::History => self.render_history(width, cx),
+            Panel::History => self.render_history(width, height, cx),
         })
     }
 
     /// Open files in the middle, columns on their sides, and a panel under all of them.
-    fn render_panels(&self, available: f32, cx: &mut Context<Self>) -> AnyElement {
+    fn render_panels(&self, available: f32, height: f32, cx: &mut Context<Self>) -> AnyElement {
         let [left, bottom, right] = Zone::ALL.map(|zone| layout(cx).shown_in(zone));
         let (left_width, right_width): (f32, f32) = layout::column_widths(layout(cx), available);
         let share: f32 = layout(cx).bottom_share;
+        let column_height: f32 = if bottom.is_some() { height * (1. - share) - GAP } else { height };
         let mut row: Div = div().flex().flex_1().min_h_0().w_full();
         if let Some(panel) = left {
             let divider: Divider = Divider::Zone(Zone::LeftTop);
             row = row
-                .child(div().flex_none().h_full().w(px(left_width)).child(self.render_panel(panel, left_width, cx)))
-                .child(layout::divider(divider, left_width, cx, Self::begin_resize).flex_none());
+                .child(div().flex_none().h_full().w(px(left_width)).child(self.render_panel(panel, left_width, column_height, cx)))
+                .child(layout::divider(divider, left_width, 1., cx, Self::begin_resize).flex_none());
         }
         row = row.child(div().flex_1().min_w_0().h_full().child(island().child(self.viewer.clone())));
         if let Some(panel) = right {
             let divider: Divider = Divider::Zone(Zone::RightTop);
             row = row
-                .child(layout::divider(divider, right_width, cx, Self::begin_resize).flex_none())
-                .child(div().flex_none().h_full().w(px(right_width)).child(self.render_panel(panel, right_width, cx)));
+                .child(layout::divider(divider, right_width, 1., cx, Self::begin_resize).flex_none())
+                .child(div().flex_none().h_full().w(px(right_width)).child(self.render_panel(panel, right_width, column_height, cx)));
         }
         let mut stack: Div = div().flex().flex_col().size_full().child(row);
         if let Some(panel) = bottom {
             let divider: Divider = Divider::Zone(Zone::LeftBottom);
             stack = stack
-                .child(layout::divider(divider, share, cx, Self::begin_resize).flex_none())
-                .child(div().flex_none().w_full().h(relative(share)).child(self.render_panel(panel, available, cx)));
+                .child(layout::divider(divider, share, height, cx, Self::begin_resize).flex_none())
+                .child(div().flex_none().w_full().h(relative(share)).child(self.render_panel(panel, available, height * share, cx)));
         }
         stack.into_any_element()
     }
@@ -339,15 +358,15 @@ impl Render for RepoView {
             .size_full()
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key))
-            .on_drag_move(cx.listener(move |this, event: &DragMoveEvent<DraggedDivider>, _, cx| {
+            .on_drag_move(cx.listener(|this, event: &DragMoveEvent<DraggedDivider>, _, cx| {
                 if let Some(resize) = this.resize {
-                    resize.follow(event.event.position, height, cx);
+                    resize.follow(event, cx);
                 }
             }))
             .when(!has_left, |view| view.pl(px(GAP)))
             .when(!has_right, |view| view.pr(px(GAP)))
             .children(rail)
-            .child(div().flex_1().min_w_0().h_full().pb(px(GAP)).child(self.render_panels(available, cx)))
+            .child(div().flex_1().min_w_0().h_full().pb(px(GAP)).child(self.render_panels(available, height, cx)))
             .children(floating)
             .children(self.render_rail(&RIGHT, cx))
     }

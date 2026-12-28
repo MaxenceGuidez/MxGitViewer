@@ -244,7 +244,7 @@ impl LogLoader {
     }
 
     fn cache_file(&self) -> PathBuf {
-        self.repo.common_dir().join("mx-git-viewer").join("log.cache")
+        super::storage_in(self.repo.common_dir()).join("log.cache")
     }
 
     fn save_cache(&mut self) -> Result<()> {
@@ -516,12 +516,13 @@ pub struct Filter {
     pub author: Option<String>,
     /// Oldest author time to keep, in Unix seconds.
     pub since: Option<i64>,
-    pub path: Option<String>,
+    /// Files and directories to keep the commits of, all of them when empty.
+    pub paths: Vec<String>,
 }
 
 impl Filter {
     pub fn is_empty(&self) -> bool {
-        self.text.is_empty() && self.author.is_none() && self.since.is_none() && self.path.is_none()
+        self.text.is_empty() && self.author.is_none() && self.since.is_none() && self.paths.is_empty()
     }
 
     /// Rows matching the filter. `path_commits` is the result of a path lookup.

@@ -1,9 +1,10 @@
+use super::file_picker::{FilePicker, Files};
 use super::layout::{SharedLayout, layout, update_layout};
 use super::model::{Document, ModelEvent, RepoModel};
 use super::theme::*;
 use super::widgets::{chevron, file_icon, icon, icon_button, panel_header, path_menus, separator, toggle_button, toolbar};
 use gpui::{
-    AnyElement, Context, Entity, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Render,
+    AnyElement, App, Context, Entity, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Render,
     Rgba, StatefulInteractiveElement as _, Styled as _, Subscription, Task, UniformListScrollHandle, Window,
     div, prelude::FluentBuilder as _, px, rgb, uniform_list,
 };
@@ -11,11 +12,13 @@ use gpui_component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
 use gpui_component::scroll::Scrollbar;
 use mx_git_viewer::git::diff::DiffSource;
 use mx_git_viewer::git::files::{self, Entry};
-use mx_git_viewer::git::log::Filter;
 use mx_git_viewer::git::status::{ChangeKind, FileChange};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::ops::Range;
 use std::path::PathBuf;
+
+/// Whole directories can be picked by mistake.
+const MAX_OPENED: usize = 30;
 
 #[derive(Clone, Debug)]
 struct Row {
@@ -34,8 +37,9 @@ pub struct FilesPanel {
     open: FxHashSet<String>,
     /// Every file, read for the flat list only.
     files: Vec<String>,
-    /// Grouping the rows were made with.
+    /// Options the rows were made with.
     was_flat: bool,
+    had_hidden: bool,
     ignored: FxHashSet<String>,
     kinds: FxHashMap<String, ChangeKind>,
     changed_directories: FxHashSet<String>,
@@ -57,6 +61,10 @@ impl FilesPanel {
                 }
             }),
             cx.observe_global::<SharedLayout>(|this, cx| {
+                if this.had_hidden != layout(cx).has_hidden_files {
+                    this.had_hidden = !this.had_hidden;
+                    this.rebuild(cx);
+                }
                 if this.was_flat != layout(cx).is_files_flat {
                     this.was_flat = !this.was_flat;
                     this.rebuild(cx);
@@ -70,6 +78,7 @@ impl FilesPanel {
             open: FxHashSet::default(),
             files: Vec::new(),
             was_flat: layout(cx).is_files_flat,
+            had_hidden: layout(cx).has_hidden_files,
             ignored: FxHashSet::default(),
             kinds: FxHashMap::default(),
             changed_directories: FxHashSet::default(),
@@ -146,7 +155,8 @@ impl FilesPanel {
 
     fn push_files(&self, rows: &mut Vec<Row>) {
         let is_present = |path: &&String| self.kinds.get(*path) != Some(&ChangeKind::Deleted);
-        rows.extend(self.files.iter().filter(is_present).map(|path| Row {
+        let is_shown = |path: &&String| self.had_hidden || !path.split('/').any(|name| name.starts_with('.'));
+        rows.extend(self.files.iter().filter(is_present).filter(is_shown).map(|path| Row {
             depth: 0,
             path: path.clone(),
             name: path.rsplit('/').next().unwrap_or_default().to_owned(),
@@ -157,6 +167,7 @@ impl FilesPanel {
 
     fn push_directory(&self, directory: &str, depth: usize, is_ignored: bool, rows: &mut Vec<Row>) {
         for entry in self.directories.get(directory).into_iter().flatten() {
+            if entry.is_hidden && !self.had_hidden { continue; }
             let slash: &str = if entry.is_directory { "/" } else { "" };
             let path: String = format!("{directory}{}{slash}", entry.name);
             let is_ignored: bool = is_ignored || self.ignored.contains(&path);
@@ -283,6 +294,20 @@ impl FilesPanel {
     }
 }
 
+/// Opens the files picked in a dialog.
+pub fn find_files(model: &Entity<RepoModel>, window: &mut Window, cx: &mut App) {
+    let state: &RepoModel = model.read(cx);
+    let files: Files = Files::Worktree { workdir: state.workdir.clone(), changes: state.status.changes.clone() };
+    let model: Entity<RepoModel> = model.clone();
+    FilePicker::new(files, "Open").take_first().open("Find Files", window, cx, move |selection, _, cx| {
+        model.update(cx, |_, cx| {
+            for path in selection.files.into_iter().take(MAX_OPENED) {
+                cx.emit(ModelEvent::Open(Document::File { path }));
+            }
+        });
+    });
+}
+
 fn entry_menu(
     menu: PopupMenu,
     model: &Entity<RepoModel>,
@@ -309,13 +334,9 @@ fn entry_menu(
         menu = menu.separator();
     }
     let model: Entity<RepoModel> = model.clone();
-    let filtered: String = path.trim_end_matches('/').to_owned();
-    let menu: PopupMenu = menu.item(PopupMenuItem::new("Show in History").on_click(move |_, _, cx| {
-        model.update(cx, |model, cx| {
-            let filter: Filter = Filter { path: Some(filtered.clone()), ..model.filter.clone() };
-            model.set_filter(filter, cx);
-            cx.emit(ModelEvent::Reveal);
-        });
+    let filtered: String = path.to_owned();
+    let menu: PopupMenu = menu.item(PopupMenuItem::new("Show History").on_click(move |_, _, cx| {
+        model.update(cx, |model, cx| model.show_history(filtered.clone(), cx));
     }));
     path_menus(menu.separator(), workdir, vec![path.to_owned()], window, cx)
 }
@@ -334,7 +355,15 @@ impl Render for FilesPanel {
                     .child(icon_button("refresh-files", "refresh-cw", "Refresh", true).on_click(cx.listener(
                         |this, _, _, cx| this.model.update(cx, |model, cx| model.refresh(cx)),
                     )))
+                    .child(icon_button("find-files", "search", "Find files (Ctrl+P)", true).on_click(cx.listener(
+                        |this, _, window, cx| find_files(&this.model, window, cx),
+                    )))
                     .child(separator())
+                    .child(
+                        toggle_button("hidden-files", "eye", "Show hidden files", self.had_hidden).on_click(|_, _, cx| {
+                            update_layout(cx, |layout| layout.has_hidden_files = !layout.has_hidden_files);
+                        }),
+                    )
                     .child(
                         toggle_button("group-files", "folder-tree", "Group by directory", !self.was_flat).on_click(
                             |_, _, cx| update_layout(cx, |layout| layout.is_files_flat = !layout.is_files_flat),

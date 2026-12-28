@@ -1,4 +1,4 @@
-use anyhow::Result;
+use anyhow::{Context as _, Result};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -32,7 +32,7 @@ impl Zone {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub enum ProjectSwitcher {
+pub enum RepositorySwitcher {
     #[default]
     Tabs,
     Menu,
@@ -41,8 +41,8 @@ pub enum ProjectSwitcher {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ActionsPlace {
     #[default]
-    Right,
     Center,
+    Right,
 }
 
 /// Arrangement of the interface, the same for every repository.
@@ -58,11 +58,19 @@ pub struct Layout {
     pub bottom_share: f32,
     pub branches_width: f32,
     pub details_width: f32,
+    /// Parts of the height of a history shown in a column.
+    pub branches_share: f32,
+    pub details_share: f32,
+    /// Part of the width given to the commit message when it is beside the changes.
+    pub message_share: f32,
     pub has_branches: bool,
+    pub has_hidden_files: bool,
     pub is_files_flat: bool,
     pub is_changes_flat: bool,
     pub is_details_flat: bool,
-    pub project_switcher: ProjectSwitcher,
+    pub is_picker_flat: bool,
+    #[serde(alias = "project_switcher")]
+    pub repository_switcher: RepositorySwitcher,
     pub actions_place: ActionsPlace,
 }
 
@@ -80,11 +88,16 @@ impl Default for Layout {
             bottom_share: 0.45,
             branches_width: 210.,
             details_width: 290.,
+            branches_share: 0.25,
+            details_share: 0.35,
+            message_share: 0.38,
             has_branches: true,
+            has_hidden_files: true,
             is_files_flat: false,
             is_changes_flat: false,
             is_details_flat: false,
-            project_switcher: ProjectSwitcher::default(),
+            is_picker_flat: false,
+            repository_switcher: RepositorySwitcher::default(),
             actions_place: ActionsPlace::default(),
         }
     }
@@ -188,6 +201,20 @@ impl Settings {
     pub fn save(&self) -> Result<()> {
         let Some(file) = Self::file() else { return Ok(()) };
         crate::changelists::write_atomically(&file, &serde_json::to_vec_pretty(self)?)
+    }
+
+    /// Deletes everything stored for the user, and what was stored in the Git directory of known repositories.
+    pub fn erase(repositories: &[PathBuf]) -> Result<()> {
+        let stored = repositories.iter().filter_map(|repository| crate::git::storage_of(repository));
+        for directory in stored.chain(Self::directory()) {
+            match std::fs::remove_dir_all(&directory) {
+                Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                    return Err(error).with_context(|| format!("Cannot delete {}", directory.display()));
+                }
+                _ => {}
+            }
+        }
+        Ok(())
     }
 
     pub fn remember(&mut self, path: &Path) {

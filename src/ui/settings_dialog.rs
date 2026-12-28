@@ -1,28 +1,39 @@
 use super::git_updates::GitUpdates;
 use super::layout::{SharedLayout, layout, update_layout};
 use super::theme::*;
-use super::widgets::{empty_state, icon, search_field};
+use super::prompt::{self, Prompt};
+use super::widgets::{button, empty_state, icon, search_field};
 use gpui::{
     AnyElement, App, AppContext as _, Context, Div, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Render, Stateful,
     StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, prelude::FluentBuilder as _, px, rgb,
 };
 use gpui_component::WindowExt as _;
+use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::InputState;
-use mx_git_viewer::settings::{ActionsPlace, ProjectSwitcher};
+use mx_git_viewer::settings::{ActionsPlace, Layout, RepositorySwitcher};
+use std::rc::Rc;
+
+const ERASE_WARNING: &str = "These are deleted for good:\n\n\
+    • settings, and the list of open and recent repositories\n\
+    • history caches\n\
+    • changelists of the repositories without a JetBrains project, and edits waiting for your IDE\n\n\
+    Repositories, their files, commits and JetBrains changelists are left alone.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Page {
     Appearance,
     Git,
+    Reset,
 }
 
 impl Page {
-    const ALL: [Self; 2] = [Self::Appearance, Self::Git];
+    const ALL: [Self; 3] = [Self::Appearance, Self::Git, Self::Reset];
 
     fn name(self) -> &'static str {
         match self {
             Self::Appearance => "Appearance",
             Self::Git => "Git",
+            Self::Reset => "Reset",
         }
     }
 
@@ -30,14 +41,16 @@ impl Page {
         match self {
             Self::Appearance => "palette",
             Self::Git => "git-branch",
+            Self::Reset => "rotate-ccw",
         }
     }
 
     /// What the search finds the page by, in lowercase.
     fn keywords(self) -> &'static str {
         match self {
-            Self::Appearance => "appearance design layout projects tabs menu dropdown git actions right center",
+            Self::Appearance => "appearance design layout repositories repository tabs menu dropdown git actions center right",
             Self::Git => "git version update release installer download",
+            Self::Reset => "reset restore default clear erase delete all data cache settings",
         }
     }
 
@@ -46,16 +59,24 @@ impl Page {
     }
 }
 
+type Erase = dyn Fn(&mut Window, &mut App);
+
 /// Pages on the left with a search field above, content on the right.
 pub struct SettingsDialog {
     search: Entity<InputState>,
     page: Page,
     updates: Entity<GitUpdates>,
+    on_erase: Rc<Erase>,
     _subscriptions: Vec<Subscription>,
 }
 
 impl SettingsDialog {
-    pub fn open(updates: Entity<GitUpdates>, window: &mut Window, cx: &mut App) {
+    pub fn open(
+        updates: Entity<GitUpdates>,
+        window: &mut Window,
+        cx: &mut App,
+        on_erase: impl Fn(&mut Window, &mut App) + 'static,
+    ) {
         updates.update(cx, GitUpdates::reopen);
         let dialog: Entity<Self> = cx.new(|cx| {
             let search: Entity<InputState> = cx.new(|cx| InputState::new(window, cx).placeholder("Search settings"));
@@ -67,7 +88,7 @@ impl SettingsDialog {
             ];
             // a notice leads to its page
             let page: Page = if updates.read(cx).needs_attention() { Page::Git } else { Page::Appearance };
-            Self { search, page, updates, _subscriptions: subscriptions }
+            Self { search, page, updates, on_erase: Rc::new(on_erase), _subscriptions: subscriptions }
         });
         window.open_dialog(cx, move |view, _, _| {
             view.title(div().text_size(px(14.)).font_weight(gpui::FontWeight::SEMIBOLD).child("Settings"))
@@ -83,7 +104,7 @@ impl SettingsDialog {
     fn render_entry(&self, page: Page, cx: &mut Context<Self>) -> AnyElement {
         let is_shown: bool = page == self.page;
         let has_notice: bool = match page {
-            Page::Appearance => false,
+            Page::Appearance | Page::Reset => false,
             Page::Git => self.updates.read(cx).needs_attention(),
         };
         div()
@@ -106,10 +127,55 @@ impl SettingsDialog {
             }))
             .into_any_element()
     }
+
+    fn render_reset(&self) -> AnyElement {
+        let on_erase: Rc<Erase> = self.on_erase.clone();
+        let section = |title: &'static str, text: &'static str, button: Button| {
+            div()
+                .flex()
+                .flex_col()
+                .items_start()
+                .gap(px(10.))
+                .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(title))
+                .child(div().text_color(rgb(TEXT_DIM)).child(text))
+                .child(button)
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(26.))
+            .child(section(
+                "Default settings",
+                "Appearance, place and size of the panels go back to what they were at first. Repositories stay open.",
+                button("reset", "Reset to Defaults…").outline().on_click(|_, window, cx| {
+                    let prompt: Prompt = Prompt::new("Reset to defaults?", "Reset")
+                        .message("Appearance, place and size of the panels go back to what they were at first.");
+                    prompt::open(prompt, window, cx, |_, _, cx| update_layout(cx, |layout| *layout = Layout::default()));
+                }),
+            ))
+            .child(section(
+                "All data",
+                "Starts over as if MxGitViewer had never been opened. Your repositories, their files and their commits are left alone.",
+                button("erase", "Clear Everything…").danger().on_click(move |_, window, cx| {
+                    let on_erase: Rc<Erase> = on_erase.clone();
+                    let prompt: Prompt = Prompt::new("Clear everything?", "Clear Everything")
+                        .message(ERASE_WARNING)
+                        .danger();
+                    prompt::open(prompt, window, cx, move |_, window, cx| {
+                        let on_erase: Rc<Erase> = on_erase.clone();
+                        window.defer(cx, move |window, cx| {
+                            window.close_all_dialogs(cx);
+                            on_erase(window, cx);
+                        });
+                    });
+                }),
+            ))
+            .into_any_element()
+    }
 }
 
 fn render_appearance(cx: &App) -> AnyElement {
-    let (switcher, place): (ProjectSwitcher, ActionsPlace) = (layout(cx).project_switcher, layout(cx).actions_place);
+    let (switcher, place): (RepositorySwitcher, ActionsPlace) = (layout(cx).repository_switcher, layout(cx).actions_place);
     let block = |width: f32, color: u32| div().flex_none().h(px(8.)).w(px(width)).rounded(px(3.)).bg(rgb(color));
     let bar = || div().flex().items_center().size_full().px(px(10.)).gap(px(5.));
     let actions = || div().flex().gap(px(5.)).children([ACCENT; 3].map(|color| block(22., color)));
@@ -125,28 +191,28 @@ fn render_appearance(cx: &App) -> AnyElement {
         .flex()
         .flex_col()
         .gap(px(26.))
-        .child(section("Projects", [
-            choice("Tabs", switcher == ProjectSwitcher::Tabs, |cx| {
-                update_layout(cx, |layout| layout.project_switcher = ProjectSwitcher::Tabs);
+        .child(section("Repositories", [
+            choice("Tabs", switcher == RepositorySwitcher::Tabs, |cx| {
+                update_layout(cx, |layout| layout.repository_switcher = RepositorySwitcher::Tabs);
             })
             .child(preview(bar().child(block(44., ACCENT)).children([block(44., TEXT_FAINT), block(44., TEXT_FAINT)])))
             .into_any_element(),
-            choice("Dropdown", switcher == ProjectSwitcher::Menu, |cx| {
-                update_layout(cx, |layout| layout.project_switcher = ProjectSwitcher::Menu);
+            choice("Dropdown", switcher == RepositorySwitcher::Menu, |cx| {
+                update_layout(cx, |layout| layout.repository_switcher = RepositorySwitcher::Menu);
             })
             .child(preview(bar().child(block(60., ACCENT)).child(icon("chevron-down", px(12.), rgb(TEXT_DIM)))))
             .into_any_element(),
         ]))
         .child(section("Git actions", [
-            choice("Right", place == ActionsPlace::Right, |cx| {
-                update_layout(cx, |layout| layout.actions_place = ActionsPlace::Right);
-            })
-            .child(preview(bar().justify_end().child(actions())))
-            .into_any_element(),
             choice("Center", place == ActionsPlace::Center, |cx| {
                 update_layout(cx, |layout| layout.actions_place = ActionsPlace::Center);
             })
             .child(preview(bar().justify_center().child(actions())))
+            .into_any_element(),
+            choice("Right", place == ActionsPlace::Right, |cx| {
+                update_layout(cx, |layout| layout.actions_place = ActionsPlace::Right);
+            })
+            .child(preview(bar().justify_end().child(actions())))
             .into_any_element(),
         ]))
         .into_any_element()
@@ -199,6 +265,7 @@ impl Render for SettingsDialog {
             _ if found.is_empty() => empty_state("Nothing found").into_any_element(),
             Page::Appearance => render_appearance(cx),
             Page::Git => self.updates.clone().into_any_element(),
+            Page::Reset => self.render_reset(),
         };
         let entries: Vec<AnyElement> = found.iter().map(|&page| self.render_entry(page, cx)).collect();
         div()
@@ -231,6 +298,6 @@ mod tests {
         assert!(Page::Git.matches(""));
         assert!(Page::Git.matches("Git upd"));
         assert!(!Page::Git.matches("git theme"));
-        assert!(Page::Appearance.matches("projects drop"));
+        assert!(Page::Appearance.matches("repositories drop"));
     }
 }

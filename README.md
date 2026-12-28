@@ -6,19 +6,23 @@ windows, without opening a project in an IDE.
 ## Features
 
 - History graph with search (text, regex, hash) and branch, author, date and path filters
+- Complete history of a file, followed through its renames: right-click its tab or its row, then **Show History**
 - Commit details with changed files, as a tree or a flat list
 - Side-by-side diff with syntax highlighting and word-level changes
 - Commit of whole files, blocks of changes or single lines
-- Changelists, amend, commit and push, rollback and stash
-- Files of the working directory, as a tree or a flat list, colored by Git status
+- Changelists that can be dragged in any order, amend, commit and push, rollback and stash
+- Files of the working directory, as a tree or a flat list, colored by Git status, with or without the hidden ones
+- One dialog to select files and directories, with a search: to find files, roll back, move to a changelist or filter the
+  history
 - Files and diffs in tabs, in the middle of the window
 - Branch switcher with search in the title bar
 - Changelists shared with JetBrains IDEs through `.idea/workspace.xml`
 - Branches, tags and stashes: checkout, create, rename, delete, merge, rebase
 - Cherry-pick, revert, reset, fetch, pull and push
 - Conflicts: accept yours or theirs, mark as resolved, continue or abort
-- Appearance settings: projects as tabs or as a dropdown, Git actions on the right or in the center
+- Appearance settings: repositories as tabs or as a dropdown, Git actions in the center or on the right
 - Settings with the versions of Git for Windows: what is installed, what is new, release notes and installation
+- Settings that go back to defaults, or an application that starts over from nothing, in one click
 - Several repositories in tabs, opened or cloned, refreshed automatically when files change
 - One arrangement for every repository, like JetBrains IDEs: drag the button of a panel to the top left, the bottom
   left or the top right to open it there. Each place shows one panel at a time
@@ -30,7 +34,9 @@ windows, without opening a project in an IDE.
 | `Alt+1` | Show or hide the files |
 | `Alt+0` | Show or hide the changes |
 | `Alt+9` | Show or hide the history |
+| `Ctrl+P` | Find files |
 | `Ctrl+F` | Search the history |
+| `Enter` or double click | In the history of a file, open what the commit changed in it |
 | `Ctrl+Enter` | Commit, from the message field |
 | `F5` | Refresh |
 | `Ctrl+W` | Close the open file or diff |

@@ -28,6 +28,7 @@ Speed is the main feature: judge every change by its cost at startup, on refresh
   - `viewer_panel.rs`: background of the window, tabs of files and diffs, each one a `DiffPanel`
   - `workspace.rs`: title bar and open projects; `branch_picker.rs`: its list of branches
   - `settings_dialog.rs`: pages of the settings; add one to `Page`
+  - `file_picker.rs`: dialog to select files, for anything that needs some; `tree.rs` gives rows to every tree
   - `inclusion.rs`: part of a file that goes into the next commit
 - `examples/bench_log.rs`: engine benchmark
 
@@ -43,6 +44,9 @@ Speed is the main feature: judge every change by its cost at startup, on refresh
 - A hidden panel or tab does no work: it catches up when it is shown
 - Ask for confirmation before any action that loses work
 
+- Say "repository" in the interface, never "project", except for the projects of JetBrains IDEs
+- `Settings::erase` deletes everything the application stores: keep it in one of the two folders it knows
+
 ## Partial commits
 
 - A picked row is identified by its content (`RowKey`), never by its line number: the file can change meanwhile
@@ -57,6 +61,7 @@ Speed is the main feature: judge every change by its cost at startup, on refresh
   `.git/mx-git-viewer/pending-changelists.json` and are applied once it closes
 - Lines picked for a commit stay in the memory of the IDE: only blocks assigned to different changelists are saved, in
   the component `LineStatusTrackerManager`, which this application does not read
+- The order of the lists on screen is only ours: `.git/mx-git-viewer/changelist-order.json`
 - Repositories without `.idea` use `.git/mx-git-viewer/changelists.xml`
 
 ## Commands

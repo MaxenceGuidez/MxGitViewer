@@ -57,6 +57,8 @@ pub enum ModelEvent {
     DetailsChanged,
     /// Scroll the log to the selected commit.
     Reveal,
+    /// The filters were replaced to show the history of a file.
+    FileHistory,
     Open(Document),
     Notice { message: SharedString, is_error: bool },
 }
@@ -66,6 +68,17 @@ struct Dirty {
     log: bool,
     status: bool,
 }
+
+/// Commits that changed the filtered paths.
+#[derive(Debug, Default)]
+struct PathHistory {
+    commits: FxHashSet<ObjectId>,
+    /// Path that a single file had in each commit, since it can have been renamed.
+    names: FxHashMap<ObjectId, String>,
+}
+
+/// Rows left by a filter, and what was read about its paths.
+type Filtered = (Vec<u32>, Option<Arc<PathHistory>>);
 
 #[derive(Clone, Debug)]
 pub struct Stash {
@@ -81,6 +94,8 @@ pub struct RepoModel {
     /// Rows left by the filter, `None` when it is empty.
     pub rows: Option<Arc<Vec<u32>>>,
     pub filter: Filter,
+    /// Kept while the filter changes, reading it takes a while in large repositories.
+    path_history: Option<Arc<PathHistory>>,
     pub scope: Scope,
     pub status: Status,
     pub has_status: bool,
@@ -133,6 +148,7 @@ impl RepoModel {
             snapshot: Snapshot::default(),
             rows: None,
             filter: Filter::default(),
+            path_history: None,
             scope: Scope::default(),
             status: Status::default(),
             has_status: false,
@@ -250,6 +266,7 @@ impl RepoModel {
         let is_step_back: bool = !snapshot.complete && self.snapshot.complete && !self.snapshot.is_empty();
         if is_step_back { return; }
         self.snapshot = snapshot;
+        self.path_history = None;
         if self.selected.is_none() && !self.snapshot.is_empty() {
             let id: ObjectId = self.snapshot.refs.head_target().unwrap_or(self.snapshot.commit_at(0).id);
             self.select(id, cx);
@@ -273,8 +290,32 @@ impl RepoModel {
 
     pub fn set_filter(&mut self, filter: Filter, cx: &mut Context<Self>) {
         if self.filter == filter { return; }
+        if self.filter.paths != filter.paths {
+            self.path_history = None;
+            if !filter.paths.is_empty() {
+                // what is on screen has nothing to do with the new paths
+                self.rows = Some(Arc::default());
+            }
+        }
         self.filter = filter;
         self.apply_filter(cx);
+    }
+
+    /// Shows every commit of a file or directory, whatever was filtered before.
+    pub fn show_history(&mut self, path: String, cx: &mut Context<Self>) {
+        self.set_scope(Scope::default(), cx);
+        self.set_filter(Filter { paths: vec![path], ..Filter::default() }, cx);
+        cx.emit(ModelEvent::FileHistory);
+    }
+
+    /// Whether the commits of the filtered paths are still being looked for.
+    pub fn is_reading_paths(&self) -> bool {
+        !self.filter.paths.is_empty() && self.path_history.is_none()
+    }
+
+    /// Path that the file of the filter had in a commit. None when the filter is not about a single file.
+    pub fn filtered_file_in(&self, id: &ObjectId) -> Option<&str> {
+        self.path_history.as_ref()?.names.get(id).map(String::as_str)
     }
 
     fn apply_filter(&mut self, cx: &mut Context<Self>) {
@@ -288,16 +329,33 @@ impl RepoModel {
         let filter: Filter = self.filter.clone();
         let snapshot: Snapshot = self.snapshot.clone();
         let workdir: PathBuf = self.workdir.clone();
-        let search: Task<Result<Vec<u32>>> = cx.background_executor().spawn(async move {
-            let path_commits: Option<FxHashSet<ObjectId>> =
-                filter.path.as_deref().map(|path| commits_touching(&workdir, path)).transpose()?;
-            filter.apply(&snapshot, path_commits.as_ref())
+        let known: Option<Arc<PathHistory>> = self.path_history.clone();
+        let search: Task<Result<Filtered>> = cx.background_executor().spawn(async move {
+            let history: Option<Arc<PathHistory>> = match known {
+                None if !filter.paths.is_empty() => Some(Arc::new(read_path_history(&workdir, &filter.paths)?)),
+                known => known,
+            };
+            // an unfinished regular expression simply matches nothing
+            let rows: Vec<u32> =
+                filter.apply(&snapshot, history.as_ref().map(|history| &history.commits)).unwrap_or_default();
+            Ok((rows, history))
         });
         self.filter_task = Some(cx.spawn(async move |this, cx| {
-            let result: Result<Vec<u32>> = search.await;
+            let result: Result<Filtered> = search.await;
             let _ = this.update(cx, |this, cx| {
-                // an unfinished regular expression simply matches nothing
-                this.rows = Some(Arc::new(result.unwrap_or_default()));
+                let (rows, history) = result.unwrap_or_else(|error| {
+                    this.notice(format!("{error:#}"), true, cx);
+                    (Vec::new(), Some(Arc::default()))
+                });
+                this.path_history = history;
+                this.rows = Some(Arc::new(rows));
+                let is_hidden: bool = this.selected.is_none_or(|id| this.visible_row_of(&id).is_none());
+                if !this.filter.paths.is_empty() && is_hidden && this.row_count() > 0 {
+                    let first: ObjectId = this.snapshot.commit_at(this.log_row(0)).id;
+                    this.select(first, cx);
+                }
+                // the file that is followed is picked out in the details
+                cx.emit(ModelEvent::DetailsChanged);
                 cx.emit(ModelEvent::LogChanged);
                 cx.notify();
             });
@@ -438,7 +496,28 @@ impl RepoModel {
     }
 
     pub fn edit_changelists(&mut self, edits: &[Edit], cx: &mut Context<Self>) {
-        match self.store.edit(edits) {
+        let is_activating: bool = edits.iter().any(|edit| matches!(edit, Edit::Activate { .. }));
+        let mut every: Vec<Edit> =
+            if is_activating { self.changelists.settle(&self.status.changes) } else { Vec::new() };
+        every.extend_from_slice(edits);
+        let result: Result<Changelists> = self.store.edit(&every);
+        self.set_changelists(result, cx);
+    }
+
+    /// Moves a list to the place of another one.
+    pub fn move_changelist(&mut self, moved: &str, target: &str, cx: &mut Context<Self>) {
+        let mut ids: Vec<String> = self.changelists.lists.iter().map(|list| list.id.clone()).collect();
+        let position = |id: &str| ids.iter().position(|other| other == id);
+        let (Some(from), Some(to)) = (position(moved), position(target)) else { return };
+        if from == to { return; }
+        let id: String = ids.remove(from);
+        ids.insert(to, id);
+        let result: Result<Changelists> = self.store.reorder(&ids);
+        self.set_changelists(result, cx);
+    }
+
+    fn set_changelists(&mut self, result: Result<Changelists>, cx: &mut Context<Self>) {
+        match result {
             Ok(changelists) => {
                 let is_queued: bool = changelists.source == Source::IdeOpen && self.changelists.pending == 0;
                 self.changelists = changelists;
@@ -548,9 +627,42 @@ pub fn push_branch(workdir: &Path, branch: &str, has_upstream: bool, remote: Opt
     command::run(workdir, &["push", "--set-upstream", remote, branch]).map(drop)
 }
 
-fn commits_touching(workdir: &Path, path: &str) -> Result<FxHashSet<ObjectId>> {
-    let output: Vec<u8> = command::read(workdir, &["log", "--all", "--format=%H", "--", path])?;
-    Ok(output.split(|&byte| byte == b'\n').filter_map(|line| ObjectId::from_hex(line).ok()).collect())
+fn read_path_history(workdir: &Path, paths: &[String]) -> Result<PathHistory> {
+    if let [path] = paths && !path.ends_with('/') && !workdir.join(path).is_dir() {
+        return read_file_history(workdir, path);
+    }
+    let input: String = format!("--\n{}\n", paths.join("\n"));
+    let output: Vec<u8> =
+        command::read_with(workdir, &["--literal-pathspecs", "log", "--all", "--format=%H", "--stdin"], &input)?;
+    let commits: FxHashSet<ObjectId> =
+        output.split(|&byte| byte == b'\n').filter_map(|line| ObjectId::from_hex(line).ok()).collect();
+    Ok(PathHistory { commits, names: FxHashMap::default() })
+}
+
+/// Commits of a single file, followed through its renames.
+fn read_file_history(workdir: &Path, path: &str) -> Result<PathHistory> {
+    let output: Vec<u8> = command::read(workdir, &[
+        "--literal-pathspecs",
+        "-c",
+        "core.quotePath=false",
+        "log",
+        "--all",
+        "--follow",
+        "--name-only",
+        "--format=%x00%H",
+        "--",
+        path,
+    ])?;
+    let mut history: PathHistory = PathHistory::default();
+    for record in String::from_utf8_lossy(&output).split('\0') {
+        let mut lines = record.lines().filter(|line| !line.is_empty());
+        let Some(id) = lines.next().and_then(|line| ObjectId::from_hex(line.as_bytes()).ok()) else { continue };
+        history.commits.insert(id);
+        if let Some(name) = lines.next() {
+            history.names.insert(id, name.to_owned());
+        }
+    }
+    Ok(history)
 }
 
 fn read_stashes(workdir: &Path, git_dir: &Path) -> Vec<Stash> {

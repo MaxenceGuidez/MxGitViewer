@@ -1,12 +1,14 @@
 use super::theme::*;
 use gpui::{
-    AnyElement, ClipboardItem, Context, Div, ElementId, Entity, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
+    AnyElement, App, ClipboardItem, Context, Div, ElementId, Entity, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
     Render, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Svg, Window, div, prelude::FluentBuilder as _, px, rgb, svg,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Input, InputState};
 use gpui_component::menu::{PopupMenu, PopupMenuItem};
+use gpui_component::notification::Notification;
 use gpui_component::tooltip::Tooltip;
+use gpui_component::{IconName, WindowExt as _};
 use mx_git_viewer::git::status::{ChangeKind, FileChange};
 use std::path::{MAIN_SEPARATOR_STR, Path, PathBuf};
 
@@ -58,6 +60,27 @@ pub fn field(state: &Entity<InputState>) -> Input {
 
 pub fn search_field(state: &Entity<InputState>) -> Input {
     field(state).cleanable(true).prefix(icon("search", px(14.), rgb(TEXT_DIM)))
+}
+
+/// Message at the corner of the window, with a cross as large as the one of dialogs.
+pub fn notify(message: impl Into<SharedString>, is_error: bool, window: &mut Window, cx: &mut App) {
+    let message: SharedString = message.into();
+    let notification: Notification = if is_error { Notification::error(message) } else { Notification::info(message) };
+    let notification: Notification = notification
+        .closable(false)
+        .action(|_, _, cx| {
+            Button::new("close-notice")
+                .icon(IconName::Close)
+                .accessibility_label("Close")
+                .ghost()
+                .on_click(cx.listener(|notice, _, window, cx| {
+                    cx.stop_propagation();
+                    notice.dismiss(window, cx);
+                }))
+        })
+        .autohide(!is_error)
+        .pr(px(0.));
+    window.push_notification(notification, cx);
 }
 
 /// Small cross at the end of a tab.
@@ -228,7 +251,7 @@ pub fn path_menus(
         };
         menu.item(copy("File Name", &names))
             .item(copy("Absolute Path", &absolutes))
-            .item(copy("Path in Project", &relatives))
+            .item(copy("Path in Repository", &relatives))
     })
 }
 

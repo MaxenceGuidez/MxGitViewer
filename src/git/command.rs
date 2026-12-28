@@ -88,6 +88,11 @@ pub fn read(workdir: &Path, args: &[&str]) -> Result<Vec<u8>> {
     check(args, execute(workdir, args, None, Target::Nothing)?)
 }
 
+/// Same as [`read`], with what the command reads from stdin.
+pub fn read_with(workdir: &Path, args: &[&str], input: &str) -> Result<Vec<u8>> {
+    check(args, execute(workdir, args, Some(input.as_bytes()), Target::Nothing)?)
+}
+
 /// Runs a command that changes the repository.
 pub fn run(workdir: &Path, args: &[&str]) -> Result<String> {
     let output: Vec<u8> = check(args, execute(workdir, args, None, Target::Repository)?)?;

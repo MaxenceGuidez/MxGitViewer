@@ -1,5 +1,15 @@
 use mx_git_viewer::git::status::FileChange;
-use rustc_hash::FxHashSet;
+
+/// Something listed by its path in the repository.
+pub trait Located {
+    fn path(&self) -> &str;
+}
+
+impl Located for FileChange {
+    fn path(&self) -> &str {
+        &self.path
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Node {
@@ -22,60 +32,60 @@ impl TreeRow {
     }
 }
 
-/// Flattens files into visible tree rows. `indexes` point into `changes`.
+pub fn flat_rows(indexes: &[usize]) -> Vec<TreeRow> {
+    indexes.iter().map(|&index| TreeRow { depth: 0, node: Node::File { index } }).collect()
+}
+
+/// Flattens files into visible tree rows. `indexes` point into `files`.
 ///
 /// Directories with a single child are merged, as IDEs do.
-pub fn flatten(changes: &[FileChange], indexes: &[usize], collapsed: &FxHashSet<String>, flat: bool) -> Vec<TreeRow> {
-    if flat {
-        return indexes.iter().map(|&index| TreeRow { depth: 0, node: Node::File { index } }).collect();
-    }
+pub fn tree_rows<T: Located>(files: &[T], indexes: &[usize], is_open: &dyn Fn(&str) -> bool) -> Vec<TreeRow> {
     let mut sorted: Vec<usize> = indexes.to_vec();
-    sorted.sort_by(|&left, &right| changes[left].path.split('/').cmp(changes[right].path.split('/')));
-    let mut rows: Vec<TreeRow> = Vec::with_capacity(sorted.len() * 2);
-    push_level(changes, &sorted, "", 0, collapsed, &mut rows);
+    sorted.sort_by(|&left, &right| files[left].path().split('/').cmp(files[right].path().split('/')));
+    let mut rows: Vec<TreeRow> = Vec::new();
+    push_level(files, &sorted, "", 0, is_open, &mut rows);
     rows
 }
 
-fn push_level(
-    changes: &[FileChange],
-    files: &[usize],
+fn push_level<T: Located>(
+    files: &[T],
+    level: &[usize],
     base: &str,
     depth: usize,
-    collapsed: &FxHashSet<String>,
+    is_open: &dyn Fn(&str) -> bool,
     rows: &mut Vec<TreeRow>,
 ) {
-    let inside = |index: usize| -> &str { &changes[index].path[base.len()..] };
+    let inside = |index: usize| -> &str { &files[index].path()[base.len()..] };
     let mut leaves: Vec<usize> = Vec::new();
     let mut start: usize = 0;
-    while start < files.len() {
-        let Some((name, _)) = inside(files[start]).split_once('/') else {
-            leaves.push(files[start]);
+    while start < level.len() {
+        let Some((name, _)) = inside(level[start]).split_once('/') else {
+            leaves.push(level[start]);
             start += 1;
             continue;
         };
-        let length: usize = files[start..]
+        let length: usize = level[start..]
             .iter()
             .take_while(|&&index| inside(index).split_once('/').is_some_and(|(other, _)| other == name))
             .count();
-        let group: &[usize] = &files[start..start + length];
+        let group: &[usize] = &level[start..start + length];
         let mut path: String = format!("{base}{name}/");
-        while let Some(only) = single_directory(changes, group, &path) {
+        while let Some(only) = single_directory(files, group, &path) {
             path.push_str(&only);
             path.push('/');
         }
         let label: String = path[base.len()..path.len() - 1].to_owned();
-        let is_collapsed: bool = collapsed.contains(&path);
         rows.push(TreeRow { depth, node: Node::Directory { path: path.clone(), label, count: length } });
-        if !is_collapsed {
-            push_level(changes, group, &path, depth + 1, collapsed, rows);
+        if is_open(&path) {
+            push_level(files, group, &path, depth + 1, is_open, rows);
         }
         start += length;
     }
     rows.extend(leaves.into_iter().map(|index| TreeRow { depth, node: Node::File { index } }));
 }
 
-fn single_directory(changes: &[FileChange], group: &[usize], path: &str) -> Option<String> {
-    let mut names = group.iter().map(|&index| changes[index].path[path.len()..].split_once('/').map(|(name, _)| name));
+fn single_directory<T: Located>(files: &[T], group: &[usize], path: &str) -> Option<String> {
+    let mut names = group.iter().map(|&index| files[index].path()[path.len()..].split_once('/').map(|(name, _)| name));
     let first: &str = names.next()??;
     names.all(|name| name == Some(first)).then(|| first.to_owned())
 }
@@ -91,7 +101,7 @@ mod tests {
             .iter()
             .map(|path| FileChange { path: (*path).to_owned(), old_path: None, kind: ChangeKind::Modified })
             .collect();
-        let rows: Vec<TreeRow> = flatten(&changes, &[0, 1, 2, 3], &FxHashSet::default(), false);
+        let rows: Vec<TreeRow> = tree_rows(&changes, &[0, 1, 2, 3], &|_| true);
         let labels: Vec<(usize, String)> = rows
             .iter()
             .map(|row| match &row.node {
@@ -102,5 +112,6 @@ mod tests {
         let expected: [(usize, &str); 6] =
             [(0, "app/src 3"), (1, "ui 2"), (2, "a.rs"), (2, "b.rs"), (1, "main.rs"), (0, "README.md")];
         assert_eq!(labels, expected.map(|(depth, label)| (depth, label.to_owned())));
+        assert_eq!(tree_rows(&changes, &[0, 1, 2, 3], &|_| false).len(), 2);
     }
 }

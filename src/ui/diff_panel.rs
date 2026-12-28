@@ -2,7 +2,7 @@ use super::highlight::{Highlighter, Spans, Syntax};
 use super::inclusion::Inclusion;
 use super::model::{Document, ModelEvent, RepoModel};
 use super::theme::*;
-use super::widgets::{checkbox, empty_state, icon, icon_button, separator};
+use super::widgets::{checkbox, empty_state, icon, icon_button, separator, toolbar};
 use anyhow::Result;
 use gpui::{
     AnyElement, ClickEvent, Context, Div, Entity, FocusHandle, Focusable, HighlightStyle, InteractiveElement as _, IntoElement,
@@ -267,14 +267,8 @@ impl DiffPanel {
             .into_any_element()
     }
 
-    /// What can be done with the document, for the header of the viewer.
-    pub fn render_tools(&self, cx: &mut Context<Self>) -> Div {
-        let blocks: usize = self.loaded.as_ref().map_or(0, |loaded| loaded.diff.blocks.len());
-        let position: String = match blocks {
-            0 => String::new(),
-            1 => "1 change".to_owned(),
-            _ => format!("Change {} of {blocks}", self.block + 1),
-        };
+    /// End of the bar of tabs: how to see the document another way.
+    pub fn render_views(&self, cx: &mut Context<Self>) -> Div {
         let model: &RepoModel = self.model.read(cx);
         let change: Option<FileChange> = match &self.document {
             Document::Diff { change, .. } => Some(change.clone()),
@@ -285,38 +279,60 @@ impl DiffPanel {
         let other: Option<(&str, &str, Document)> = match &change {
             Some(change) if is_file => {
                 let diff: Document = Document::Diff { source: DiffSource::Worktree, change: change.clone() };
-                Some(("git-compare", "Show the changes", diff))
+                Some(("diff-arrows", "Show Diff", diff))
             }
             Some(change) if is_worktree && change.kind != ChangeKind::Deleted => {
-                Some(("file-text", "Show the whole file", Document::File { path: change.path.clone() }))
+                Some(("file-text", "Show File", Document::File { path: change.path.clone() }))
             }
             _ => None,
         };
-        let picked: Option<(usize, usize)> = self.divisible().map(|(change, loaded)| {
-            let inclusion: &Inclusion = model.inclusion(&change.path);
-            (loaded.keys.iter().filter(|key| inclusion.contains(key)).count(), loaded.keys.len())
-        });
         div()
             .flex()
             .flex_none()
             .items_center()
             .gap(px(4.))
-            .child(div().pr(px(4.)).text_color(rgb(TEXT_DIM)).child(position))
-            .when(blocks > 0 && !is_file, |bar| {
-                bar.child(
-                    icon_button("previous-change", "arrow-up", "Previous change", self.block > 0).on_click(cx.listener(
-                        |this, _, _, cx| {
-                            if this.block > 0 {
-                                this.go_to_block(this.block - 1, cx);
-                            }
-                        },
-                    )),
-                )
-                .child(
-                    icon_button("next-change", "arrow-down", "Next change", self.block + 1 < blocks)
-                        .on_click(cx.listener(|this, _, _, cx| this.go_to_block(this.block + 1, cx))),
-                )
+            .when(is_file, |bar| {
+                bar.child(icon("lock", px(13.), rgb(TEXT_DIM)))
+                    .child(div().flex_none().pr(px(8.)).text_color(rgb(TEXT_DIM)).child("Read-only"))
             })
+            .when_some(other, |bar, (glyph, tooltip, document)| {
+                bar.child(icon_button("other-view", glyph, tooltip.to_owned(), true).on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        let document: Document = document.clone();
+                        this.model.update(cx, |_, cx| cx.emit(ModelEvent::Open(document)));
+                    },
+                )))
+            })
+    }
+
+    /// Bar of a diff, under the tabs.
+    fn render_tools(&self, cx: &mut Context<Self>) -> Div {
+        let blocks: usize = self.loaded.as_ref().map_or(0, |loaded| loaded.diff.blocks.len());
+        let position: String = match blocks {
+            0 => String::new(),
+            1 => "1 change".to_owned(),
+            _ => format!("Change {} of {blocks}", self.block + 1),
+        };
+        let model: &RepoModel = self.model.read(cx);
+        let picked: Option<(usize, usize)> = self.divisible().map(|(change, loaded)| {
+            let inclusion: &Inclusion = model.inclusion(&change.path);
+            (loaded.keys.iter().filter(|key| inclusion.contains(key)).count(), loaded.keys.len())
+        });
+        toolbar()
+            .overflow_hidden()
+            .child(
+                icon_button("previous-change", "arrow-up", "Previous change", self.block > 0).on_click(cx.listener(
+                    |this, _, _, cx| {
+                        if this.block > 0 {
+                            this.go_to_block(this.block - 1, cx);
+                        }
+                    },
+                )),
+            )
+            .child(
+                icon_button("next-change", "arrow-down", "Next change", self.block + 1 < blocks)
+                    .on_click(cx.listener(|this, _, _, cx| this.go_to_block(this.block + 1, cx))),
+            )
             .when_some(picked, |bar, (included, count)| {
                 let is_all: bool = included == count;
                 let label: String = match included {
@@ -343,18 +359,8 @@ impl DiffPanel {
                         })),
                 )
             })
-            .when(is_file, |bar| {
-                bar.child(icon("lock", px(13.), rgb(TEXT_DIM)))
-                    .child(div().flex_none().pr(px(8.)).text_color(rgb(TEXT_DIM)).child("Read-only"))
-            })
-            .when_some(other, |bar, (glyph, tooltip, document)| {
-                bar.child(icon_button("other-view", glyph, tooltip.to_owned(), true).on_click(cx.listener(
-                    move |this, _, _, cx| {
-                        let document: Document = document.clone();
-                        this.model.update(cx, |_, cx| cx.emit(ModelEvent::Open(document)));
-                    },
-                )))
-            })
+            .child(div().flex_1())
+            .child(div().flex_none().pr(px(8.)).text_color(rgb(TEXT_DIM)).child(position))
     }
 }
 
@@ -430,11 +436,13 @@ impl Render for DiffPanel {
             (None, Some(loaded)) => loaded.diff.notice.map(str::to_owned),
             (None, None) => None,
         };
+        let tools: Option<Div> = matches!(self.document, Document::Diff { .. }).then(|| self.render_tools(cx));
         div()
             .flex()
             .flex_col()
             .size_full()
             .track_focus(&self.focus)
+            .children(tools)
             .child(
                 div()
                     .relative()

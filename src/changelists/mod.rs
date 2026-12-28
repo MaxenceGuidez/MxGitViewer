@@ -52,6 +52,21 @@ impl Changelists {
             .or_else(|| self.lists.iter().position(|list| list.is_active))
             .unwrap_or(0)
     }
+
+    /// Edits that write down which changes are in the active list only because no other one has them.
+    ///
+    /// Without them, making another list active would move these changes along.
+    pub fn settle(&self, changes: &[FileChange]) -> Vec<Edit> {
+        let Some(active) = self.active() else { return Vec::new() };
+        let is_listed = |change: &FileChange| {
+            self.lists.iter().any(|list| list.changes.iter().any(|listed| listed.matches(change)))
+        };
+        changes
+            .iter()
+            .filter(|change| change.kind != ChangeKind::Untracked && !is_listed(change))
+            .map(|change| Edit::Move { change: ListedChange::from(change), list: active.id.clone() })
+            .collect()
+    }
 }
 
 /// Changelists of one repository.
@@ -62,21 +77,24 @@ pub struct Store {
     prefix: String,
     project: Option<PathBuf>,
     journal: PathBuf,
+    /// Order of the lists on screen. An IDE sorts its own by name and keeps no other order.
+    order: PathBuf,
 }
 
 impl Store {
     pub fn locate(workdir: &Path, git_dir: &Path) -> Self {
-        let own: PathBuf = git_dir.join("mx-git-viewer");
+        let own: PathBuf = crate::git::storage_in(git_dir);
         let journal: PathBuf = own.join("pending-changelists.json");
+        let order: PathBuf = own.join("changelist-order.json");
         match find_workspace(workdir) {
             Some((project, file)) => {
                 let prefix: String = project
                     .strip_prefix(workdir)
                     .map(|prefix| prefix.to_string_lossy().replace('\\', "/"))
                     .unwrap_or_default();
-                Self { file, prefix, project: Some(project), journal }
+                Self { file, prefix, project: Some(project), journal, order }
             }
-            None => Self { file: own.join("changelists.xml"), prefix: String::new(), project: None, journal },
+            None => Self { file: own.join("changelists.xml"), prefix: String::new(), project: None, journal, order },
         }
     }
 
@@ -99,10 +117,11 @@ impl Store {
         if source != Source::IdeOpen && !edits.is_empty() {
             self.write(&edits)?;
             self.write_journal(&[])?;
-            return Ok(Changelists { lists: self.read_file()?, source, pending: 0 });
+            return Ok(Changelists { lists: self.sorted(self.read_file()?), source, pending: 0 });
         }
         let mut lists: Vec<Changelist> = self.read_file()?;
         apply(&mut lists, &edits);
+        let lists: Vec<Changelist> = self.sorted(lists);
         Ok(Changelists { lists, source, pending: edits.len() })
     }
 
@@ -113,7 +132,20 @@ impl Store {
         self.read()
     }
 
-    /// Forgets queued moves of files that no longer have changes.
+    /// Lists that were never moved stay after the others.
+    fn sorted(&self, mut lists: Vec<Changelist>) -> Vec<Changelist> {
+        let order: Vec<String> =
+            std::fs::read(&self.order).ok().and_then(|json| serde_json::from_slice(&json).ok()).unwrap_or_default();
+        lists.sort_by_key(|list| order.iter().position(|id| *id == list.id).unwrap_or(usize::MAX));
+        lists
+    }
+
+    pub fn reorder(&self, ids: &[String]) -> Result<Changelists> {
+        write_atomically(&self.order, &serde_json::to_vec(ids)?)?;
+        self.read()
+    }
+
+    /// Forgets files that no longer have changes, so that the next ones go to the active list.
     pub fn prune(&self, changes: &[FileChange]) -> Result<()> {
         let mut journal: Vec<Edit> = self.read_journal();
         let count: usize = journal.len();
@@ -124,7 +156,16 @@ impl Store {
         if journal.len() != count {
             self.write_journal(&journal)?;
         }
-        Ok(())
+        // an IDE takes care of its own file
+        if self.project.is_some() { return Ok(()); }
+        let mut lists: Vec<Changelist> = self.read_file()?;
+        let mut has_changed: bool = false;
+        for list in &mut lists {
+            let count: usize = list.changes.len();
+            list.changes.retain(|listed| changes.iter().any(|change| listed.matches(change)));
+            has_changed |= list.changes.len() != count;
+        }
+        if has_changed { self.write_lists(&lists) } else { Ok(()) }
     }
 
     fn read_file(&self) -> Result<Vec<Changelist>> {
@@ -141,10 +182,14 @@ impl Store {
     }
 
     fn write(&self, edits: &[Edit]) -> Result<()> {
-        let xml: String = std::fs::read_to_string(&self.file).unwrap_or_default();
         let mut lists: Vec<Changelist> = self.read_file()?;
         apply(&mut lists, edits);
-        let updated: String = workspace::replace_lists(&xml, &lists, &self.prefix)?;
+        self.write_lists(&lists)
+    }
+
+    fn write_lists(&self, lists: &[Changelist]) -> Result<()> {
+        let xml: String = std::fs::read_to_string(&self.file).unwrap_or_default();
+        let updated: String = workspace::replace_lists(&xml, lists, &self.prefix)?;
         write_atomically(&self.file, updated.as_bytes())
     }
 
@@ -329,6 +374,27 @@ mod tests {
         let lists: Changelists = store.edit(&[create("Later")])?;
         assert_eq!(lists.source, Source::Own);
         assert_eq!(store.read()?.lists.len(), 2);
+
+        let ids: Vec<String> = lists.lists.iter().rev().map(|list| list.id.clone()).collect();
+        assert_eq!(store.reorder(&ids)?.lists[0].name, "Later");
+        let names = |lists: Changelists| lists.lists.into_iter().map(|list| list.name).collect::<Vec<String>>();
+        assert_eq!(names(store.edit(&[create("Last")])?), ["Later", "Changes", "Last"]);
+        Ok(())
+    }
+
+    #[test]
+    fn changes_stay_in_their_list_when_another_one_becomes_active() -> Result<()> {
+        let root: tempfile::TempDir = tempfile::tempdir()?;
+        let store: Store = Store::locate(root.path(), &root.path().join(".git"));
+        let lists: Changelists = store.edit(&[create("Later")])?;
+        let mut edits: Vec<Edit> = lists.settle(&[modified("a.rs")]);
+        edits.push(Edit::Activate { id: lists.lists[1].id.clone() });
+        let lists: Changelists = store.edit(&edits)?;
+        assert_eq!((lists.list_of(&modified("a.rs")), lists.list_of(&modified("b.rs"))), (0, 1));
+
+        // committed, then changed again
+        store.prune(&[modified("b.rs")])?;
+        assert_eq!(store.read()?.list_of(&modified("a.rs")), 1);
         Ok(())
     }
 }

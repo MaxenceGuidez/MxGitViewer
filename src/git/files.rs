@@ -7,6 +7,7 @@ use std::path::Path;
 pub struct Entry {
     pub name: String,
     pub is_directory: bool,
+    pub is_hidden: bool,
 }
 
 /// Lists a directory of the working tree, given with a trailing slash. The root is empty.
@@ -16,12 +17,27 @@ pub fn read_directory(workdir: &Path, directory: &str) -> Result<Vec<Entry>> {
         .filter_map(|entry| {
             let kind: std::fs::FileType = entry.file_type().ok()?;
             let is_directory: bool = if kind.is_symlink() { entry.path().is_dir() } else { kind.is_dir() };
-            Some(Entry { name: entry.file_name().to_string_lossy().into_owned(), is_directory })
+            let name: String = entry.file_name().to_string_lossy().into_owned();
+            let is_hidden: bool = name.starts_with('.') || has_hidden_attribute(&entry);
+            Some(Entry { name, is_directory, is_hidden })
         })
         .filter(|entry| entry.name != ".git")
         .collect();
     entries.sort_by_cached_key(|entry| (!entry.is_directory, entry.name.to_lowercase()));
     Ok(entries)
+}
+
+#[cfg(windows)]
+fn has_hidden_attribute(entry: &std::fs::DirEntry) -> bool {
+    use std::os::windows::fs::MetadataExt as _;
+    const FILE_ATTRIBUTE_HIDDEN: u32 = 0x2;
+    // already read along with the directory
+    entry.metadata().is_ok_and(|metadata| metadata.file_attributes() & FILE_ATTRIBUTE_HIDDEN != 0)
+}
+
+#[cfg(not(windows))]
+fn has_hidden_attribute(_entry: &std::fs::DirEntry) -> bool {
+    false
 }
 
 /// Every file of the working tree that is not ignored, sorted by path.

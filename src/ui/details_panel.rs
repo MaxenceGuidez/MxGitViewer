@@ -2,7 +2,7 @@ use super::layout::{SharedLayout, layout, update_layout};
 use super::model::{Document, ModelEvent, RepoModel};
 use super::theme::*;
 use super::time;
-use super::tree::{Node, TreeRow, flatten};
+use super::tree::{Node, TreeRow, flat_rows, tree_rows};
 use super::widgets::{chevron, empty_state, file_icon, file_label, icon, icon_button, path_menus, toggle_button, toolbar};
 use gpui::{
     AnyElement, ClipboardItem, Context, Entity, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
@@ -27,6 +27,8 @@ pub struct DetailsPanel {
     rows: Vec<TreeRow>,
     selected: Option<usize>,
     shown: Option<ObjectId>,
+    /// File whose history is on screen, under the name it had in this commit.
+    followed: Option<String>,
     scroll: UniformListScrollHandle,
     message_scroll: ScrollHandle,
     _subscriptions: Vec<Subscription>,
@@ -53,6 +55,7 @@ impl DetailsPanel {
             rows: Vec::new(),
             selected: None,
             shown: None,
+            followed: None,
             scroll: UniformListScrollHandle::new(),
             message_scroll: ScrollHandle::new(),
             _subscriptions: subscriptions,
@@ -66,14 +69,24 @@ impl DetailsPanel {
         self.was_flat = layout(cx).is_details_flat;
         self.rows = details.as_ref().map_or_else(Vec::new, |details| {
             let indexes: Vec<usize> = (0..details.changes.len()).collect();
-            flatten(&details.changes, &indexes, &self.collapsed, self.was_flat)
+            match self.was_flat {
+                true => flat_rows(&indexes),
+                false => tree_rows(&details.changes, &indexes, &|path| !self.collapsed.contains(path)),
+            }
         });
-        let id: Option<ObjectId> = details.map(|details| details.id);
-        if self.shown != id {
+        let id: Option<ObjectId> = details.as_ref().map(|details| details.id);
+        let followed: Option<String> = id.and_then(|id| self.model.read(cx).filtered_file_in(&id).map(str::to_owned));
+        if self.shown != id || (self.followed != followed && followed.is_some()) {
             self.shown = id;
-            self.selected = None;
-            self.scroll.scroll_to_item(0, gpui::ScrollStrategy::Top);
+            // in the history of a file, that file is the one to look at
+            self.selected = details.as_ref().and_then(|details| {
+                details.changes.iter().position(|change| Some(&change.path) == followed.as_ref())
+            });
+            let is_selected = |row: &TreeRow| matches!(row.node, Node::File { index } if Some(index) == self.selected);
+            let row: usize = self.rows.iter().position(is_selected).unwrap_or_default();
+            self.scroll.scroll_to_item(row, gpui::ScrollStrategy::Center);
         }
+        self.followed = followed;
         cx.notify();
     }
 
@@ -301,14 +314,8 @@ impl Render for DetailsPanel {
                         let Some(change) = change else { return menu.label("Select a file") };
                         let model: Entity<RepoModel> = state.model.clone();
                         let filter_path: String = change.path.clone();
-                        let menu: PopupMenu = menu.item(PopupMenuItem::new("Show File History").on_click(move |_, _, cx| {
-                            model.update(cx, |model, cx| {
-                                let filter = mx_git_viewer::git::log::Filter {
-                                    path: Some(filter_path.clone()),
-                                    ..model.filter.clone()
-                                };
-                                model.set_filter(filter, cx);
-                            });
+                        let menu: PopupMenu = menu.item(PopupMenuItem::new("Show History").on_click(move |_, _, cx| {
+                            model.update(cx, |model, cx| model.show_history(filter_path.clone(), cx));
                         }))
                         .separator();
                         path_menus(menu, workdir.clone(), vec![change.path], window, cx)

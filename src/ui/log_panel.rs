@@ -1,14 +1,15 @@
 use super::branches_panel::ask_new_branch;
 use super::graph_view::{GraphDecoration, last_lane, rows_around, text_offset};
 use super::layout::{layout, update_layout};
-use super::model::{ModelEvent, RepoModel};
+use super::file_picker::{FilePicker, Files};
+use super::model::{Document, ModelEvent, RepoModel};
 use super::prompt::{self, Prompt};
 use super::theme::*;
 use super::time;
 use super::widgets::{empty_state, icon, icon_button, menu_button, search_field, separator, toggle_button, toolbar};
 use gpui::{
     AnyElement, App, AppContext as _, ClipboardItem, Context, Div, Entity, FocusHandle, Focusable, InteractiveElement as _, IntoElement,
-    KeyDownEvent, MouseButton, ParentElement as _, Render, ScrollStrategy, SharedString, Stateful,
+    KeyDownEvent, MouseButton, MouseDownEvent, ParentElement as _, Render, ScrollStrategy, SharedString, Stateful,
     StatefulInteractiveElement as _, Styled as _, Subscription, UniformListScrollHandle, Window, div,
     prelude::FluentBuilder as _, px, rgb, uniform_list,
 };
@@ -16,6 +17,7 @@ use gpui_component::button::Button;
 use gpui_component::input::{InputEvent, InputState};
 use gpui_component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_component::scroll::Scrollbar;
+use mx_git_viewer::git::diff::DiffSource;
 use mx_git_viewer::git::log::{Commit, Filter, Scope, Snapshot};
 use mx_git_viewer::git::refs::{Head, RefKind, Reference};
 use mx_git_viewer::git::ObjectId;
@@ -35,6 +37,8 @@ pub struct LogPanel {
     scroll: UniformListScrollHandle,
     focus: FocusHandle,
     since_label: Option<&'static str>,
+    /// Shown in a column, where the filters need a row of their own.
+    pub is_narrow: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -43,10 +47,15 @@ impl LogPanel {
         let search: Entity<InputState> = cx.new(|cx| InputState::new(window, cx).placeholder("Text or hash"));
         let subscriptions: Vec<Subscription> = vec![
             cx.observe(&model, |_, _, cx| cx.notify()),
-            cx.subscribe(&model, |this, _, event, cx| {
-                if matches!(event, ModelEvent::Reveal) {
-                    this.scroll_to_selection(ScrollStrategy::Center, cx);
+            cx.subscribe_in(&model, window, |this, _, event, window, cx| match event {
+                ModelEvent::Reveal => this.scroll_to_selection(ScrollStrategy::Center, cx),
+                ModelEvent::FileHistory => {
+                    this.since_label = None;
+                    this.search.update(cx, |search, cx| search.set_value("", window, cx));
+                    this.scroll.scroll_to_item(0, ScrollStrategy::Top);
+                    this.focus.focus(window, cx);
                 }
+                _ => {}
             }),
             cx.subscribe_in(&search, window, |this, search, event, window, cx| match event {
                 InputEvent::Change => {
@@ -66,6 +75,7 @@ impl LogPanel {
             scroll: UniformListScrollHandle::new(),
             focus: cx.focus_handle(),
             since_label: None,
+            is_narrow: false,
             _subscriptions: subscriptions,
         }
     }
@@ -105,10 +115,26 @@ impl LogPanel {
         });
     }
 
+    /// In the history of a file, shows what the selected commit did to it.
+    fn open_filtered_file(&self, cx: &mut Context<Self>) {
+        self.model.update(cx, |model, cx| {
+            let Some(details) = model.details.clone().filter(|details| model.selected == Some(details.id)) else { return };
+            let Some(path) = model.filtered_file_in(&details.id) else { return };
+            let Some(change) = details.changes.iter().find(|change| change.path == path).cloned() else { return };
+            let source: DiffSource = DiffSource::Commit { id: details.id, parent: details.parents.first().copied() };
+            cx.emit(ModelEvent::Open(Document::Diff { source, change }));
+        });
+    }
+
     fn on_key(&mut self, event: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
         let model: &RepoModel = self.model.read(cx);
         let count: isize = model.row_count() as isize;
         if count == 0 { return; }
+        if event.keystroke.key == "enter" {
+            self.open_filtered_file(cx);
+            cx.stop_propagation();
+            return;
+        }
         let current: isize = model.selected.and_then(|id| model.visible_row_of(&id)).map_or(-1, |row| row as isize);
         let target: isize = match event.keystroke.key.as_str() {
             "down" => current + 1,
@@ -215,22 +241,38 @@ impl LogPanel {
     }
 
     fn path_filter(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let path: Option<String> = self.model.read(cx).filter.path.clone();
-        let is_active: bool = path.is_some();
+        let paths: Vec<String> = self.model.read(cx).filter.paths.clone();
+        let label: String = match paths.as_slice() {
+            [] => "Paths".into(),
+            [path] => path.trim_end_matches('/').rsplit('/').next().unwrap_or_default().to_owned(),
+            paths => format!("{} paths", paths.len()),
+        };
         let model: Entity<RepoModel> = self.model.clone();
-        self.filter_button("filter-path", path.clone().unwrap_or_else(|| "Paths".into()), is_active).on_click(move |_, window, cx| {
-            let model: Entity<RepoModel> = model.clone();
-            let prompt: Prompt = Prompt::new("Filter by path", "Filter")
-                .message("File or folder, relative to the repository root. Leave empty to show everything.")
-                .input("src/app", path.clone().unwrap_or_default())
-                .allow_empty();
-            prompt::open(prompt, window, cx, move |path, _, cx| {
-                let path: Option<String> = (!path.is_empty()).then_some(path);
-                model.update(cx, |model, cx| {
-                    let filter: Filter = Filter { path, ..model.filter.clone() };
-                    model.set_filter(filter, cx);
-                });
+        self.filter_button("filter-path", label, !paths.is_empty()).dropdown_menu(move |menu, _, _| {
+            let everything: PopupMenuItem = {
+                let model: Entity<RepoModel> = model.clone();
+                PopupMenuItem::new("All paths")
+                    .checked(paths.is_empty())
+                    .on_click(move |_, _, cx| filter_paths(&model, Vec::new(), cx))
+            };
+            let selecting: Entity<RepoModel> = model.clone();
+            let typing: Entity<RepoModel> = model.clone();
+            const SHOWN: usize = 12;
+            let menu: PopupMenu = menu
+                .item(everything)
+                .separator()
+                .item(PopupMenuItem::new("Select Files…").on_click(move |_, window, cx| {
+                    select_paths(&selecting, window, cx);
+                }))
+                .item(PopupMenuItem::new("Enter a Path…").on_click(move |_, window, cx| {
+                    enter_path(&typing, window, cx);
+                }));
+            if paths.is_empty() { return menu; }
+            let menu: PopupMenu = paths.iter().take(SHOWN).fold(menu.separator(), |menu, path| {
+                menu.item(PopupMenuItem::new(path.clone()).checked(true).disabled(true))
             });
+            let hidden: usize = paths.len().saturating_sub(SHOWN);
+            menu.when(hidden > 0, |menu| menu.label(format!("and {hidden} more")))
         })
     }
 
@@ -241,14 +283,23 @@ impl LogPanel {
     fn render_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let filter: Filter = self.model.read(cx).filter.clone();
         let has_selection: bool = self.model.read(cx).selected.is_some();
-        toolbar()
+        let is_narrow: bool = self.is_narrow;
+        let filters: [AnyElement; 4] = [
+            self.branch_filter(cx).into_any_element(),
+            self.author_filter(cx).into_any_element(),
+            self.date_filter(cx).into_any_element(),
+            self.path_filter(cx).into_any_element(),
+        ];
+        let (beside, below): (Option<[AnyElement; 4]>, Option<[AnyElement; 4]>) =
+            if is_narrow { (None, Some(filters)) } else { (Some(filters), None) };
+        let bar: Div = toolbar()
             .overflow_hidden()
             .child(
                 toggle_button("toggle-branches", "panel-left", "Branches", layout(cx).has_branches)
                     .on_click(|_, _, cx| update_layout(cx, |layout| layout.has_branches = !layout.has_branches)),
             )
             .child(
-                div().w(px(270.)).min_w(px(170.)).child(
+                div().map(|field| if is_narrow { field.flex_1() } else { field.w(px(270.)) }).min_w(px(130.)).child(
                     search_field(&self.search)
                         .suffix(
                             div()
@@ -267,11 +318,8 @@ impl LogPanel {
                         ),
                 ),
             )
-            .child(self.branch_filter(cx))
-            .child(self.author_filter(cx))
-            .child(self.date_filter(cx))
-            .child(self.path_filter(cx))
-            .child(div().flex_1())
+            .children(beside.into_iter().flatten())
+            .when(!is_narrow, |bar| bar.child(div().flex_1()))
             .child(icon_button("refresh", "refresh-cw", "Refresh", true).on_click(cx.listener(|this, _, _, cx| {
                 this.model.update(cx, |model, cx| model.refresh(cx));
             })))
@@ -290,7 +338,10 @@ impl LogPanel {
                         model.reveal(id, cx);
                     }
                 });
-            })))
+            })));
+        div().flex().flex_col().flex_none().child(bar).children(
+            below.map(|filters| toolbar().justify_between().overflow_hidden().children(filters)),
+        )
     }
 
     fn render_rows(&mut self, range: Range<usize>, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -340,9 +391,12 @@ impl LogPanel {
                         let date: String = time::short(commit.author_time, today);
                         row.child(div().flex_none().w(px(DATE_WIDTH)).truncate().child(date))
                     })
-                    .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, window, cx| {
+                    .on_mouse_down(MouseButton::Left, cx.listener(move |this, event: &MouseDownEvent, window, cx| {
                         this.focus.focus(window, cx);
                         this.model.update(cx, |model, cx| model.select(id, cx));
+                        if event.click_count == 2 {
+                            this.open_filtered_file(cx);
+                        }
                     }))
                     .on_mouse_down(MouseButton::Right, cx.listener(move |this, _, window, cx| {
                         this.focus.focus(window, cx);
@@ -352,6 +406,37 @@ impl LogPanel {
             })
             .collect()
     }
+}
+
+fn filter_paths(model: &Entity<RepoModel>, paths: Vec<String>, cx: &mut App) {
+    model.update(cx, |model, cx| {
+        let filter: Filter = Filter { paths, ..model.filter.clone() };
+        model.set_filter(filter, cx);
+    });
+}
+
+fn select_paths(model: &Entity<RepoModel>, window: &mut Window, cx: &mut App) {
+    let state: &RepoModel = model.read(cx);
+    let files: Files = Files::Worktree { workdir: state.workdir.clone(), changes: state.status.changes.clone() };
+    let picker: FilePicker = FilePicker::new(files, "Show History").selected(state.filter.paths.clone()).allow_none();
+    let model: Entity<RepoModel> = model.clone();
+    picker.open("Select Files", window, cx, move |selection, _, cx| filter_paths(&model, selection.paths, cx));
+}
+
+fn enter_path(model: &Entity<RepoModel>, window: &mut Window, cx: &mut App) {
+    let current: String = match model.read(cx).filter.paths.as_slice() {
+        [path] => path.clone(),
+        _ => String::new(),
+    };
+    let prompt: Prompt = Prompt::new("Filter by path", "Filter")
+        .message("File or folder, relative to the repository root. Deleted ones work too. Leave empty to show everything.")
+        .input("src/app", current)
+        .allow_empty();
+    let model: Entity<RepoModel> = model.clone();
+    prompt::open(prompt, window, cx, move |path, _, cx| {
+        let path: String = path.replace('\\', "/");
+        filter_paths(&model, if path.is_empty() { Vec::new() } else { vec![path] }, cx);
+    });
 }
 
 fn authors_by_activity(snapshot: &Snapshot) -> Vec<String> {
@@ -506,6 +591,7 @@ impl Render for LogPanel {
         let model: &RepoModel = self.model.read(cx);
         let count: usize = model.row_count();
         let is_complete: bool = model.snapshot.complete;
+        let is_reading_paths: bool = model.is_reading_paths();
         let decoration: GraphDecoration = GraphDecoration {
             snapshot: model.snapshot.clone(),
             filtered: model.rows.clone(),
@@ -527,7 +613,11 @@ impl Render for LogPanel {
                     .on_key_down(cx.listener(Self::on_key))
                     .map(|list| {
                         if count == 0 {
-                            let message: &str = if is_complete { "No commits to show" } else { "Loading history…" };
+                            let message: &str = match is_complete {
+                                true if is_reading_paths => "Looking for commits…",
+                                true => "No commits to show",
+                                false => "Loading history…",
+                            };
                             return list.child(empty_state(message));
                         }
                         list.child(

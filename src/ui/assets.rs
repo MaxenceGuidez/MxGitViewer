@@ -6,7 +6,10 @@ pub struct Assets;
 
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
-        AllAssets.load(path)
+        match path {
+            "icons/diff-arrows.svg" => Ok(Some(Cow::Borrowed(include_bytes!("../../assets/icons/diff-arrows.svg")))),
+            _ => AllAssets.load(path),
+        }
     }
 
     fn list(&self, path: &str) -> Result<Vec<SharedString>> {

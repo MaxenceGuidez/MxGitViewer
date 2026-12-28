@@ -5,6 +5,7 @@ mod clone_dialog;
 mod commit_panel;
 mod details_panel;
 mod diff_panel;
+mod file_picker;
 mod files_panel;
 mod git_updates;
 mod graph_view;

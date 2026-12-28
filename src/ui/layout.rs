@@ -1,6 +1,6 @@
 use super::theme::*;
 use gpui::{
-    App, AppContext as _, BorrowAppContext as _, Context, Div, Global, InteractiveElement as _, IntoElement, MouseButton,
+    App, AppContext as _, BorrowAppContext as _, Context, Div, DragMoveEvent, Global, InteractiveElement as _, IntoElement, MouseButton,
     MouseDownEvent, Pixels, Point, Render, Stateful, StatefulInteractiveElement as _, Styled as _, Window, div, px, rgb,
 };
 use mx_git_viewer::settings::{Layout, Zone};
@@ -10,7 +10,7 @@ pub const GAP: f32 = 6.;
 /// Kept free for the open files when columns are wide.
 const VIEWER_MIN_WIDTH: f32 = 320.;
 const LOG_MIN_WIDTH: f32 = 340.;
-/// Under this, the details of a commit go below the log and branches are left out.
+/// Under this, branches go above the log and the details of a commit below.
 const HISTORY_MIN_WIDTH: f32 = 620.;
 
 /// Layout shared by every repository, so that switching between them moves nothing.
@@ -33,25 +33,35 @@ pub enum Divider {
     Zone(Zone),
     Branches,
     Details,
+    /// Same ones in a history shown in a column.
+    BranchesAbove,
+    DetailsBelow,
+    /// Between the changes and the commit message on their right.
+    Message,
 }
 
 impl Divider {
     /// Moves the border by a distance, starting from the size it had when the drag began.
-    fn apply(self, layout: &mut Layout, start: f32, distance: Point<f32>, height: f32) {
+    /// `extent` is the size that shares are a part of.
+    fn apply(self, layout: &mut Layout, start: f32, distance: Point<f32>, extent: f32) {
+        let part: Point<f32> = distance.map(|distance| distance / extent.max(1.));
         match self {
             Self::Zone(Zone::LeftTop) => layout.left_width = (start + distance.x).clamp(200., 1200.),
             Self::Zone(Zone::RightTop) => layout.right_width = (start - distance.x).clamp(200., 1200.),
             Self::Zone(Zone::LeftBottom) => {
-                layout.bottom_share = (start - distance.y / height.max(1.)).clamp(0.15, 0.85);
+                layout.bottom_share = (start - part.y).clamp(0.15, 0.85);
             }
             Self::Branches => layout.branches_width = (start + distance.x).clamp(130., 500.),
             Self::Details => layout.details_width = (start - distance.x).clamp(180., 700.),
+            Self::BranchesAbove => layout.branches_share = (start + part.y).clamp(0.1, 0.45),
+            Self::DetailsBelow => layout.details_share = (start - part.y).clamp(0.1, 0.5),
+            Self::Message => layout.message_share = (start - part.x).clamp(0.2, 0.75),
         }
     }
 }
 
 /// Value carried while a border is dragged.
-pub struct DraggedDivider;
+pub struct DraggedDivider(Divider);
 
 impl Render for DraggedDivider {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
@@ -64,19 +74,24 @@ pub struct Resize {
     divider: Divider,
     origin: Point<Pixels>,
     start: f32,
+    extent: f32,
 }
 
 impl Resize {
-    pub fn follow(self, position: Point<Pixels>, height: f32, cx: &mut App) {
-        let distance: Point<f32> = (position - self.origin).map(f32::from);
-        update_layout(cx, |layout| self.divider.apply(layout, self.start, distance, height));
+    pub fn follow(self, event: &DragMoveEvent<DraggedDivider>, cx: &mut App) {
+        // several views listen, each one to its own borders
+        if event.drag(cx).0 != self.divider { return; }
+        let distance: Point<f32> = (event.event.position - self.origin).map(f32::from);
+        update_layout(cx, |layout| self.divider.apply(layout, self.start, distance, self.extent));
     }
 }
 
 /// Draggable border. `size` is the one on screen, which a narrow window can make smaller than the saved one.
+/// `extent` is what it is a part of, for the borders saved as a share.
 pub fn divider<T: 'static>(
     divider: Divider,
     size: f32,
+    extent: f32,
     cx: &mut Context<T>,
     begin: fn(&mut T, Resize),
 ) -> Stateful<Div> {
@@ -84,12 +99,12 @@ pub fn divider<T: 'static>(
         .id(gpui::SharedString::from(format!("{divider:?}")))
         .occlude()
         .on_mouse_down(MouseButton::Left, cx.listener(move |this, event: &MouseDownEvent, _, _| {
-            begin(this, Resize { divider, origin: event.position, start: size });
+            begin(this, Resize { divider, origin: event.position, start: size, extent });
         }))
-        .on_drag(DraggedDivider, |_, _, _, cx| cx.new(|_| DraggedDivider))
+        .on_drag(DraggedDivider(divider), move |_, _, _, cx| cx.new(|_| DraggedDivider(divider)))
         .hover(|style| style.bg(rgb(CONTROL_BORDER)));
     match divider {
-        Divider::Zone(Zone::LeftBottom) => handle.h(px(GAP)).w_full().cursor_row_resize(),
+        Divider::Zone(Zone::LeftBottom) | Divider::BranchesAbove | Divider::DetailsBelow => handle.h(px(GAP)).w_full().cursor_row_resize(),
         _ => handle.w(px(GAP)).h_full().cursor_col_resize(),
     }
 }
@@ -136,5 +151,9 @@ mod tests {
         Divider::Zone(Zone::RightTop).apply(&mut layout, 350., moved, 900.);
         Divider::Zone(Zone::LeftBottom).apply(&mut layout, 0.5, moved, 900.);
         assert_eq!((layout.left_width, layout.right_width, layout.bottom_share), (380., 320., 0.4));
+        Divider::BranchesAbove.apply(&mut layout, 0.25, moved, 900.);
+        Divider::DetailsBelow.apply(&mut layout, 0.4, moved, 900.);
+        Divider::Message.apply(&mut layout, 0.4, moved, 300.);
+        assert_eq!((layout.branches_share, layout.details_share, layout.message_share), (0.35, 0.3, 0.3));
     }
 }

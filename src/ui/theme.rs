@@ -92,7 +92,7 @@ pub fn install(cx: &mut App) -> anyhow::Result<()> {
         let colors: &mut gpui_component::ThemeColor = &mut theme.colors;
         colors.background = color(ISLAND);
         colors.foreground = color(TEXT);
-        colors.border = color(BORDER);
+        colors.border = color(CONTROL_BORDER);
         colors.input = color(CONTROL_BORDER);
         colors.ring = color(ACCENT);
         colors.caret = color(TEXT);

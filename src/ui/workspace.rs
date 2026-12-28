@@ -1,12 +1,13 @@
 use super::branch_picker::BranchPicker;
 use super::clone_dialog::CloneDialog;
 use super::git_updates::GitUpdates;
-use super::layout::{SharedLayout, layout};
+use super::layout::{SharedLayout, layout, update_layout};
 use super::model::RepoModel;
 use super::repo_view::RepoView;
 use super::settings_dialog::{SettingsDialog, notice_dot};
 use super::theme::*;
-use super::widgets::{button, close_button, dragged_label, icon, icon_button, menu_button};
+use super::widgets::{button, close_button, dragged_label, icon, icon_button, menu_button, notify};
+use anyhow::Result;
 use gpui::{
     AnyElement, App, AppContext as _, ClickEvent, Context, DismissEvent, Div, Entity, Focusable as _, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
     PathPromptOptions, Render, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Subscription, Task,
@@ -14,11 +15,9 @@ use gpui::{
 };
 use gpui_component::button::ButtonVariants as _;
 use gpui_component::popover::Popover;
-use gpui_component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
-use gpui_component::notification::Notification;
 use gpui_component::tooltip::Tooltip;
-use gpui_component::{TitleBar, WindowExt as _};
-use mx_git_viewer::settings::{ActionsPlace, ProjectSwitcher, Settings};
+use gpui_component::TitleBar;
+use mx_git_viewer::settings::{ActionsPlace, Layout, RepositorySwitcher, Settings};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -27,7 +26,7 @@ const SAVE_DELAY: Duration = Duration::from_millis(500);
 /// Width of the window buttons, less the space left before the title bar.
 const WINDOW_BUTTONS_WIDTH: f32 = 90.;
 
-/// Position of the project being moved.
+/// Position of the repository being moved.
 #[derive(Clone, Copy)]
 struct DraggedTab(usize);
 
@@ -41,12 +40,12 @@ struct Tab {
 
 impl Tab {
     fn new(path: PathBuf) -> Self {
-        let name: SharedString = project_name(&path);
+        let name: SharedString = repository_name(&path);
         Self { path, name, view: None, observer: None }
     }
 }
 
-fn project_name(path: &Path) -> SharedString {
+fn repository_name(path: &Path) -> SharedString {
     path.file_name().map_or_else(|| "repository".into(), |name| name.to_string_lossy().into_owned().into())
 }
 
@@ -57,7 +56,7 @@ pub struct Workspace {
     updates: Entity<GitUpdates>,
     /// Open while it exists.
     branch_picker: Option<(Entity<BranchPicker>, Subscription)>,
-    is_project_menu_open: bool,
+    is_repository_menu_open: bool,
     save_task: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
@@ -87,7 +86,7 @@ impl Workspace {
             active,
             updates,
             branch_picker: None,
-            is_project_menu_open: false,
+            is_repository_menu_open: false,
             save_task: None,
             _subscriptions: subscriptions,
         };
@@ -158,7 +157,7 @@ impl Workspace {
             if let Some(error) = failure {
                 self.tabs.remove(index);
                 self.active = index.saturating_sub(1);
-                window.push_notification(Notification::error(format!("{error:#}")), cx);
+                notify(format!("{error:#}"), true, window, cx);
             }
         }
         self.set_active_visible(true, cx);
@@ -274,40 +273,64 @@ impl Workspace {
             .on_drop(cx.listener(move |this, moved: &DraggedTab, _, cx| this.move_tab(moved.0, index, cx)))
     }
 
-    /// Recent projects without the open ones.
+    /// Starts over, as if the application had never been opened.
+    fn erase(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut repositories: Vec<PathBuf> = self.settings.recent.clone();
+        repositories.extend(self.tabs.drain(..).map(|tab| tab.path));
+        self.settings = Settings::default();
+        self.activate(0, window, cx);
+        update_layout(cx, |layout| *layout = Layout::default());
+        let work: Task<Result<()>> = cx.background_executor().spawn(async move { Settings::erase(&repositories) });
+        cx.spawn_in(window, async move |_, cx| {
+            let result: Result<()> = work.await;
+            let _ = cx.update(|window, cx| match result {
+                Ok(()) => notify("Everything was cleared", false, window, cx),
+                Err(error) => notify(format!("{error:#}"), true, window, cx),
+            });
+        })
+        .detach();
+    }
+
+    /// Recent repositories without the open ones.
     fn closed_recent(&self) -> Vec<PathBuf> {
         let is_open = |path: &Path| self.tabs.iter().any(|tab| tab.path == path);
         self.settings.recent.iter().filter(|path| !is_open(path)).cloned().collect()
     }
 
-    fn render_project_menu(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let name: SharedString = self.tabs.get(self.active).map_or_else(|| "Open a project".into(), |tab| tab.name.clone());
+    /// Name of the repository with every other one under it, or a "+" that only opens new ones.
+    fn render_repository_menu(&self, has_list: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let workspace: Entity<Self> = cx.entity();
-        let label: Div = div()
-            .flex()
-            .items_center()
-            .gap(px(8.))
-            .children(self.tabs.get(self.active).map(|tab| project_badge(&tab.name)))
-            .child(div().max_w(px(260.)).truncate().text_size(FONT_SIZE).child(name))
-            .child(icon("chevron-down", px(14.), rgb(TEXT_DIM)));
+        let label: AnyElement = if has_list {
+            let name: SharedString =
+                self.tabs.get(self.active).map_or_else(|| "Open a repository".into(), |tab| tab.name.clone());
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .child(div().max_w(px(260.)).truncate().text_size(FONT_SIZE).child(name))
+                .child(icon("chevron-down", px(14.), rgb(TEXT_DIM)))
+                .into_any_element()
+        } else {
+            icon("plus", px(15.), rgb(TEXT)).into_any_element()
+        };
         div().flex_none().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).child(
-            Popover::new("projects")
-                .trigger(menu_button("project", label))
-                .open(self.is_project_menu_open)
+            Popover::new("repositories")
+                .trigger(menu_button("repository", label))
+                .open(self.is_repository_menu_open)
                 .on_open_change(cx.listener(|this, is_open: &bool, _, cx| {
-                    this.is_project_menu_open = *is_open;
+                    this.is_repository_menu_open = *is_open;
                     cx.notify();
                 }))
                 .p(px(6.))
-                .content(move |_, _, cx| workspace.update(cx, |workspace, cx| workspace.render_projects(cx))),
+                .content(move |_, _, cx| workspace.update(cx, |workspace, cx| workspace.render_repositories(has_list, cx))),
         )
     }
 
-    fn render_projects(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_repositories(&self, has_list: bool, cx: &mut Context<Self>) -> AnyElement {
         let row = |id: (&'static str, usize)| {
             div()
                 .id(id)
-                .group("project")
+                .group("repository")
                 .flex()
                 .flex_none()
                 .items_center()
@@ -335,22 +358,22 @@ impl Workspace {
             .iter()
             .enumerate()
             .map(|(index, tab)| {
-                row(("open-project", index))
+                row(("open-repository", index))
                     .when(index == self.active, |row| row.bg(rgb(SELECTION)))
-                    .child(project_badge(&tab.name))
                     .child(name(tab.name.clone()))
                     .child(location(&tab.path))
                     .child(
-                        close_button(("close-project", index))
+                        close_button(("close-repository", index))
+                            .tooltip(|window, cx| Tooltip::new("Close, it stays in the recent ones").build(window, cx))
                             .invisible()
-                            .group_hover("project", |style| style.visible())
+                            .group_hover("repository", |style| style.visible())
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 cx.stop_propagation();
                                 this.close(index, window, cx);
                             })),
                     )
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        this.is_project_menu_open = false;
+                        this.is_repository_menu_open = false;
                         this.activate(index, window, cx);
                     }))
                     .into_any_element()
@@ -361,63 +384,54 @@ impl Workspace {
             .into_iter()
             .enumerate()
             .map(|(index, path)| {
-                let label: SharedString = project_name(&path);
-                row(("recent-project", index))
-                    .child(project_badge(&label))
-                    .child(name(label))
+                let forgotten: PathBuf = path.clone();
+                row(("recent-repository", index))
+                    .child(name(repository_name(&path)))
                     .child(location(&path))
+                    .child(
+                        close_button(("forget-repository", index))
+                            .tooltip(|window, cx| Tooltip::new("Remove from this list").build(window, cx))
+                            .invisible()
+                            .group_hover("repository", |style| style.visible())
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.settings.recent.retain(|recent| *recent != forgotten);
+                                this.remember_tabs();
+                                cx.notify();
+                            })),
+                    )
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        this.is_project_menu_open = false;
+                        this.is_repository_menu_open = false;
                         this.open(&path, window, cx);
                     }))
                     .into_any_element()
             })
             .collect();
         let action = |index: usize, glyph: &str, label: &'static str, run: fn(&mut Self, &mut Window, &mut Context<Self>)| {
-            row(("project-action", index)).child(icon(glyph, px(16.), rgb(TEXT_DIM))).child(label).on_click(cx.listener(
+            row(("repository-action", index)).child(icon(glyph, px(16.), rgb(TEXT_DIM))).child(label).on_click(cx.listener(
                 move |this, _, window, cx| {
-                    this.is_project_menu_open = false;
+                    this.is_repository_menu_open = false;
                     run(this, window, cx);
                     cx.notify();
                 },
             ))
         };
+        let is_empty: bool = open.is_empty() && recent.is_empty();
         div()
-            .id("project-list")
+            .id("repository-list")
             .flex()
             .flex_col()
-            .w(px(460.))
+            .w(px(if has_list { 460. } else { 220. }))
             .max_h(px(560.))
             .overflow_y_scroll()
             .child(action(0, "folder-open", "Open Repository…", Self::browse))
             .child(action(1, "folder-down", "Clone Repository…", Self::clone_repository))
-            .child(div().flex_none().h(px(1.)).my(px(5.)).bg(rgb(CONTROL_BORDER)))
-            .when(!open.is_empty(), |list| list.child(title("Open Projects")).children(open))
-            .when(!recent.is_empty(), |list| list.child(title("Recent Projects")).children(recent))
-            .into_any_element()
-    }
-
-    fn render_open_menu(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let workspace: Entity<Self> = cx.entity();
-        let recent: Vec<PathBuf> = self.closed_recent();
-        menu_button("open", icon("plus", px(15.), rgb(TEXT))).dropdown_menu(move |menu, _, _| {
-            let browse: Entity<Self> = workspace.clone();
-            let clone: Entity<Self> = workspace.clone();
-            let menu: PopupMenu = menu
-                .item(PopupMenuItem::new("Open Repository…").on_click(move |_, window, cx| {
-                    browse.update(cx, |workspace, cx| workspace.browse(window, cx));
-                }))
-                .item(PopupMenuItem::new("Clone Repository…").on_click(move |_, window, cx| {
-                    clone.update(cx, |workspace, cx| workspace.clone_repository(window, cx));
-                }));
-            recent.iter().fold(menu.separator(), |menu, path| {
-                let workspace: Entity<Self> = workspace.clone();
-                let path: PathBuf = path.clone();
-                menu.item(PopupMenuItem::new(path.to_string_lossy().into_owned()).on_click(move |_, window, cx| {
-                    workspace.update(cx, |workspace, cx| workspace.open(&path, window, cx));
-                }))
+            .when(has_list && !is_empty, |list| {
+                list.child(div().flex_none().h(px(1.)).my(px(5.)).bg(rgb(CONTROL_BORDER)))
+                    .when(!open.is_empty(), |list| list.child(title("Open Repositories")).children(open))
+                    .when(!recent.is_empty(), |list| list.child(title("Recent Repositories")).children(recent))
             })
-        })
+            .into_any_element()
     }
 
     fn render_actions(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -487,6 +501,7 @@ impl Workspace {
 
     fn render_settings(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let updates: Entity<GitUpdates> = self.updates.clone();
+        let workspace: Entity<Self> = cx.entity();
         let notice: Option<&'static str> = match updates.read(cx) {
             updates if !updates.needs_attention() => None,
             updates if updates.installed.is_none() => Some("Settings: Git was not found on this computer"),
@@ -499,25 +514,30 @@ impl Workspace {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(
                 icon_button("settings", "settings", notice.unwrap_or("Settings"), true)
-                    .on_click(move |_, window, cx| SettingsDialog::open(updates.clone(), window, cx)),
+                    .on_click(move |_, window, cx| {
+                        let workspace: Entity<Self> = workspace.clone();
+                        SettingsDialog::open(updates.clone(), window, cx, move |window, cx| {
+                            workspace.update(cx, |workspace, cx| workspace.erase(window, cx));
+                        });
+                    }),
             )
             .when(notice.is_some(), |button| button.child(notice_dot().absolute().top(px(3.)).right(px(3.))))
     }
 
     fn render_title_bar(&self, cx: &mut Context<Self>) -> Div {
-        let projects: Div = div().flex().min_w_0().items_center().gap(px(4.));
-        let projects: Div = match layout(cx).project_switcher {
-            ProjectSwitcher::Menu => projects.child(self.render_project_menu(cx)),
-            ProjectSwitcher::Tabs => {
+        let repositories: Div = div().flex().min_w_0().items_center().gap(px(4.));
+        let repositories: Div = match layout(cx).repository_switcher {
+            RepositorySwitcher::Menu => repositories.child(self.render_repository_menu(true, cx)),
+            RepositorySwitcher::Tabs => {
                 let tabs: Vec<AnyElement> = self
                     .tabs
                     .iter()
                     .enumerate()
                     .map(|(index, tab)| self.render_tab(index, tab, cx).into_any_element())
                     .collect();
-                projects
+                repositories
                     .child(div().flex().min_w_0().overflow_hidden().gap(px(4.)).children(tabs))
-                    .child(self.render_open_menu(cx))
+                    .child(self.render_repository_menu(false, cx))
             }
         };
         let bar: Div = div().flex().items_center().size_full().gap(px(4.));
@@ -525,14 +545,14 @@ impl Workspace {
         let end: Div = div().flex().flex_none().items_center().justify_end().children(self.render_busy(cx));
         match layout(cx).actions_place {
             ActionsPlace::Right => bar
-                .child(projects)
+                .child(repositories)
                 .child(div().flex_1())
                 .child(end)
                 .children(actions)
                 .child(self.render_settings(cx)),
             // equal sides, once the window buttons are counted
             ActionsPlace::Center => bar
-                .child(projects.flex_1().overflow_hidden())
+                .child(repositories.flex_1().overflow_hidden())
                 .child(div().flex_none().w(px(WINDOW_BUTTONS_WIDTH)))
                 .children(actions)
                 .child(end.flex_1().child(self.render_settings(cx))),
@@ -585,33 +605,6 @@ impl Workspace {
                     .on_click(cx.listener(move |this, _, window, cx| this.open(&path, window, cx)))
             })))
     }
-}
-
-/// Initials of a project on a color of its own.
-fn project_badge(name: &str) -> Div {
-    let mut words = name.split(|character: char| !character.is_alphanumeric()).filter(|word| !word.is_empty());
-    let first: Option<&str> = words.next();
-    let initials: String = [first, words.next()]
-        .into_iter()
-        .flatten()
-        .filter_map(|word| word.chars().next())
-        .flat_map(char::to_uppercase)
-        .collect();
-    let hash: u32 = name.bytes().fold(0x811c_9dc5, |hash: u32, byte| (hash ^ u32::from(byte)).wrapping_mul(0x0100_0193));
-    // mixed once more, so that close names get distant colors
-    let hash: u32 = (hash ^ (hash >> 15)).wrapping_mul(0xc2b2_ae35);
-    div()
-        .flex()
-        .flex_none()
-        .items_center()
-        .justify_center()
-        .size(px(18.))
-        .rounded(px(4.))
-        .bg(gpui::hsla((hash >> 16) as f32 / 65_536., 0.45, 0.42, 1.))
-        .text_color(rgb(0xffffff))
-        .text_size(px(9.))
-        .font_weight(gpui::FontWeight::SEMIBOLD)
-        .child(initials)
 }
 
 fn title_button(id: &'static str, glyph: &str, label: String, tooltip: impl Into<SharedString>, is_enabled: bool) -> Stateful<Div> {
