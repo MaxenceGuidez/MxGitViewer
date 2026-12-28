@@ -55,6 +55,8 @@ pub struct Appearance {
     pub actions_place: ActionsPlace,
     /// Every repository keeps an arrangement of its own.
     pub has_own_layouts: bool,
+    /// Only what it takes to commit, pull, push and look at changes.
+    pub is_simple: bool,
 }
 
 /// Arrangement of the panels.
@@ -160,6 +162,19 @@ impl Layout {
             .map_or(self.placement.len(), |position| position + usize::from(is_after));
         self.placement.insert(position, (moved, zone));
         self.set_open(moved, is_open);
+    }
+
+    /// What the simple interface shows of it: panels keep their place and size, and lose their options.
+    pub fn simplified(&self) -> Self {
+        Self {
+            has_branches: false,
+            has_hidden_files: false,
+            is_files_flat: false,
+            is_changes_flat: false,
+            is_details_flat: false,
+            is_picker_flat: false,
+            ..self.clone()
+        }
     }
 
     /// Repairs an arrangement read from disk.
@@ -330,6 +345,14 @@ mod tests {
         assert_eq!(settings.appearance.repository_switcher, RepositorySwitcher::Menu);
         assert_eq!((settings.appearance.actions_place, settings.layout.left_width), (ActionsPlace::Right, 300.));
         Ok(())
+    }
+
+    #[test]
+    fn the_simple_interface_only_hides_options() {
+        let chosen: Layout = Layout { is_changes_flat: true, left_width: 300., ..Layout::default() };
+        let expected: Layout =
+            Layout { left_width: 300., has_branches: false, has_hidden_files: false, ..Layout::default() };
+        assert_eq!(chosen.simplified(), expected);
     }
 
     #[test]

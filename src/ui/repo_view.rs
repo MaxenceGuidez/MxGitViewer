@@ -2,7 +2,7 @@ use super::branches_panel::BranchesPanel;
 use super::commit_panel::CommitPanel;
 use super::details_panel::DetailsPanel;
 use super::files_panel::{FilesPanel, find_files};
-use super::layout::{self, Divider, DraggedDivider, GAP, Resize, SharedLayout, layout, update_layout};
+use super::layout::{self, Divider, DraggedDivider, GAP, Resize, SharedLayout, is_simple, layout, update_layout};
 use super::log_panel::LogPanel;
 use super::model::{ModelEvent, RepoModel};
 use super::status_bar::StatusBar;
@@ -155,12 +155,12 @@ impl RepoView {
             })
             .context_menu(move |menu, window, cx| {
                 let current: Zone = layout(cx).zone_of(panel);
-                menu.submenu("Move to", window, cx, move |menu, _, _| {
+                menu.submenu("Move to…", window, cx, move |menu, _, _| {
                     Zone::ALL.into_iter().fold(menu, |menu, zone| {
                         let label: &'static str = match zone {
-                            Zone::LeftTop => "Left Top",
-                            Zone::LeftBottom => "Left Bottom",
-                            Zone::RightTop => "Right Top",
+                            Zone::LeftTop => "Left top",
+                            Zone::LeftBottom => "Left bottom",
+                            Zone::RightTop => "Right top",
                         };
                         menu.item(PopupMenuItem::new(label).checked(zone == current).on_click(move |_, _, cx| {
                             if zone != current {
@@ -369,7 +369,9 @@ impl Render for RepoView {
         let side = |has_buttons: bool| if has_buttons { RAIL_WIDTH } else { GAP };
         let (left_side, right_side): (f32, f32) = (side(has_left), side(has_right));
         let available: f32 = f32::from(viewport.width) - left_side - right_side;
-        let height: f32 = f32::from(viewport.height) - f32::from(TITLE_BAR_HEIGHT + STATUS_BAR_HEIGHT);
+        let is_simple: bool = is_simple(cx);
+        let bottom: Pixels = if is_simple { px(GAP) } else { STATUS_BAR_HEIGHT };
+        let height: f32 = f32::from(viewport.height - TITLE_BAR_HEIGHT - bottom);
         let rail: Option<AnyElement> = self.render_rail(&LEFT, cx);
         let (rail, floating): (Option<AnyElement>, Option<AnyElement>) =
             if has_left { (rail, None) } else { (None, rail) };
@@ -386,9 +388,11 @@ impl Render for RepoView {
             .children(floating)
             .children(self.render_rail(&RIGHT, cx));
         div()
+            .relative()
             .flex()
             .flex_col()
             .size_full()
+            .when(is_simple, |view| view.pb(bottom))
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key))
             .on_drag_move(cx.listener(|this, event: &DragMoveEvent<DraggedDivider>, _, cx| {

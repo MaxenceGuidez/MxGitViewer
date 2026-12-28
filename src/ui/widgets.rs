@@ -296,7 +296,7 @@ pub fn file_label(change: &FileChange) -> Div {
         .child(change.file_name().to_owned())
 }
 
-/// "Open In" and "Copy" submenus of files, given by their path in the repository. The first one is opened.
+/// "Open in…" and "Copy…" submenus of files, given by their path in the repository. The first one is opened.
 pub fn path_menus(
     menu: PopupMenu,
     workdir: PathBuf,
@@ -312,20 +312,19 @@ pub fn path_menus(
         join(files.iter().filter_map(|file| Some(file.file_name()?.to_string_lossy().into_owned())).collect());
     let absolutes: String = join(files.iter().map(|file| file.to_string_lossy().into_owned()).collect());
     let relatives: String = join(paths.iter().map(|path| path.trim_end_matches('/').to_owned()).collect());
-    menu.submenu("Open In", window, cx, move |menu, _, _| {
+    menu.submenu("Open in…", window, cx, move |menu, _, _| {
         let (shown, entered): (PathBuf, PathBuf) = (first.clone(), first.clone());
         menu.item(PopupMenuItem::new("Explorer").on_click(move |_, _, _| open_in_explorer(&shown)))
             .item(PopupMenuItem::new("Terminal").on_click(move |_, _, _| open_in_terminal(&entered)))
     })
-    .submenu("Copy", window, cx, move |menu, _, _| {
+    .submenu("Copy…", window, cx, move |menu, _, _| {
         let entry = |label: &'static str, text: &String| {
             let text: String = text.clone();
-            let what: String = label[..1].to_owned() + &label[1..].to_lowercase();
-            PopupMenuItem::new(label).on_click(move |_, window, cx| copy(text.clone(), &what, window, cx))
+            PopupMenuItem::new(label).on_click(move |_, window, cx| copy(text.clone(), label, window, cx))
         };
-        menu.item(entry("File Name", &names))
-            .item(entry("Absolute Path", &absolutes))
-            .item(entry("Path in Repository", &relatives))
+        menu.item(entry("File name", &names))
+            .item(entry("Absolute path", &absolutes))
+            .item(entry("Path in repository", &relatives))
     })
 }
 

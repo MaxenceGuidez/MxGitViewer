@@ -48,7 +48,7 @@ impl Page {
     /// What the search finds the page by, in lowercase.
     fn keywords(self) -> &'static str {
         match self {
-            Self::Appearance => "appearance design layout repositories repository tabs menu dropdown git actions center right panels size shared same own",
+            Self::Appearance => "appearance design interface simple simplified complete mode layout repositories repository tabs menu dropdown git actions center right panels size shared same own",
             Self::Git => "git version update release installer download",
             Self::Reset => "reset restore default clear erase delete all data cache settings",
         }
@@ -147,7 +147,7 @@ impl SettingsDialog {
             .child(section(
                 "Default settings",
                 "Appearance, place and size of the panels go back to what they were at first. Repositories stay open.",
-                button("reset", "Reset to Defaults…").outline().on_click(|_, window, cx| {
+                button("reset", "Reset to defaults").outline().on_click(|_, window, cx| {
                     let prompt: Prompt = Prompt::new("Reset to defaults?", "Reset")
                         .message("Appearance, place and size of the panels go back to what they were at first.");
                     prompt::open(prompt, window, cx, |_, _, cx| {
@@ -159,9 +159,9 @@ impl SettingsDialog {
             .child(section(
                 "All data",
                 "Starts over as if MxGitViewer had never been opened. Your repositories, their files and their commits are left alone.",
-                button("erase", "Clear Everything…").danger().on_click(move |_, window, cx| {
+                button("erase", "Clear everything").danger().on_click(move |_, window, cx| {
                     let on_erase: Rc<Erase> = on_erase.clone();
-                    let prompt: Prompt = Prompt::new("Clear everything?", "Clear Everything")
+                    let prompt: Prompt = Prompt::new("Clear everything?", "Clear everything")
                         .message(ERASE_WARNING)
                         .danger();
                     prompt::open(prompt, window, cx, move |_, window, cx| {
@@ -180,7 +180,7 @@ impl SettingsDialog {
 fn render_appearance(cx: &App) -> AnyElement {
     let (switcher, place): (RepositorySwitcher, ActionsPlace) =
         (appearance(cx).repository_switcher, appearance(cx).actions_place);
-    let has_own_layouts: bool = appearance(cx).has_own_layouts;
+    let Appearance { has_own_layouts, is_simple, .. } = appearance(cx);
     let block = |width: f32, color: u32| div().flex_none().h(px(8.)).w(px(width)).rounded(px(3.)).bg(rgb(color));
     let bar = || div().flex().items_center().size_full().px(px(10.)).gap(px(5.));
     let actions = || div().flex().gap(px(5.)).children([ACCENT; 3].map(|color| block(22., color)));
@@ -193,9 +193,24 @@ fn render_appearance(cx: &App) -> AnyElement {
             .child(div().flex().gap(px(14.)).children(choices))
     };
     div()
+        .id("appearance")
         .flex()
         .flex_col()
-        .gap(px(26.))
+        .size_full()
+        .overflow_y_scroll()
+        .gap(px(22.))
+        .child(section("Interface (Ctrl+Shift+M)", [
+            choice("Complete", !is_simple, |cx| {
+                update_appearance(cx, |appearance| appearance.is_simple = false);
+            })
+            .child(hint("Every tool of Git and of your changelists"))
+            .into_any_element(),
+            choice("Simple", is_simple, |cx| {
+                update_appearance(cx, |appearance| appearance.is_simple = true);
+            })
+            .child(hint("Commit, pull, push and rollback"))
+            .into_any_element(),
+        ]))
         .child(section("Repositories", [
             choice("Tabs", switcher == RepositorySwitcher::Tabs, |cx| {
                 update_appearance(cx, |appearance| appearance.repository_switcher = RepositorySwitcher::Tabs);
@@ -257,6 +272,10 @@ fn miniature(left: f32, bottom: f32) -> Div {
                 .child(block().h_full().flex_1()),
         )
         .when(bottom > 0., |window| window.child(block().w_full().h(relative(bottom)).bg(rgb(ACCENT))))
+}
+
+fn hint(text: &'static str) -> Div {
+    div().text_size(SMALL_FONT_SIZE).text_color(rgb(TEXT_DIM)).child(text)
 }
 
 /// Title bar in miniature.

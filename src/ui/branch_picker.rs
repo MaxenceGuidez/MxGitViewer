@@ -114,7 +114,7 @@ impl BranchPicker {
             Row::Title(title) => {
                 return line().text_size(SMALL_FONT_SIZE).text_color(rgb(TEXT_FAINT)).child(title).into_any_element();
             }
-            Row::NewBranch => ("plus", TEXT_DIM, "New Branch…".into(), None),
+            Row::NewBranch => ("plus", TEXT_DIM, "New branch".into(), None),
             Row::Branch { name, is_current: true, upstream, .. } => ("tag", YELLOW, name, upstream),
             Row::Branch { name, upstream, .. } => ("git-branch", TEXT_DIM, name, upstream),
         };

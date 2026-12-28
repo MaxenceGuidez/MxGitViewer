@@ -1,11 +1,12 @@
 use super::highlight::{Highlighter, Spans, Syntax};
 use super::inclusion::Inclusion;
+use super::layout::is_simple;
 use super::model::{Document, ModelEvent, RepoModel};
 use super::theme::*;
 use super::widgets::{checkbox, empty_state, icon, icon_button, separator, toolbar};
 use anyhow::Result;
 use gpui::{
-    AnyElement, ClickEvent, Context, Div, Entity, FocusHandle, Focusable, HighlightStyle, InteractiveElement as _, IntoElement,
+    AnyElement, App, ClickEvent, Context, Div, Entity, FocusHandle, Focusable, HighlightStyle, InteractiveElement as _, IntoElement,
     ParentElement as _, Pixels, Render, ScrollStrategy, StatefulInteractiveElement as _, Styled as _, StyledText, Subscription,
     Task, UniformListScrollHandle, Window, combine_highlights, div, prelude::FluentBuilder as _, px, rgb, uniform_list,
 };
@@ -146,6 +147,11 @@ impl DiffPanel {
         self.loaded.as_ref().filter(|loaded| loaded.diff.is_divisible).map(|loaded| (change, loaded))
     }
 
+    /// Same as `divisible`, for what is on screen: the simple interface commits whole files.
+    fn pickable(&self, cx: &App) -> Option<(&FileChange, &Arc<Loaded>)> {
+        self.divisible().filter(|_| !is_simple(cx))
+    }
+
     /// Rows edited since they were picked are not part of the commit anymore.
     fn drop_missing_rows(&mut self, cx: &mut Context<Self>) {
         let Some((change, loaded)) = self.divisible() else { return };
@@ -186,7 +192,7 @@ impl DiffPanel {
         let horizontal: Pixels = self.horizontal;
         let is_file: bool = matches!(self.document, Document::File { .. });
         let inclusion: Option<Inclusion> =
-            self.divisible().map(|(change, _)| self.model.read(cx).inclusion(&change.path).clone());
+            self.pickable(cx).map(|(change, _)| self.model.read(cx).inclusion(&change.path).clone());
         range
             .filter_map(|index| Some((index, loaded.diff.rows.get(index)?)))
             .map(|(index, row)| {
@@ -283,10 +289,10 @@ impl DiffPanel {
         let other: Option<(&str, &str, Document)> = match &change {
             Some(change) if is_file => {
                 let diff: Document = Document::Diff { source: DiffSource::Worktree, change: change.clone() };
-                Some(("diff-arrows", "Show Diff", diff))
+                Some(("diff-arrows", "Show diff", diff))
             }
             Some(change) if is_worktree && change.kind != ChangeKind::Deleted => {
-                Some(("file-text", "Show File", Document::File { path: change.path.clone() }))
+                Some(("file-text", "Show file", Document::File { path: change.path.clone() }))
             }
             _ => None,
         };
@@ -295,8 +301,10 @@ impl DiffPanel {
             .flex_none()
             .items_center()
             .gap(px(4.))
-            .child(icon("lock", px(13.), rgb(TEXT_DIM)))
-            .child(div().flex_none().pr(px(8.)).text_color(rgb(TEXT_DIM)).child("Read-only"))
+            .when(!is_simple(cx), |bar| {
+                bar.child(icon("lock", px(13.), rgb(TEXT_DIM)))
+                    .child(div().flex_none().pr(px(8.)).text_color(rgb(TEXT_DIM)).child("Read-only"))
+            })
             .when_some(other, |bar, (glyph, tooltip, document)| {
                 bar.child(icon_button("other-view", glyph, tooltip.to_owned(), true).on_click(cx.listener(
                     move |this, _, _, cx| {
@@ -316,7 +324,7 @@ impl DiffPanel {
             _ => format!("Change {} of {blocks}", self.block + 1),
         };
         let model: &RepoModel = self.model.read(cx);
-        let picked: Option<(usize, usize)> = self.divisible().map(|(change, loaded)| {
+        let picked: Option<(usize, usize)> = self.pickable(cx).map(|(change, loaded)| {
             let inclusion: &Inclusion = model.inclusion(&change.path);
             (loaded.keys.iter().filter(|key| inclusion.contains(key)).count(), loaded.keys.len())
         });

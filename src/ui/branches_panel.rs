@@ -74,7 +74,7 @@ impl BranchesPanel {
         let model: &RepoModel = self.model.read(cx);
         let snapshot: &Snapshot = &model.snapshot;
         let mut rows: Vec<Row> =
-            vec![Row { depth: 0, label: "HEAD (Current Branch)".into(), target: Target::Head, glyph: None }];
+            vec![Row { depth: 0, label: "HEAD (current branch)".into(), target: Target::Head, glyph: None }];
         for (title, kind) in [("Local", RefKind::Local), ("Remote", RefKind::Remote), ("Tags", RefKind::Tag)] {
             let references: Vec<Entry<'_>> = snapshot
                 .refs
@@ -244,7 +244,7 @@ pub fn ask_new_branch(model: &Entity<RepoModel>, title: String, start: String, w
             model.update(cx, |model, cx| model.git("Creating…", &args, cx));
         }
     };
-    let prompt: Prompt = Prompt::new(title, "Create and Checkout")
+    let prompt: Prompt = Prompt::new(title, "Create and checkout")
         .input("Name", "")
         .alternative("Create", creating(&["branch", "--no-track"]));
     prompt::open(prompt, window, cx, creating(&["checkout", "--no-track", "-b"]));
@@ -297,7 +297,7 @@ fn reference_menu(menu: PopupMenu, model: &Entity<RepoModel>, kind: RefKind, nam
     menu = menu.item({
         let model: Entity<RepoModel> = model.clone();
         let name: String = name.to_owned();
-        PopupMenuItem::new(format!("New Branch from '{name}'…")).on_click(move |_, window, cx| {
+        PopupMenuItem::new(format!("New branch from '{name}'")).on_click(move |_, window, cx| {
             ask_new_branch(&model, format!("New branch from {name}"), name.clone(), window, cx);
         })
     });
@@ -325,7 +325,7 @@ fn reference_menu(menu: PopupMenu, model: &Entity<RepoModel>, kind: RefKind, nam
             })
         };
         menu = menu.item(push).item(asking(
-            "Rename…",
+            "Rename",
             |name| Prompt::new(format!("Rename {name}"), "Rename").input("Name", name),
             |name, answer| ["branch", "-m", name, answer].map(str::to_owned).into(),
         ));
@@ -333,7 +333,7 @@ fn reference_menu(menu: PopupMenu, model: &Entity<RepoModel>, kind: RefKind, nam
     if !is_current {
         menu = match kind {
             RefKind::Local => menu.item(asking(
-                "Delete…",
+                "Delete",
                 |name| {
                     Prompt::new(format!("Delete branch {name}?"), "Delete")
                         .message("Commits that exist only on this branch become unreachable.")
@@ -342,7 +342,7 @@ fn reference_menu(menu: PopupMenu, model: &Entity<RepoModel>, kind: RefKind, nam
                 |name, _| ["branch", "-D", name].map(str::to_owned).into(),
             )),
             RefKind::Remote => menu.item(asking(
-                "Delete on Remote…",
+                "Delete on remote",
                 |name| {
                     Prompt::new(format!("Delete {name} on the remote?"), "Delete")
                         .message("The branch is removed from the server for everyone.")
@@ -354,16 +354,16 @@ fn reference_menu(menu: PopupMenu, model: &Entity<RepoModel>, kind: RefKind, nam
                 },
             )),
             _ => menu
-                .item(git("Push Tag".into(), "Pushing…", words(&["push", "origin", &format!("refs/tags/{name}")])))
+                .item(git("Push tag".into(), "Pushing…", words(&["push", "origin", &format!("refs/tags/{name}")])))
                 .item(asking(
-                    "Delete…",
+                    "Delete",
                     |name| Prompt::new(format!("Delete tag {name}?"), "Delete").message("Only the local tag is deleted.").danger(),
                     |name, _| ["tag", "-d", name].map(str::to_owned).into(),
                 )),
         };
     }
     let copied: String = name.to_owned();
-    menu.separator().item(PopupMenuItem::new("Copy Name").on_click(move |_, window, cx| {
+    menu.separator().item(PopupMenuItem::new("Copy name").on_click(move |_, window, cx| {
         copy(copied.clone(), "Name", window, cx);
     }))
 }
@@ -380,7 +380,7 @@ fn stash_menu(menu: PopupMenu, model: &Entity<RepoModel>, reference: &str, messa
         let model: Entity<RepoModel> = model.clone();
         let reference: String = reference.to_owned();
         let message: String = message.to_owned();
-        PopupMenuItem::new("Drop…").on_click(move |_, window, cx| {
+        PopupMenuItem::new("Drop").on_click(move |_, window, cx| {
             let model: Entity<RepoModel> = model.clone();
             let reference: String = reference.clone();
             let prompt: Prompt = Prompt::new("Drop this stash?", "Drop").message(message.clone()).danger();

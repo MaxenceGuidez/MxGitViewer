@@ -1,6 +1,6 @@
 use super::branches_panel::ask_new_branch;
 use super::graph_view::{GraphDecoration, last_lane, rows_around, text_offset};
-use super::layout::{layout, update_layout};
+use super::layout::{is_simple, layout, update_layout};
 use super::file_picker::{FilePicker, Files};
 use super::model::{Document, ModelEvent, RepoModel};
 use super::prompt::{self, Prompt};
@@ -291,10 +291,10 @@ impl LogPanel {
             let menu: PopupMenu = menu
                 .item(everything)
                 .separator()
-                .item(PopupMenuItem::new("Select Files…").on_click(move |_, window, cx| {
+                .item(PopupMenuItem::new("Select files").on_click(move |_, window, cx| {
                     select_paths(&selecting, window, cx);
                 }))
-                .item(PopupMenuItem::new("Enter a Path…").on_click(move |_, window, cx| {
+                .item(PopupMenuItem::new("Enter a path").on_click(move |_, window, cx| {
                     enter_path(&typing, window, cx);
                 }));
             if paths.is_empty() { return menu; }
@@ -313,21 +313,34 @@ impl LogPanel {
     fn render_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let filter: Filter = self.model.read(cx).filter.clone();
         let has_selection: bool = self.model.read(cx).selected.is_some();
-        let is_narrow: bool = self.is_narrow;
-        let filters: [AnyElement; 4] = [
-            self.branch_filter(cx).into_any_element(),
-            self.author_filter(cx).into_any_element(),
-            self.date_filter(cx).into_any_element(),
-            self.path_filter(cx).into_any_element(),
-        ];
-        let (beside, below): (Option<[AnyElement; 4]>, Option<[AnyElement; 4]>) =
-            if is_narrow { (None, Some(filters)) } else { (Some(filters), None) };
+        let (is_narrow, is_simple): (bool, bool) = (self.is_narrow, is_simple(cx));
+        let has_branch: bool = !self.model.read(cx).scope.branches.is_empty();
+        // an option that is on stays there to be turned off
+        let is_shown = |is_on: bool| is_on || !is_simple;
+        let mut filters: Vec<AnyElement> = Vec::new();
+        if is_shown(has_branch) {
+            filters.push(self.branch_filter(cx).into_any_element());
+        }
+        if is_shown(filter.author.is_some()) {
+            filters.push(self.author_filter(cx).into_any_element());
+        }
+        if is_shown(filter.since.is_some()) {
+            filters.push(self.date_filter(cx).into_any_element());
+        }
+        if is_shown(!filter.paths.is_empty()) {
+            filters.push(self.path_filter(cx).into_any_element());
+        }
+        let (beside, below): (Vec<AnyElement>, Vec<AnyElement>) =
+            if is_narrow { (Vec::new(), filters) } else { (filters, Vec::new()) };
         let bar: Div = toolbar()
             .overflow_hidden()
-            .child(
-                toggle_button("toggle-branches", if is_narrow { "panel-top" } else { "panel-left" }, "Branches", layout(cx).has_branches)
-                    .on_click(|_, _, cx| update_layout(cx, |layout| layout.has_branches = !layout.has_branches)),
-            )
+            .when(!is_simple, |bar| {
+                let glyph: &str = if is_narrow { "panel-top" } else { "panel-left" };
+                bar.child(
+                    toggle_button("toggle-branches", glyph, "Branches", layout(cx).has_branches)
+                        .on_click(|_, _, cx| update_layout(cx, |layout| layout.has_branches = !layout.has_branches)),
+                )
+            })
             .child(
                 div().map(|field| if is_narrow { field.flex_1() } else { field.w(px(270.)) }).min_w(px(130.)).child(
                     search_field(&self.search)
@@ -337,41 +350,48 @@ impl LogPanel {
                                 .gap(px(2.))
                                 // as far from the side as from the top and bottom of the field
                                 .mr(px(-10.))
-                                .child(self.toggle("regex", "regex", "Regular expression", filter.regex).on_click(
-                                    cx.listener(|this, _, _, cx| this.update_filter(cx, |filter| filter.regex = !filter.regex)),
-                                ))
-                                .child(self.toggle("case", "case-sensitive", "Match case", filter.match_case).on_click(
-                                    cx.listener(|this, _, _, cx| {
-                                        this.update_filter(cx, |filter| filter.match_case = !filter.match_case);
-                                    }),
-                                )),
+                                .children(is_shown(filter.regex).then(|| {
+                                    self.toggle("regex", "regex", "Regular expression", filter.regex).on_click(cx.listener(
+                                        |this, _, _, cx| this.update_filter(cx, |filter| filter.regex = !filter.regex),
+                                    ))
+                                }))
+                                .children(is_shown(filter.match_case).then(|| {
+                                    self.toggle("case", "case-sensitive", "Match case", filter.match_case).on_click(
+                                        cx.listener(|this, _, _, cx| {
+                                            this.update_filter(cx, |filter| filter.match_case = !filter.match_case);
+                                        }),
+                                    )
+                                })),
                         ),
                 ),
             )
-            .children(beside.into_iter().flatten())
+            .children(beside)
             .when(!is_narrow, |bar| bar.child(div().flex_1()))
             .child(icon_button("refresh", "refresh-cw", "Refresh", true).on_click(cx.listener(|this, _, _, cx| {
                 this.model.update(cx, |model, cx| model.refresh(cx));
             })))
-            .child(icon_button("cherry-pick", "cherry", "Cherry-pick the selected commit", has_selection).on_click(
-                cx.listener(|this, _, _, cx| {
+            .when(!is_simple, |bar| {
+                bar.child(icon_button("cherry-pick", "cherry", "Cherry-pick the selected commit", has_selection).on_click(
+                    cx.listener(|this, _, _, cx| {
+                        this.model.update(cx, |model, cx| {
+                            let Some(id) = model.selected else { return };
+                            model.git("Cherry-picking…", &["cherry-pick", &id.to_string()], cx);
+                        });
+                    }),
+                ))
+                .child(separator())
+                .child(icon_button("go-to-head", "crosshair", "Go to HEAD", true).on_click(cx.listener(|this, _, _, cx| {
                     this.model.update(cx, |model, cx| {
-                        let Some(id) = model.selected else { return };
-                        model.git("Cherry-picking…", &["cherry-pick", &id.to_string()], cx);
+                        if let Some(id) = model.snapshot.refs.head_target() {
+                            model.reveal(id, cx);
+                        }
                     });
-                }),
-            ))
-            .child(separator())
-            .child(icon_button("go-to-head", "crosshair", "Go to HEAD", true).on_click(cx.listener(|this, _, _, cx| {
-                this.model.update(cx, |model, cx| {
-                    if let Some(id) = model.snapshot.refs.head_target() {
-                        model.reveal(id, cx);
-                    }
-                });
-            })));
-        div().flex().flex_col().flex_none().child(bar).children(
-            below.map(|filters| toolbar().justify_between().overflow_hidden().children(filters)),
-        )
+                })))
+            });
+        let has_below: bool = !below.is_empty();
+        div().flex().flex_col().flex_none().child(bar).when(has_below, |bars| {
+            bars.child(toolbar().when(!is_simple, |bar| bar.justify_between()).overflow_hidden().children(below))
+        })
     }
 
     fn render_rows(&mut self, range: Range<usize>, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -448,9 +468,9 @@ fn filter_paths(model: &Entity<RepoModel>, paths: Vec<String>, cx: &mut App) {
 fn select_paths(model: &Entity<RepoModel>, window: &mut Window, cx: &mut App) {
     let state: &RepoModel = model.read(cx);
     let files: Files = Files::Worktree { workdir: state.workdir.clone(), changes: state.status.changes.clone() };
-    let picker: FilePicker = FilePicker::new(files, "Show History").selected(state.filter.paths.clone()).allow_none();
+    let picker: FilePicker = FilePicker::new(files, "Show history").selected(state.filter.paths.clone()).allow_none();
     let model: Entity<RepoModel> = model.clone();
-    picker.open("Select Files", window, cx, move |selection, _, cx| filter_paths(&model, selection.paths, cx));
+    picker.open("Select files", window, cx, move |selection, _, cx| filter_paths(&model, selection.paths, cx));
 }
 
 fn enter_path(model: &Entity<RepoModel>, window: &mut Window, cx: &mut App) {
@@ -557,14 +577,14 @@ fn commit_menu(menu: PopupMenu, model: &Entity<RepoModel>, cx: &App) -> PopupMen
     let new_branch: PopupMenuItem = {
         let model: Entity<RepoModel> = model.clone();
         let hash: String = hash.clone();
-        PopupMenuItem::new("New Branch…").on_click(move |_, window, cx| {
+        PopupMenuItem::new("New branch").on_click(move |_, window, cx| {
             ask_new_branch(&model, format!("New branch from {}", &hash[..8]), hash.clone(), window, cx);
         })
     };
     let new_tag: PopupMenuItem = {
         let model: Entity<RepoModel> = model.clone();
         let hash: String = hash.clone();
-        PopupMenuItem::new("New Tag…").on_click(move |_, window, cx| {
+        PopupMenuItem::new("New tag").on_click(move |_, window, cx| {
             let model: Entity<RepoModel> = model.clone();
             let hash: String = hash.clone();
             let prompt: Prompt = Prompt::new(format!("New tag on {}", &hash[..8]), "Create").input("Name", "");
@@ -577,7 +597,7 @@ fn commit_menu(menu: PopupMenu, model: &Entity<RepoModel>, cx: &App) -> PopupMen
         let model: Entity<RepoModel> = model.clone();
         let hash: String = hash.clone();
         let target: String = target.clone();
-        PopupMenuItem::new(format!("Hard: Discard All Changes, {target} to Here…")).on_click(move |_, window, cx| {
+        PopupMenuItem::new(format!("Hard reset {target} to here (discard changes)")).on_click(move |_, window, cx| {
             let model: Entity<RepoModel> = model.clone();
             let hash: String = hash.clone();
             let prompt: Prompt = Prompt::new(format!("Hard reset {target}?"), "Reset")
@@ -591,23 +611,28 @@ fn commit_menu(menu: PopupMenu, model: &Entity<RepoModel>, cx: &App) -> PopupMen
     let copied: String = hash.clone();
     let revert: Vec<&str> =
         if is_merge { vec!["revert", "--no-edit", "-m", "1", &hash] } else { vec!["revert", "--no-edit", &hash] };
-    menu.item(PopupMenuItem::new("Copy Revision Number").on_click(move |_, window, cx| {
+    let is_simple: bool = is_simple(cx);
+    menu.item(PopupMenuItem::new("Copy revision number").on_click(move |_, window, cx| {
         copy(copied.clone(), "Revision number", window, cx);
     }))
     .separator()
-    .item(git("Cherry-Pick", "Cherry-picking…", &["cherry-pick", &hash]))
-    .item(git(&format!("Checkout Revision {short}"), "Checking out…", &["checkout", "--detach", &hash]))
-    .item(git("Revert Commit", "Reverting…", &revert))
+    .when(!is_simple, |menu| {
+        menu.item(git("Cherry-pick", "Cherry-picking…", &["cherry-pick", &hash]))
+            .item(git(&format!("Checkout revision {short}"), "Checking out…", &["checkout", "--detach", &hash]))
+    })
+    .item(git("Revert commit", "Reverting…", &revert))
     .when(is_head && has_parent, |menu| {
-        menu.item(git("Undo Commit, Keep Changes", "Undoing…", &["reset", "--soft", "HEAD~1"]))
+        menu.item(git("Undo commit, keep changes", "Undoing…", &["reset", "--soft", "HEAD~1"]))
+    })
+    .when(!is_simple, |menu| {
+        menu.separator()
+            .item(git(&format!("Soft reset {target} to here (keep staged)"), "Resetting…", &["reset", "--soft", &hash]))
+            .item(git(&format!("Mixed reset {target} to here (keep files)"), "Resetting…", &["reset", "--mixed", &hash]))
+            .item(hard_reset)
     })
     .separator()
-    .item(git(&format!("Soft Reset {target} to Here (Keep Staged)"), "Resetting…", &["reset", "--soft", &hash]))
-    .item(git(&format!("Mixed Reset {target} to Here (Keep Files)"), "Resetting…", &["reset", "--mixed", &hash]))
-    .item(hard_reset)
-    .separator()
     .item(new_branch)
-    .item(new_tag)
+    .when(!is_simple, |menu| menu.item(new_tag))
 }
 
 impl Focusable for LogPanel {

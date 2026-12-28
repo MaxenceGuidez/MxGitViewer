@@ -43,7 +43,7 @@ impl CloneDialog {
         let url: Entity<InputState> = dialog.read(cx).url.clone();
         window.open_dialog(cx, move |view, _, _| {
             let started: Entity<Self> = dialog.clone();
-            view.title(div().text_size(px(14.)).font_weight(gpui::FontWeight::SEMIBOLD).child("Clone Repository"))
+            view.title(div().text_size(px(14.)).font_weight(gpui::FontWeight::SEMIBOLD).child("Clone repository"))
                 .w(px(560.))
                 // a click outside must not cancel a clone
                 .overlay_closable(false)

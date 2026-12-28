@@ -1,5 +1,5 @@
 use super::file_picker::{FilePicker, Files};
-use super::layout::{SharedLayout, layout, update_layout};
+use super::layout::{SharedLayout, is_simple, layout, update_layout};
 use super::model::{Document, ModelEvent, RepoModel};
 use super::theme::*;
 use super::widgets::{chevron, file_icon, icon, icon_button, panel_header, path_menus, separator, toggle_button, toolbar};
@@ -303,7 +303,7 @@ pub fn find_files(model: &Entity<RepoModel>, window: &mut Window, cx: &mut App) 
     let state: &RepoModel = model.read(cx);
     let files: Files = Files::Worktree { workdir: state.workdir.clone(), changes: state.status.changes.clone() };
     let model: Entity<RepoModel> = model.clone();
-    FilePicker::new(files, "Open").take_first().open("Find Files", window, cx, move |selection, _, cx| {
+    FilePicker::new(files, "Open").take_first().open("Find files", window, cx, move |selection, _, cx| {
         model.update(cx, |_, cx| {
             for path in selection.files.into_iter().take(MAX_OPENED) {
                 cx.emit(ModelEvent::Open(Document::File { path }));
@@ -333,13 +333,13 @@ fn entry_menu(
     if !is_directory {
         menu = menu.item(open("Open", Document::File { path: path.to_owned() }));
         if let Some(change) = state.change_of(path) {
-            menu = menu.item(open("Show Diff", Document::Diff { source: DiffSource::Worktree, change: change.clone() }));
+            menu = menu.item(open("Show diff", Document::Diff { source: DiffSource::Worktree, change: change.clone() }));
         }
         menu = menu.separator();
     }
     let model: Entity<RepoModel> = model.clone();
     let filtered: String = path.to_owned();
-    let menu: PopupMenu = menu.item(PopupMenuItem::new("Show History").on_click(move |_, _, cx| {
+    let menu: PopupMenu = menu.item(PopupMenuItem::new("Show history").on_click(move |_, _, cx| {
         model.update(cx, |model, cx| model.show_history(filtered.clone(), cx));
     }));
     path_menus(menu.separator(), workdir, vec![path.to_owned()], window, cx)
@@ -347,6 +347,7 @@ fn entry_menu(
 
 impl Render for FilesPanel {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let is_simple: bool = is_simple(cx);
         let count: usize = self.rows.len();
         let panel: Entity<Self> = cx.entity();
         div()
@@ -362,18 +363,16 @@ impl Render for FilesPanel {
                     .child(icon_button("find-files", "search", "Find files (Ctrl+P)", true).on_click(cx.listener(
                         |this, _, window, cx| find_files(&this.model, window, cx),
                     )))
-                    .child(separator())
-                    .child(
-                        toggle_button("hidden-files", "eye", "Show hidden files", self.had_hidden).on_click(|_, _, cx| {
-                            update_layout(cx, |layout| layout.has_hidden_files = !layout.has_hidden_files);
-                        }),
-                    )
-                    .child(
-                        toggle_button("group-files", "folder-tree", "Group by directory", !self.was_flat).on_click(
-                            |_, _, cx| update_layout(cx, |layout| layout.is_files_flat = !layout.is_files_flat),
-                        ),
-                    )
-                    .when(!self.was_flat, |bar| {
+                    .when(!is_simple, |bar| {
+                        bar.child(separator())
+                            .child(toggle_button("hidden-files", "eye", "Show hidden files", self.had_hidden).on_click(
+                                |_, _, cx| update_layout(cx, |layout| layout.has_hidden_files = !layout.has_hidden_files),
+                            ))
+                            .child(toggle_button("group-files", "folder-tree", "Group by directory", !self.was_flat).on_click(
+                                |_, _, cx| update_layout(cx, |layout| layout.is_files_flat = !layout.is_files_flat),
+                            ))
+                    })
+                    .when(!is_simple && !self.was_flat, |bar| {
                         bar.child(
                             icon_button("expand-files", "chevrons-up-down", "Expand all", true)
                                 .on_click(cx.listener(|this, _, _, cx| this.expand_all(cx))),

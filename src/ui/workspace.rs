@@ -1,7 +1,7 @@
 use super::branch_picker::BranchPicker;
 use super::clone_dialog::CloneDialog;
 use super::git_updates::GitUpdates;
-use super::layout::{SharedLayout, appearance, layout, update_appearance, update_layout};
+use super::layout::{SharedLayout, appearance, chosen_layout, is_simple, update_appearance, update_layout};
 use super::model::RepoModel;
 use super::repo_view::RepoView;
 use super::settings_dialog::{SettingsDialog, notice_dot};
@@ -9,7 +9,7 @@ use super::theme::*;
 use super::widgets::{button, close_button, dragged_label, icon, icon_button, menu_button, notify};
 use anyhow::Result;
 use gpui::{
-    AnyElement, AppContext as _, ClickEvent, Context, DismissEvent, Div, Entity, Focusable as _, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
+    AnyElement, App, AppContext as _, ClickEvent, Context, DismissEvent, Div, Entity, Focusable as _, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
     PathPromptOptions, Render, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Subscription, Task,
     Window, WindowBounds, div, prelude::FluentBuilder as _, px, rgb,
 };
@@ -67,6 +67,13 @@ impl Workspace {
         let subscriptions: Vec<Subscription> = vec![
             cx.observe(&updates, |_, _, cx| cx.notify()),
             cx.observe_global::<SharedLayout>(Self::keep_layout),
+            // works on the page without any repository, where nothing has the focus
+            cx.observe_keystrokes(|_, event, window, cx| {
+                let keystroke: &gpui::Keystroke = &event.keystroke;
+                if keystroke.key == "m" && keystroke.modifiers.shift && keystroke.modifiers.secondary(cx) {
+                    switch_interface(window, cx);
+                }
+            }),
             cx.observe_window_activation(window, |this, window, cx| {
                 let is_active: bool = window.is_window_active();
                 this.set_active_visible(window.is_visible(), cx);
@@ -101,7 +108,7 @@ impl Workspace {
 
     /// Saves the layout once it stops changing.
     fn keep_layout(&mut self, cx: &mut Context<Self>) {
-        let (layout, appearance): (Layout, Appearance) = (layout(cx).clone(), appearance(cx));
+        let (layout, appearance): (Layout, Appearance) = (chosen_layout(cx).clone(), appearance(cx));
         self.list_open();
         self.settings.set_appearance(appearance, &layout);
         let repository: Option<&Path> = self.tabs.get(self.active).map(|tab| tab.path.as_path());
@@ -178,7 +185,7 @@ impl Workspace {
         }
         if let Some(tab) = self.tabs.get(self.active) {
             let own: Layout = self.settings.layout_of(&tab.path);
-            if own != *layout(cx) {
+            if own != *chosen_layout(cx) {
                 update_layout(cx, |layout| *layout = own);
             }
         }
@@ -410,8 +417,8 @@ impl Workspace {
             .w(px(if has_list { 460. } else { 220. }))
             .max_h(px(560.))
             .overflow_y_scroll()
-            .child(action(0, "folder-open", "Open Repository…", Self::browse))
-            .child(action(1, "folder-down", "Clone Repository…", Self::clone_repository))
+            .child(action(0, "folder-open", "Open repository", Self::browse))
+            .child(action(1, "folder-down", "Clone repository", Self::clone_repository))
             .when(has_list, |list| {
                 list.child(div().flex_none().h(px(1.)).my(px(5.)).bg(rgb(CONTROL_BORDER))).children(open)
             })
@@ -441,7 +448,10 @@ impl Workspace {
                 .gap(px(4.))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child(self.render_branch(branch, &model, cx))
-                .child(action("Fetch", "refresh-cw", 0, "Fetch every remote", RepoModel::fetch))
+                // remotes are checked in the background anyway
+                .when(!is_simple(cx), |bar| {
+                    bar.child(action("Fetch", "refresh-cw", 0, "Fetch every remote", RepoModel::fetch))
+                })
                 .child(action("Pull", "arrow-down-left", behind, "Pull the current branch", RepoModel::pull))
                 .child(action("Push", "arrow-up-right", ahead, "Push the current branch", RepoModel::push))
                 .into_any_element(),
@@ -554,18 +564,27 @@ impl Workspace {
                     .flex()
                     .gap(px(8.))
                     .child(
-                        button("browse", "Open Repository…")
+                        button("browse", "Open repository")
                             .primary()
                             .on_click(cx.listener(|this, _, window, cx| this.browse(window, cx))),
                     )
                     .child(
-                        button("clone", "Clone Repository…")
+                        button("clone", "Clone repository")
                             .outline()
                             .on_click(cx.listener(|this, _, window, cx| this.clone_repository(window, cx))),
                     ),
             )
             .child(div().text_color(rgb(TEXT_FAINT)).child("or drop a folder here"))
     }
+}
+
+fn switch_interface(window: &mut Window, cx: &mut App) {
+    update_appearance(cx, |appearance| appearance.is_simple = !appearance.is_simple);
+    let message: &str = match is_simple(cx) {
+        true => "Simple interface. Ctrl+Shift+M brings everything back.",
+        false => "Complete interface. Ctrl+Shift+M makes it simple again.",
+    };
+    notify(message, false, window, cx);
 }
 
 /// When the counters were last checked against the remotes.

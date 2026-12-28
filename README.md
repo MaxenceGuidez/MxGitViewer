@@ -6,7 +6,7 @@ windows, without opening a project in an IDE.
 ## Features
 
 - History graph with search (text, regex, hash) and branch, author, date and path filters
-- Complete history of a file, followed through its renames: right-click its tab or its row, then **Show History**
+- Complete history of a file, followed through its renames: right-click its tab or its row, then **Show history**
 - Commit details with changed files, as a tree or a flat list
 - Side-by-side diff with syntax highlighting and word-level changes
 - Commit of whole files, blocks of changes or single lines
@@ -22,6 +22,7 @@ windows, without opening a project in an IDE.
 - Remotes checked in the background, so that the commits to pull and to push are always up to date
 - Conflicts: accept yours or theirs, mark as resolved, continue or abort
 - Status bar with the path of the open file, and whatever is running
+- Simple interface for those who only commit, pull, push, roll back and switch branches
 - Appearance settings: repositories as tabs or as a dropdown, Git actions in the center or on the right, open panels
   and their sizes the same everywhere or own to each repository
 - Settings with the versions of Git for Windows: what is installed, what is new, release notes and installation
@@ -43,7 +44,14 @@ windows, without opening a project in an IDE.
 | `Ctrl+Enter` | Commit, from the message field |
 | `F5` | Refresh |
 | `Ctrl+W` | Close the open file or diff |
+| `Ctrl+Shift+M` | Switch between the simple and the complete interface |
 | Middle click | Close a tab |
+
+## Simple interface
+
+**Settings > Appearance** or `Ctrl+Shift+M` leaves on screen only what it takes to look at changes, commit, pull, push,
+roll back and switch branches. Everything else comes back as it was with the complete interface. A filter of the history
+that was on stays visible, so that it can be cleared.
 
 ## Commit a part of a file
 
@@ -56,7 +64,7 @@ of the next commit until they are picked. Lines edited after being picked must b
 The remotes of the repository on screen are fetched when it is opened or shown again, when the window comes back to the
 front, then every minute. That becomes every five minutes while another window is in use, and nothing while this one is
 minimized. A remote that does not answer is asked less and less often. This never asks for a password: the **Fetch**
-button does. Its tooltip tells when the remotes were checked for the last time.
+button does, and so does **Pull**. Their tooltips tell when the remotes were checked for the last time.
 
 ## Git updates
 
@@ -77,7 +85,8 @@ The application is `target\release\mx-git-viewer.exe`. It takes an optional repo
 ## Changelists and running IDEs
 
 Lists are read live. An IDE keeps its own copy in memory while a project is open, so changelist edits made in
-MxGitViewer reach it once the project is closed. The **Changes** panel shows when edits are waiting.
+MxGitViewer reach it once the project is closed. The link icon of the **Changes** panel turns yellow
+while edits are waiting; its tooltip tells how the lists are shared.
 
 ### Live link
 

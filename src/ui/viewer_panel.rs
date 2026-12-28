@@ -1,4 +1,5 @@
 use super::diff_panel::DiffPanel;
+use super::layout::is_simple;
 use super::model::{Document, ModelEvent, RepoModel};
 use super::theme::*;
 use super::widgets::{Presence, close_button, file_icon, icon, menu_button, path_menus, toolbar};
@@ -129,9 +130,9 @@ impl ViewerPanel {
         };
         let other: PopupMenuItem = match document {
             Document::File { .. } => {
-                open("Show Diff", change.map(|change| Document::Diff { source: DiffSource::Worktree, change }))
+                open("Show diff", change.map(|change| Document::Diff { source: DiffSource::Worktree, change }))
             }
-            Document::Diff { .. } => open("Show File", has_file.then(|| Document::File { path: path.clone() })),
+            Document::Diff { .. } => open("Show file", has_file.then(|| Document::File { path: path.clone() })),
         };
         let entry = |label: &'static str, run: fn(&mut Self, &mut Context<Self>)| {
             let panel: Entity<Self> = panel.clone();
@@ -140,13 +141,13 @@ impl ViewerPanel {
         let history: PopupMenuItem = {
             let model: Entity<RepoModel> = model.clone();
             let path: String = path.clone();
-            PopupMenuItem::new("Show History")
+            PopupMenuItem::new("Show history")
                 .on_click(move |_, _, cx| model.update(cx, |model, cx| model.show_history(path.clone(), cx)))
         };
         let menu: PopupMenu = menu
             .item(entry("Close", |panel, cx| panel.close(panel.context, cx)))
-            .item(entry("Close Others", |panel, cx| panel.close_all(Some(panel.context), cx)).disabled(is_only))
-            .item(entry("Close All", |panel, cx| panel.close_all(None, cx)))
+            .item(entry("Close others", |panel, cx| panel.close_all(Some(panel.context), cx)).disabled(is_only))
+            .item(entry("Close all", |panel, cx| panel.close_all(None, cx)))
             .separator()
             .item(other)
             .item(history)
@@ -360,7 +361,7 @@ fn glyph_of(document: &Document) -> AnyElement {
     }
 }
 
-fn render_empty() -> gpui::Div {
+fn render_empty(is_simple: bool) -> gpui::Div {
     let shortcut = |label: &'static str, keys: &'static str| {
         div()
             .flex()
@@ -369,7 +370,7 @@ fn render_empty() -> gpui::Div {
             .child(div().text_color(rgb(TEXT_FAINT)).child(label))
             .child(div().text_color(rgb(LINK)).child(keys))
     };
-    div()
+    let page: gpui::Div = div()
         .flex()
         .flex_col()
         .size_full()
@@ -377,18 +378,21 @@ fn render_empty() -> gpui::Div {
         .items_center()
         .justify_center()
         .gap(px(8.))
-        .child(div().pb(px(8.)).text_color(rgb(TEXT_DIM)).child("Open a file or pick a change to see its diff"))
+        .child(div().pb(px(8.)).text_color(rgb(TEXT_DIM)).child("Open a file or pick a change to see its diff"));
+    if is_simple { return page; }
+    page
         .child(shortcut("Files", "Alt+1"))
         .child(shortcut("Changes", "Alt+0"))
         .child(shortcut("History", "Alt+9"))
         .child(shortcut("Find files", "Ctrl+P"))
         .child(shortcut("Search the history", "Ctrl+F"))
+        .child(shortcut("Simple interface", "Ctrl+Shift+M"))
 }
 
 impl Render for ViewerPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let view: gpui::Div = div().flex().flex_col().size_full();
-        let Some(active) = self.tabs.get(self.active).cloned() else { return view.child(render_empty()) };
+        let Some(active) = self.tabs.get(self.active).cloned() else { return view.child(render_empty(is_simple(cx))) };
         let views: AnyElement = active.update(cx, |tab, cx| tab.render_views(cx).into_any_element());
         let tabs: Vec<AnyElement> =
             self.tabs.iter().enumerate().map(|(index, tab)| self.render_tab(index, tab, cx)).collect();

@@ -13,28 +13,52 @@ const LOG_MIN_WIDTH: f32 = 340.;
 /// Under this, branches go above the log and the details of a commit below.
 const HISTORY_MIN_WIDTH: f32 = 620.;
 
-/// Arrangement on screen, the one of the repository in front when they have their own.
+/// Arrangement of the repository in front, or of all of them.
 pub struct SharedLayout {
-    pub layout: Layout,
-    pub appearance: Appearance,
+    chosen: Layout,
+    /// The one on screen, without the options that the simple interface hides.
+    shown: Layout,
+    appearance: Appearance,
+}
+
+impl SharedLayout {
+    pub fn new(chosen: Layout, appearance: Appearance) -> Self {
+        let shown: Layout = if appearance.is_simple { chosen.simplified() } else { chosen.clone() };
+        Self { chosen, shown, appearance }
+    }
 }
 
 impl Global for SharedLayout {}
 
 pub fn layout(cx: &App) -> &Layout {
-    &cx.global::<SharedLayout>().layout
+    &cx.global::<SharedLayout>().shown
+}
+
+/// Arrangement to save, whatever the simple interface hides of it.
+pub fn chosen_layout(cx: &App) -> &Layout {
+    &cx.global::<SharedLayout>().chosen
 }
 
 pub fn appearance(cx: &App) -> Appearance {
     cx.global::<SharedLayout>().appearance
 }
 
+pub fn is_simple(cx: &App) -> bool {
+    appearance(cx).is_simple
+}
+
 pub fn update_layout(cx: &mut App, update: impl FnOnce(&mut Layout)) {
-    cx.update_global::<SharedLayout, ()>(|shared, _| update(&mut shared.layout));
+    cx.update_global::<SharedLayout, ()>(|shared, _| {
+        update(&mut shared.chosen);
+        *shared = SharedLayout::new(shared.chosen.clone(), shared.appearance);
+    });
 }
 
 pub fn update_appearance(cx: &mut App, update: impl FnOnce(&mut Appearance)) {
-    cx.update_global::<SharedLayout, ()>(|shared, _| update(&mut shared.appearance));
+    cx.update_global::<SharedLayout, ()>(|shared, _| {
+        update(&mut shared.appearance);
+        *shared = SharedLayout::new(shared.chosen.clone(), shared.appearance);
+    });
 }
 
 /// Border that can be dragged.

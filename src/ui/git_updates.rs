@@ -205,9 +205,9 @@ impl GitUpdates {
         let is_installed: bool = target.as_ref().is_some_and(|(version, _)| self.installed == Some(*version));
         let label: String = match (&self.download, &target) {
             (Some((version, received)), _) => format!("Downloading {version}, {} MB…", received / 1_000_000),
-            (None, Some((version, _))) if is_installed => format!("{version} Is Installed"),
+            (None, Some((version, _))) if is_installed => format!("{version} is installed"),
             (None, Some((version, installer))) => {
-                format!("Download and Install {version} ({} MB)", installer.size / 1_000_000)
+                format!("Download and install {version} ({} MB)", installer.size / 1_000_000)
             }
             (None, None) => String::new(),
         };
@@ -235,7 +235,7 @@ impl GitUpdates {
             )
             .child(div().flex_1())
             .children(page.map(|page| {
-                button("release-page", "Open Release Page").outline().on_click(move |_, _, cx| cx.open_url(&page))
+                button("release-page", "Open release page").outline().on_click(move |_, _, cx| cx.open_url(&page))
             }))
             // older releases have no checksum to verify their installer with
             .when(target.is_some() || self.download.is_some(), |bar| {

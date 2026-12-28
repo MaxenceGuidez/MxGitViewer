@@ -1,7 +1,7 @@
 use super::details_panel::{count_label, secondary_label};
 use super::inclusion::Inclusion;
 use super::file_picker::{Entry, FilePicker, Files};
-use super::layout::{self, Divider, DraggedDivider, GAP, Resize, SharedLayout, layout, update_layout};
+use super::layout::{self, Divider, DraggedDivider, GAP, Resize, SharedLayout, is_simple, layout, update_layout};
 use super::model::{Document, ModelEvent, RepoModel};
 use super::prompt::{self, Prompt};
 use super::theme::*;
@@ -20,6 +20,7 @@ use gpui_component::button::ButtonVariants as _;
 use gpui_component::input::{InputEvent, Textarea, TextareaState};
 use gpui_component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
 use gpui_component::scroll::Scrollbar;
+use gpui_component::tooltip::Tooltip;
 use gpui_component::Disableable as _;
 use mx_git_viewer::changelists::{self, Changelist, Edit, ListedChange, Source};
 use mx_git_viewer::git::command::{self, CommitRequest, Side};
@@ -75,7 +76,7 @@ pub struct CommitPanel {
 
 impl CommitPanel {
     pub fn new(model: Entity<RepoModel>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let message: Entity<TextareaState> = cx.new(|cx| TextareaState::new(window, cx).placeholder("Commit Message"));
+        let message: Entity<TextareaState> = cx.new(|cx| TextareaState::new(window, cx).placeholder("Commit message"));
         let subscriptions: Vec<Subscription> = vec![
             cx.subscribe(&model, |this, _, event, cx| {
                 if matches!(event, ModelEvent::StatusChanged) {
@@ -308,7 +309,7 @@ impl CommitPanel {
             .message("Local modifications of the selected files are permanently lost. New files are kept as unversioned.")
             .selected(selected.into_iter().map(|change| change.path).collect())
             .danger()
-            .open("Rollback Changes", window, cx, move |selection, _, cx| {
+            .open("Rollback changes", window, cx, move |selection, _, cx| {
                 model.update(cx, |model, cx| {
                     let changes: Vec<FileChange> =
                         selection.files.iter().filter_map(|path| model.change_of(path)).cloned().collect();
@@ -335,7 +336,7 @@ impl CommitPanel {
         let panel: Entity<Self> = cx.entity();
         let id: String = list.id.clone();
         FilePicker::new(Files::Listed(entries), "Move").open(
-            format!("Move Files to {}", list.name),
+            format!("Move files to {}", list.name),
             window,
             cx,
             move |selection, _, cx| panel.update(cx, |panel, cx| panel.move_to(&selection.files, &id, cx)),
@@ -376,7 +377,7 @@ impl CommitPanel {
         let model: &RepoModel = self.model.read(cx);
         let changelist: Option<&Changelist> = list.and_then(|list| model.changelists.lists.get(list));
         let key: String = section_key(changelist);
-        let name: String = changelist.map_or_else(|| "Unversioned Files".to_owned(), |list| list.name.clone());
+        let name: String = changelist.map_or_else(|| "Unversioned files".to_owned(), |list| list.name.clone());
         let label: String = name.clone();
         let is_active: bool = changelist.is_some_and(|list| list.is_active);
         let is_open: bool = !self.collapsed.contains(&key);
@@ -547,6 +548,71 @@ impl CommitPanel {
         }
     }
 
+    /// What the changelists are shared with, and the color telling how it goes.
+    fn link(&self, cx: &App) -> Option<(String, u32)> {
+        let model: &RepoModel = self.model.read(cx);
+        let is_waiting: bool = model.changelists.pending > 0;
+        let text: String = match model.changelists.source {
+            Source::Own => return None,
+            Source::Linked => {
+                let ide: &str = model.changelists.live.as_ref().map_or("your IDE", |live| &live.ide);
+                return Some((format!("Changelists and checked files are live with {ide}"), GREEN));
+            }
+            Source::IdeOpen if is_waiting => "Changelist edits will reach your JetBrains IDE once it closes this project".into(),
+            Source::IdeOpen => "Changelists follow your open JetBrains IDE".into(),
+            _ => "Changelists are shared with your JetBrains IDE".into(),
+        };
+        Some((text, if is_waiting { YELLOW } else { TEXT_FAINT }))
+    }
+
+    fn render_toolbar(&self, cx: &mut Context<Self>) -> Div {
+        let model: &RepoModel = self.model.read(cx);
+        let has_tracked: bool = model.status.changes.iter().any(|change| change.kind != ChangeKind::Untracked);
+        let is_clean: bool = model.has_status && model.status.changes.is_empty();
+        let bar: Div = toolbar()
+            .child(icon_button("refresh-changes", "refresh-cw", "Refresh", true).on_click(cx.listener(
+                |this, _, _, cx| this.model.update(cx, |model, cx| model.refresh(cx)),
+            )))
+            .child(icon_button("rollback", "undo-2", "Rollback", has_tracked).on_click(cx.listener(
+                |this, _, window, cx| this.rollback(this.selected_changes(cx), window, cx),
+            )));
+        if is_simple(cx) { return bar; }
+        bar.child(
+            icon_button("stash", "archive", "Stash all changes", !is_clean)
+                .on_click(cx.listener(|this, _, window, cx| this.stash(window, cx))),
+        )
+        .child(
+            icon_button("new-changelist", "list-plus", "New changelist", true)
+                .on_click(cx.listener(|this, _, window, cx| this.new_changelist(Vec::new(), window, cx))),
+        )
+        .child(separator())
+        .child(toggle_button("group-changes", "folder-tree", "Group by directory", !self.was_flat).on_click(
+            |_, _, cx| update_layout(cx, |layout| layout.is_changes_flat = !layout.is_changes_flat),
+        ))
+        .when(!self.was_flat, |bar| {
+            bar.child(
+                icon_button("expand-changes", "chevrons-up-down", "Expand all", true)
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_directories(true, cx))),
+            )
+            .child(
+                icon_button("collapse-changes", "chevrons-down-up", "Collapse all", true)
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_directories(false, cx))),
+            )
+        })
+        .children(self.link(cx).map(|(text, color)| {
+            div().flex().flex_1().justify_end().child(
+                div()
+                    .id("ide-link")
+                    .flex()
+                    .size(CONTROL_HEIGHT)
+                    .items_center()
+                    .justify_center()
+                    .child(icon("link", px(15.), rgb(color)))
+                    .tooltip(move |window, cx| Tooltip::new(text.clone()).build(window, cx)),
+            )
+        }))
+    }
+
     fn render_operation(&self, operation: Operation, cx: &mut Context<Self>) -> impl IntoElement {
         let command: &'static str = operation.command();
         let has_conflicts: bool = has_conflicts(self.model.read(cx));
@@ -638,7 +704,7 @@ fn files_menu(
 
     let show: PopupMenuItem = {
         let panel: Entity<CommitPanel> = panel.clone();
-        PopupMenuItem::new("Show Diff").on_click(move |_, _, cx| {
+        PopupMenuItem::new("Show diff").on_click(move |_, _, cx| {
             let change: FileChange = first.clone();
             panel.update(cx, |panel, cx| panel.show_diff(change, cx));
         })
@@ -669,13 +735,13 @@ fn files_menu(
         };
         menu = menu
             .separator()
-            .item(resolve("Accept Yours", Some(yours)))
-            .item(resolve("Accept Theirs", Some(theirs)))
-            .item(resolve("Mark as Resolved", None))
+            .item(resolve("Accept yours", Some(yours)))
+            .item(resolve("Accept theirs", Some(theirs)))
+            .item(resolve("Mark as resolved", None))
             .separator();
     }
     menu = changes_actions(menu, panel, changes, None, window, cx);
-    if !untracked.is_empty() {
+    if !untracked.is_empty() && !is_simple(cx) {
         menu = menu.item(PopupMenuItem::new("Add to .gitignore").on_click(move |_, _, cx| {
             let paths: Vec<String> = untracked.clone();
             model.update(cx, |model, cx| {
@@ -711,12 +777,13 @@ fn changes_actions(
         .collect();
     let rolling_back: Entity<CommitPanel> = panel.clone();
     let panel: Entity<CommitPanel> = panel.clone();
-    menu.when(has_tracked, |menu| {
-        menu.item(PopupMenuItem::new("Rollback…").on_click(move |_, window, cx| {
+    let menu: PopupMenu = menu.when(has_tracked, |menu| {
+        menu.item(PopupMenuItem::new("Rollback").on_click(move |_, window, cx| {
             rolling_back.update(cx, |panel, cx| panel.rollback(changes.clone(), window, cx));
         }))
-    })
-    .submenu("Move to Another Changelist", window, cx, move |menu, _, _| {
+    });
+    if is_simple(cx) { return menu; }
+    menu.submenu("Move to another changelist…", window, cx, move |menu, _, _| {
         let menu: PopupMenu = lists.iter().fold(menu, |menu, list| {
             let panel: Entity<CommitPanel> = panel.clone();
             let paths: Vec<String> = paths.clone();
@@ -727,7 +794,7 @@ fn changes_actions(
         });
         let panel: Entity<CommitPanel> = panel.clone();
         let paths: Vec<String> = paths.clone();
-        menu.when(!lists.is_empty(), PopupMenu::separator).item(PopupMenuItem::new("New Changelist…").on_click(
+        menu.when(!lists.is_empty(), PopupMenu::separator).item(PopupMenuItem::new("New changelist").on_click(
             move |_, window, cx| {
                 let paths: Vec<String> = paths.clone();
                 panel.update(cx, |panel, cx| panel.new_changelist(paths, window, cx));
@@ -736,9 +803,10 @@ fn changes_actions(
     })
 }
 
-fn background_menu(menu: PopupMenu, panel: &Entity<CommitPanel>) -> PopupMenu {
+fn background_menu(menu: PopupMenu, panel: &Entity<CommitPanel>, cx: &App) -> PopupMenu {
+    if is_simple(cx) { return menu; }
     let panel: Entity<CommitPanel> = panel.clone();
-    menu.item(PopupMenuItem::new("New Changelist…").on_click(move |_, window, cx| {
+    menu.item(PopupMenuItem::new("New changelist").on_click(move |_, window, cx| {
         panel.update(cx, |panel, cx| panel.new_changelist(Vec::new(), window, cx));
     }))
 }
@@ -756,6 +824,7 @@ fn section_menu(
     let Some(changelist) = list.and_then(|list| lists.get(list)).cloned() else {
         return changes_actions(menu, panel, changes, None, window, cx);
     };
+    if is_simple(cx) { return changes_actions(menu, panel, changes, Some(&changelist.id), window, cx); }
     let is_only: bool = lists.len() == 1;
     let edit = |label: &'static str, edit: Edit| {
         let model: Entity<RepoModel> = model.clone();
@@ -767,7 +836,7 @@ fn section_menu(
     let rename: PopupMenuItem = {
         let model: Entity<RepoModel> = model.clone();
         let list: Changelist = changelist.clone();
-        PopupMenuItem::new("Rename…").on_click(move |_, window, cx| {
+        PopupMenuItem::new("Rename").on_click(move |_, window, cx| {
             let model: Entity<RepoModel> = model.clone();
             let id: String = list.id.clone();
             let prompt: Prompt = Prompt::new("Rename changelist", "Rename").input("Name", list.name.clone());
@@ -784,14 +853,14 @@ fn section_menu(
     let menu: PopupMenu = menu
         .item(rename)
         .when(!changelist.is_active, |menu| {
-            menu.item(edit("Set Active Changelist", Edit::Activate { id: id.clone() }))
+            menu.item(edit("Set active changelist", Edit::Activate { id: id.clone() }))
         })
-        .item(PopupMenuItem::new("Move Files Here…").disabled(is_all_there).on_click(move |_, window, cx| {
+        .item(PopupMenuItem::new("Move files here").disabled(is_all_there).on_click(move |_, window, cx| {
             gathering.update(cx, |panel, cx| panel.gather(&gathered, window, cx));
         }))
         .when(has_changes, PopupMenu::separator);
     changes_actions(menu, panel, changes, Some(&changelist.id), window, cx)
-        .when(!is_only, |menu| menu.separator().item(edit("Delete, Move Files to Active", Edit::Delete { id })))
+        .when(!is_only, |menu| menu.separator().item(edit("Delete, move files to active", Edit::Delete { id })))
 }
 
 impl Render for CommitPanel {
@@ -800,19 +869,10 @@ impl Render for CommitPanel {
         let included: usize = included(model).len();
         let is_busy: bool = model.busy.is_some();
         let operation: Option<Operation> = model.status.operation;
-        let has_tracked: bool = model.status.changes.iter().any(|change| change.kind != ChangeKind::Untracked);
         let is_clean: bool = model.has_status && model.status.changes.is_empty();
         let has_message: bool = !self.message.read(cx).value().trim().is_empty();
         let has_conflicts: bool = has_conflicts(model);
         let can_commit: bool = !has_conflicts && has_message && included > 0 && !is_busy;
-        let source: Source = model.changelists.source;
-        let pending: usize = model.changelists.pending;
-        let link_color: u32 = match source {
-            Source::Linked => GREEN,
-            _ if pending > 0 => YELLOW,
-            _ => TEXT_FAINT,
-        };
-        let ide: Option<String> = model.changelists.live.as_ref().map(|live| live.ide.clone());
         let count: usize = self.rows.len();
         let panel: Entity<Self> = cx.entity();
         // a panel at the bottom is short: the message goes beside the files
@@ -823,42 +883,7 @@ impl Render for CommitPanel {
             .flex_1()
             .min_w_0()
             .min_h_0()
-            .child(
-                toolbar()
-                    .child(icon_button("refresh-changes", "refresh-cw", "Refresh", true).on_click(cx.listener(
-                        |this, _, _, cx| this.model.update(cx, |model, cx| model.refresh(cx)),
-                    )))
-                    .child(
-                        icon_button("rollback", "undo-2", "Rollback…", has_tracked)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.rollback(this.selected_changes(cx), window, cx);
-                            })),
-                    )
-                    .child(
-                        icon_button("stash", "archive", "Stash all changes…", !is_clean)
-                            .on_click(cx.listener(|this, _, window, cx| this.stash(window, cx))),
-                    )
-                    .child(
-                        icon_button("new-changelist", "list-plus", "New changelist…", true)
-                            .on_click(cx.listener(|this, _, window, cx| this.new_changelist(Vec::new(), window, cx))),
-                    )
-                    .child(separator())
-                    .child(
-                        toggle_button("group-changes", "folder-tree", "Group by directory", !self.was_flat).on_click(
-                            |_, _, cx| update_layout(cx, |layout| layout.is_changes_flat = !layout.is_changes_flat),
-                        ),
-                    )
-                    .when(!self.was_flat, |bar| {
-                        bar.child(
-                            icon_button("expand-changes", "chevrons-up-down", "Expand all", true)
-                                .on_click(cx.listener(|this, _, _, cx| this.toggle_directories(true, cx))),
-                        )
-                        .child(
-                            icon_button("collapse-changes", "chevrons-down-up", "Collapse all", true)
-                                .on_click(cx.listener(|this, _, _, cx| this.toggle_directories(false, cx))),
-                        )
-                    }),
-            )
+            .child(self.render_toolbar(cx))
             .children(operation.map(|operation| self.render_operation(operation, cx)))
             .child(
                 div()
@@ -886,34 +911,9 @@ impl Render for CommitPanel {
                     .context_menu(move |menu, window, cx| match panel.read(cx).context.clone() {
                         Some(MenuTarget::Files) => files_menu(menu, &panel, window, cx),
                         Some(MenuTarget::Section(list)) => section_menu(menu, &panel, list, window, cx),
-                        None => background_menu(menu, &panel),
+                        None => background_menu(menu, &panel, cx),
                     }),
-            )
-            .when(source != Source::Own, |view| {
-                let text: String = match (source, pending) {
-                    (Source::Linked, _) => {
-                        format!("Changelists and checked files are live with {}", ide.unwrap_or_default())
-                    }
-                    (Source::IdeOpen, 0) => "Changelists follow your open JetBrains IDE".into(),
-                    (Source::IdeOpen, _) => {
-                        "Changelist edits will reach your JetBrains IDE once it closes this project".into()
-                    }
-                    _ => "Changelists are shared with your JetBrains IDE".into(),
-                };
-                view.child(
-                    div()
-                        .flex()
-                        .flex_none()
-                        .items_center()
-                        .gap(px(6.))
-                        .px(px(14.))
-                        .py(px(6.))
-                        .text_size(SMALL_FONT_SIZE)
-                        .text_color(rgb(TEXT_FAINT))
-                        .child(icon("link", px(12.), rgb(link_color)))
-                        .child(div().flex_1().min_w_0().child(text)),
-                )
-            });
+            );
         let Size { width, height } = self.size;
         let height: f32 = height - f32::from(TOOLBAR_HEIGHT);
         let share: f32 = match is_wide {
@@ -959,7 +959,7 @@ impl Render for CommitPanel {
                             .on_click(cx.listener(|this, _, window, cx| this.commit(false, window, cx))),
                     )
                     .child(
-                        button("commit-push", "Commit and Push")
+                        button("commit-push", "Commit and push")
                             .outline()
                             .disabled(!can_commit)
                             .on_click(cx.listener(|this, _, window, cx| this.commit(true, window, cx))),

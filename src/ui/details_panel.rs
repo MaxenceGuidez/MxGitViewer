@@ -1,4 +1,4 @@
-use super::layout::{self, Divider, DraggedDivider, GAP, Resize, SharedLayout, layout, update_layout};
+use super::layout::{self, Divider, DraggedDivider, GAP, Resize, SharedLayout, is_simple, layout, update_layout};
 use super::model::{Document, ModelEvent, RepoModel};
 use super::theme::*;
 use super::time;
@@ -6,7 +6,7 @@ use super::tree::{Node, TreeRow, flat_rows, tree_rows};
 use super::widgets::{chevron, copy, empty_state, file_icon, file_label, icon, icon_button, path_menus, toggle_button, toolbar};
 use gpui::{
     AnyElement, Context, Div, DragMoveEvent, Entity, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
-    Render, ScrollHandle, StatefulInteractiveElement as _, Styled as _, Subscription, UniformListScrollHandle, Window,
+    Render, ScrollHandle, Stateful, StatefulInteractiveElement as _, Styled as _, Subscription, UniformListScrollHandle, Window,
     div, prelude::FluentBuilder as _, px, relative, rgb, uniform_list,
 };
 use gpui_component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
@@ -161,14 +161,14 @@ impl DetailsPanel {
             .collect()
     }
 
-    fn render_information(&self, details: &CommitDetails, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_information(&self, details: &CommitDetails, cx: &mut Context<Self>) -> Stateful<Div> {
         let (subject, body) = details.message.split_once('\n').unwrap_or((&details.message, ""));
         let hash: String = details.id.to_string();
         let copied: String = hash.clone();
         let is_same_person: bool =
             details.author.name == details.committer.name && details.author.email == details.committer.email;
         let parents: Vec<ObjectId> = details.parents.clone();
-        div()
+        let information: Stateful<Div> = div()
             .id("message")
             .size_full()
             .overflow_y_scroll()
@@ -180,7 +180,14 @@ impl DetailsPanel {
             .child(div().font_family(MONO_FONT).font_weight(gpui::FontWeight::SEMIBOLD).child(subject.to_owned()))
             .when(!body.trim().is_empty(), |panel| {
                 panel.child(div().font_family(MONO_FONT).text_size(SMALL_FONT_SIZE).child(body.trim().to_owned()))
-            })
+            });
+        if is_simple(cx) {
+            let author: &Person = &details.author;
+            return information.child(
+                div().text_color(rgb(TEXT_DIM)).child(format!("{}, {}", author.name, time::full(author.time, " at "))),
+            );
+        }
+        information
             .child(
                 div()
                     .flex()
@@ -263,11 +270,12 @@ impl Render for DetailsPanel {
         };
         let workdir: std::path::PathBuf = model.workdir.clone();
         let panel: Entity<Self> = cx.entity();
+        let is_simple: bool = is_simple(cx);
         let count: usize = self.rows.len();
         let share: f32 = layout(cx).information_share;
         let height: f32 = self.height - f32::from(TOOLBAR_HEIGHT);
         let begin = |this: &mut Self, resize: Resize| this.resize = Some(resize);
-        let divider: gpui::Stateful<Div> = layout::divider(Divider::Information, share, height, cx, begin);
+        let divider: Stateful<Div> = layout::divider(Divider::Information, share, height, cx, begin);
         div()
             .id("details-panel")
             .flex()
@@ -282,12 +290,12 @@ impl Render for DetailsPanel {
                 toolbar()
                     .child(div().pl(px(6.)).text_color(rgb(TEXT_DIM)).child(count_label(details.changes.len())))
                     .child(div().flex_1())
-                    .child(
-                        toggle_button("group", "folder-tree", "Group by directory", !self.was_flat).on_click(|_, _, cx| {
-                            update_layout(cx, |layout| layout.is_details_flat = !layout.is_details_flat);
-                        }),
-                    )
-                    .when(!self.was_flat, |bar| {
+                    .when(!is_simple, |bar| {
+                        bar.child(toggle_button("group", "folder-tree", "Group by directory", !self.was_flat).on_click(
+                            |_, _, cx| update_layout(cx, |layout| layout.is_details_flat = !layout.is_details_flat),
+                        ))
+                    })
+                    .when(!is_simple && !self.was_flat, |bar| {
                         bar.child(icon_button("expand", "chevrons-up-down", "Expand all", true).on_click(cx.listener(
                             |this, _, _, cx| {
                                 this.collapsed.clear();
@@ -326,7 +334,7 @@ impl Render for DetailsPanel {
                         let Some(change) = change else { return menu.label("Select a file") };
                         let model: Entity<RepoModel> = state.model.clone();
                         let filter_path: String = change.path.clone();
-                        let menu: PopupMenu = menu.item(PopupMenuItem::new("Show History").on_click(move |_, _, cx| {
+                        let menu: PopupMenu = menu.item(PopupMenuItem::new("Show history").on_click(move |_, _, cx| {
                             model.update(cx, |model, cx| model.show_history(filter_path.clone(), cx));
                         }))
                         .separator();

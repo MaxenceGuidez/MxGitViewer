@@ -45,12 +45,19 @@ Speed is the main feature: judge every change by its cost at startup, on refresh
 - Build buttons and fields with the helpers of `widgets.rs`, never with sizes of their own
 - The arrangement of the interface belongs to `Layout`, never to `RepoModel`: `Settings` keeps one for the application,
   and one per repository when the user asks for it
-- Anything that takes time shows in the status bar, through `RepoModel::activity`, and nowhere else
+- Anything that takes time shows in the status bar, through `RepoModel::activity`, and nowhere else. The simple
+  interface has no bar: `StatusBar` draws the activity over the corner of the panels
 - Copy to the clipboard with `widgets::copy`, which tells the user
 - The `Zone` of a panel's button decides where it opens; a zone shows one panel at a time
 - A hidden panel or tab does no work: it catches up when it is shown
 - Ask for confirmation before any action that loses work
 
+- Texts of the interface are in sentence case, "Commit and push". "…" ends the name of a submenu, "Open in…", and of
+  what is running, "Pulling…", never the name of a button or of an entry that opens a dialog
+- `is_simple` in `layout.rs` tells whether the interface is the simple one, made for people who are not developers. Hide
+  there any new option that they can do without; an option already on stays visible, so that it can be turned off
+- `layout` gives the arrangement on screen, `chosen_layout` the one to save: the simple interface hides options without
+  losing them
 - Say "repository" in the interface, never "project", except for the projects of JetBrains IDEs
 - `Settings::erase` deletes everything the application stores: keep it in one of the two folders it knows
 

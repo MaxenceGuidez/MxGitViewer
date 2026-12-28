@@ -1,10 +1,11 @@
 use super::files_panel::FilesPanel;
+use super::layout::{GAP, is_simple};
 use super::model::{ModelEvent, RepoModel};
 use super::theme::*;
 use super::viewer_panel::ViewerPanel;
 use super::widgets::icon;
 use gpui::{
-    AnyElement, App, Context, Entity, IntoElement, ParentElement as _, Render, SharedString, Styled as _, Subscription, Task, Window,
+    AnyElement, App, Context, Div, Entity, IntoElement, ParentElement as _, Render, SharedString, Styled as _, Subscription, Task, Window,
     div, prelude::FluentBuilder as _, px, rgb,
 };
 use gpui_component::Sizable as _;
@@ -14,7 +15,8 @@ use std::time::Duration;
 /// What ends before this is not worth telling.
 const PATIENCE: Duration = Duration::from_millis(250);
 
-/// Bottom of a repository: the file on screen, and whatever is loading.
+/// Bottom of a repository: the file on screen, and whatever is loading. The simple interface only has the latter,
+/// over the corner of the panels.
 pub struct StatusBar {
     model: Entity<RepoModel>,
     files: Entity<FilesPanel>,
@@ -113,6 +115,28 @@ impl StatusBar {
 impl Render for StatusBar {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let activity: Option<SharedString> = self.is_loading.then(|| self.activity(cx)).flatten();
+        let activity: Option<Div> = activity.map(|label| {
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(6.))
+                .text_size(SMALL_FONT_SIZE)
+                .text_color(rgb(LINK))
+                .child(Spinner::new().with_size(px(12.)).color(rgb(LINK).into()))
+                .child(label)
+        });
+        if is_simple(cx) {
+            return div().absolute().right(px(GAP + 8.)).bottom(px(GAP + 8.)).children(activity.map(|activity| {
+                activity
+                    .h(CONTROL_HEIGHT)
+                    .px(px(10.))
+                    .rounded(CONTROL_RADIUS)
+                    .border_1()
+                    .border_color(rgb(CONTROL_BORDER))
+                    .bg(rgb(RAISED))
+            }));
+        }
         div()
             .flex()
             .flex_none()
@@ -125,15 +149,6 @@ impl Render for StatusBar {
             .text_size(SMALL_FONT_SIZE)
             .text_color(rgb(TEXT_DIM))
             .child(div().flex().flex_1().min_w_0().children(self.render_path(cx)))
-            .children(activity.map(|label| {
-                div()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap(px(6.))
-                    .text_color(rgb(LINK))
-                    .child(Spinner::new().with_size(px(12.)).color(rgb(LINK).into()))
-                    .child(label)
-            }))
+            .children(activity)
     }
 }

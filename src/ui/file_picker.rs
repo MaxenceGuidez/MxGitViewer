@@ -1,4 +1,4 @@
-use super::layout::{layout, update_layout};
+use super::layout::{is_simple, layout, update_layout};
 use super::theme::*;
 use super::tree::{Located, Node, TreeRow, flat_rows, tree_rows};
 use super::widgets::{
@@ -390,13 +390,14 @@ impl PickerView {
 
     fn render_toolbar(&self, cx: &mut Context<Self>) -> Div {
         let is_flat: bool = layout(cx).is_picker_flat;
-        div()
+        let bar: Div = div()
             .flex()
             .flex_none()
             .items_center()
             .gap(px(4.))
-            .child(div().flex_1().min_w_0().child(search_field(&self.search)))
-            .child(separator())
+            .child(div().flex_1().min_w_0().child(search_field(&self.search)));
+        if is_simple(cx) { return bar; }
+        bar.child(separator())
             .child(toggle_button("group-picker", "folder-tree", "Group by directory", !is_flat).on_click(cx.listener(
                 |this, _, _, cx| {
                     update_layout(cx, |layout| layout.is_picker_flat = !layout.is_picker_flat);
