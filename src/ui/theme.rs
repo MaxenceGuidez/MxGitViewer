@@ -17,6 +17,9 @@ pub const LINK: u32 = 0x70aeff;
 pub const SELECTION: u32 = 0x2a4371;
 pub const SELECTION_INACTIVE: u32 = 0x33353b;
 pub const HOVER: u32 = 0x26282c;
+pub const CONTROL_HOVER: u32 = 0x393b40;
+pub const CONTROL_ACTIVE: u32 = 0x43454a;
+pub const IGNORED: u32 = 0x8f7f4b;
 pub const IN_HEAD: u32 = 0x1d2336;
 pub const IN_HEAD_HOVER: u32 = 0x2d3344;
 pub const TAB_ACTIVE: u32 = 0x233558;
@@ -41,7 +44,10 @@ pub const FONT_SIZE: Pixels = px(13.);
 pub const SMALL_FONT_SIZE: Pixels = px(12.);
 pub const ROW_HEIGHT: Pixels = px(26.);
 pub const TREE_ROW_HEIGHT: Pixels = px(24.);
-pub const TOOLBAR_HEIGHT: Pixels = px(38.);
+pub const TOOLBAR_HEIGHT: Pixels = px(40.);
+/// Shared by every button, field and tab, so that they line up.
+pub const CONTROL_HEIGHT: Pixels = px(28.);
+pub const CONTROL_RADIUS: Pixels = px(6.);
 
 pub fn change_color(kind: ChangeKind) -> Rgba {
     rgb(match kind {
@@ -81,7 +87,7 @@ pub fn install(cx: &mut App) -> anyhow::Result<()> {
         theme.mono_font_family = SharedString::from(MONO_FONT);
         theme.font_size = FONT_SIZE;
         theme.mono_font_size = FONT_SIZE;
-        theme.radius = px(6.);
+        theme.radius = CONTROL_RADIUS;
         theme.radius_lg = px(8.);
         theme.focus_ring = false;
         let colors: &mut gpui_component::ThemeColor = &mut theme.colors;
@@ -107,8 +113,8 @@ pub fn install(cx: &mut App) -> anyhow::Result<()> {
         colors.button_primary_active = colors.primary_active;
         colors.button_primary_foreground = colors.primary_foreground;
         colors.secondary = color(ISLAND);
-        colors.secondary_hover = color(0x393b40);
-        colors.secondary_active = color(0x43454a);
+        colors.secondary_hover = color(CONTROL_HOVER);
+        colors.secondary_active = color(CONTROL_ACTIVE);
         colors.secondary_foreground = color(TEXT);
         colors.danger = color(0xc94f4f);
         colors.danger_hover = color(0xdb5c5c);

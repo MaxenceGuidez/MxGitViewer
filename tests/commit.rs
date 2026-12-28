@@ -1,8 +1,9 @@
 use mx_git_viewer::git::command::{self, CommitRequest, Side};
-use mx_git_viewer::git::diff::{self, DiffSource, FileDiff, RowKind};
+use mx_git_viewer::git::diff::{self, DiffSource, FileDiff, RowKind, RowSelection};
 use mx_git_viewer::git::log::{LogLoader, Scope, Snapshot};
-use mx_git_viewer::git::status::{self, ChangeKind, Status};
+use mx_git_viewer::git::status::{self, ChangeKind, FileChange, Status};
 use mx_git_viewer::git::details::{self, CommitDetails};
+use mx_git_viewer::git::files;
 use std::path::Path;
 
 fn write(root: &Path, name: &str, content: &str) {
@@ -32,7 +33,7 @@ fn read_status(root: &Path) -> Status {
 fn commit(root: &Path, message: &str, paths: &[&str], untracked: &[&str], amend: bool) {
     let owned = |paths: &[&str]| -> Vec<String> { paths.iter().map(|path| (*path).to_owned()).collect() };
     let request: CommitRequest<'_> =
-        CommitRequest { message, amend, paths: owned(paths), untracked: owned(untracked), merging: false };
+        CommitRequest { message, amend, paths: owned(paths), untracked: owned(untracked), partial: Vec::new(), merging: false };
     command::commit(root, &request).unwrap();
 }
 
@@ -145,4 +146,141 @@ fn accepting_a_side_resolves_edits_and_deletions() {
     assert_eq!(std::fs::read_to_string(root.join("theirs.txt")).unwrap(), "their edit\n");
     assert!(!root.join("gone-here.txt").exists());
     assert!(!root.join("gone-there.txt").exists());
+}
+
+fn partial(root: &Path, path: &str, rows: &[usize]) -> (FileChange, RowSelection) {
+    let change: FileChange = read_status(root).changes.into_iter().find(|change| change.path == path).unwrap();
+    let diff: FileDiff = diff::read(root, &DiffSource::Worktree, &change, true).unwrap();
+    let selection: RowSelection = rows.iter().map(|&row| diff.rows[row].key.unwrap()).collect();
+    (change, selection)
+}
+
+fn committed(root: &Path, path: &str) -> String {
+    String::from_utf8(command::read(root, &["show", &format!("HEAD:{path}")]).unwrap()).unwrap()
+}
+
+#[test]
+fn commits_only_the_selected_lines() {
+    let directory: tempfile::TempDir = repository();
+    let root: &Path = directory.path();
+    let all: [&str; 3] = ["a.txt", "b.txt", "staged.txt"];
+    write(root, "a.txt", "1\n2\n3\n4\n5\n");
+    write(root, "b.txt", "base\n");
+    write(root, "staged.txt", "base\n");
+    commit(root, "base", &all, &all, false);
+
+    write(root, "a.txt", "one\ntwo\nthree\n4\n5\nsix\n");
+    write(root, "b.txt", "whole\n");
+    write(root, "staged.txt", "staged\n");
+    write(root, "été [1].txt", "first\nsecond\n");
+    command::run(root, &["add", "staged.txt"]).unwrap();
+    let request: CommitRequest<'_> = CommitRequest {
+        message: "partial",
+        amend: false,
+        paths: vec!["b.txt".into()],
+        untracked: Vec::new(),
+        partial: vec![partial(root, "a.txt", &[1, 5]), partial(root, "été [1].txt", &[1])],
+        merging: false,
+    };
+    command::commit(root, &request).unwrap();
+
+    assert_eq!(committed(root, "a.txt"), "1\ntwo\n3\n4\n5\nsix\n");
+    assert_eq!(committed(root, "b.txt"), "whole\n");
+    assert_eq!(committed(root, "été [1].txt"), "second\n");
+    assert_eq!(committed(root, "staged.txt"), "base\n");
+    // the working tree is untouched and the other staged file is still staged
+    assert_eq!(std::fs::read_to_string(root.join("a.txt")).unwrap(), "one\ntwo\nthree\n4\n5\nsix\n");
+    assert_eq!(command::run(root, &["diff", "--cached", "--name-only"]).unwrap(), "staged.txt");
+    let left: Vec<String> = read_status(root).changes.into_iter().map(|change| change.path).collect();
+    assert_eq!(left, ["a.txt", "staged.txt", "été [1].txt"]);
+}
+
+#[test]
+fn selected_lines_keep_the_line_endings_of_the_repository() {
+    let directory: tempfile::TempDir = repository();
+    let root: &Path = directory.path();
+    command::run(root, &["config", "core.autocrlf", "true"]).unwrap();
+    write(root, "a.txt", "1\r\n2\r\n");
+    commit(root, "base", &["a.txt"], &["a.txt"], false);
+    write(root, "a.txt", "one\r\ntwo\r\n");
+    write(root, "new.txt", "x\r\ny");
+    let request: CommitRequest<'_> = CommitRequest {
+        message: "partial",
+        amend: true,
+        paths: Vec::new(),
+        untracked: Vec::new(),
+        partial: vec![partial(root, "a.txt", &[1]), partial(root, "new.txt", &[1])],
+        merging: false,
+    };
+    command::commit(root, &request).unwrap();
+    assert_eq!(committed(root, "a.txt"), "1\ntwo\n");
+    assert_eq!(committed(root, "new.txt"), "y");
+    assert_eq!(command::run(root, &["rev-list", "--count", "HEAD"]).unwrap(), "1");
+}
+
+#[test]
+fn a_renamed_file_can_be_committed_in_part() {
+    let directory: tempfile::TempDir = repository();
+    let root: &Path = directory.path();
+    let lines: String = (0..40).map(|line| format!("line {line}\n")).collect();
+    write(root, "before.txt", &lines);
+    commit(root, "base", &["before.txt"], &["before.txt"], false);
+    command::run(root, &["mv", "before.txt", "after.txt"]).unwrap();
+    write(root, "after.txt", &lines.replace("line 3\n", "third\n").replace("line 9\n", "ninth\n"));
+    let request: CommitRequest<'_> = CommitRequest {
+        message: "partial",
+        amend: false,
+        paths: Vec::new(),
+        untracked: Vec::new(),
+        partial: vec![partial(root, "after.txt", &[3])],
+        merging: false,
+    };
+    command::commit(root, &request).unwrap();
+    assert_eq!(command::run(root, &["ls-tree", "--name-only", "HEAD"]).unwrap(), "after.txt");
+    assert_eq!(committed(root, "after.txt"), lines.replace("line 3\n", "third\n"));
+    let left: Vec<(String, ChangeKind)> =
+        read_status(root).changes.into_iter().map(|change| (change.path, change.kind)).collect();
+    assert_eq!(left, [("after.txt".to_owned(), ChangeKind::Modified)]);
+}
+
+#[test]
+fn refuses_lines_that_changed_since_their_selection() {
+    let directory: tempfile::TempDir = repository();
+    let root: &Path = directory.path();
+    write(root, "a.txt", "1\n2\n");
+    commit(root, "base", &["a.txt"], &["a.txt"], false);
+    write(root, "a.txt", "one\n2\n");
+    let selected: (FileChange, RowSelection) = partial(root, "a.txt", &[0]);
+    write(root, "a.txt", "uno\n2\n");
+    let request: CommitRequest<'_> = CommitRequest {
+        message: "partial",
+        amend: false,
+        paths: Vec::new(),
+        untracked: Vec::new(),
+        partial: vec![selected],
+        merging: false,
+    };
+    assert!(command::commit(root, &request).is_err());
+    assert_eq!(committed(root, "a.txt"), "1\n2\n");
+}
+
+#[test]
+fn lists_directories_and_ignored_paths() {
+    let directory: tempfile::TempDir = repository();
+    let root: &Path = directory.path();
+    write(root, ".gitignore", "target/\n*.log\n");
+    std::fs::create_dir_all(root.join("target/debug")).unwrap();
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    write(root, "target/debug/app.exe", "x");
+    write(root, "src/main.rs", "x");
+    write(root, "src/run.log", "x");
+    let names: Vec<(String, bool)> = files::read_directory(root, "")
+        .unwrap()
+        .into_iter()
+        .map(|entry| (entry.name, entry.is_directory))
+        .collect();
+    assert_eq!(names, [("src".to_owned(), true), ("target".to_owned(), true), (".gitignore".to_owned(), false)]);
+    let mut ignored: Vec<String> = files::read_ignored(root).unwrap().into_iter().collect();
+    ignored.sort();
+    assert_eq!(ignored, ["src/run.log", "target/"]);
 }

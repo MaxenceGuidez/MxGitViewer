@@ -1,3 +1,4 @@
+use super::inclusion::Inclusion;
 use anyhow::{Context as _, Result};
 use futures::StreamExt as _;
 use futures::channel::mpsc;
@@ -7,15 +8,36 @@ use mx_git_viewer::git::details::{self, CommitDetails, Renames};
 use mx_git_viewer::git::diff::DiffSource;
 use mx_git_viewer::git::log::{Filter, LogLoader, Scope, Snapshot};
 use mx_git_viewer::git::refs::RefKind;
-use mx_git_viewer::git::status::{self, FileChange, Status};
+use mx_git_viewer::git::status::{self, ChangeKind, FileChange, Status};
 use mx_git_viewer::git::{ObjectId, command};
 use notify::Watcher as _;
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 const WATCH_DELAY: Duration = Duration::from_millis(120);
+
+/// What the viewer tab can show.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Document {
+    Diff { source: DiffSource, change: FileChange },
+    /// A file of the working tree, read only.
+    File { path: String },
+}
+
+impl Document {
+    pub fn path(&self) -> &str {
+        match self {
+            Self::Diff { change, .. } => &change.path,
+            Self::File { path } => path,
+        }
+    }
+
+    pub fn file_name(&self) -> &str {
+        self.path().rsplit('/').next().unwrap_or_default()
+    }
+}
 
 pub enum ModelEvent {
     /// A new history or filter result is available.
@@ -24,7 +46,7 @@ pub enum ModelEvent {
     DetailsChanged,
     /// Scroll the log to the selected commit.
     Reveal,
-    OpenDiff { source: DiffSource, change: FileChange },
+    Open(Document),
     Notice { message: SharedString, is_error: bool },
 }
 
@@ -52,6 +74,12 @@ pub struct RepoModel {
     pub status: Status,
     pub has_status: bool,
     pub changelists: Changelists,
+    /// List of every change, in the order of `status.changes`.
+    pub list_of_change: Vec<usize>,
+    /// Choices made by the user about the next commit, over the defaults.
+    inclusions: FxHashMap<String, Inclusion>,
+    /// Files committed unless told otherwise: those of the active changelist.
+    included_by_default: FxHashSet<String>,
     pub stashes: Vec<Stash>,
     pub selected: Option<ObjectId>,
     pub details: Option<Arc<CommitDetails>>,
@@ -98,6 +126,9 @@ impl RepoModel {
             status: Status::default(),
             has_status: false,
             changelists,
+            list_of_change: Vec::new(),
+            inclusions: FxHashMap::default(),
+            included_by_default: FxHashSet::default(),
             stashes: Vec::new(),
             selected: None,
             details: None,
@@ -335,6 +366,7 @@ impl RepoModel {
                         this.has_status = true;
                         this.changelists = changelists;
                         this.stashes = stashes;
+                        this.sort_changes();
                     }
                     Err(error) => this.notice(format!("{error:#}"), true, cx),
                 }
@@ -347,11 +379,59 @@ impl RepoModel {
         }));
     }
 
+    /// Assigns every change to its list and forgets choices about files that are gone.
+    fn sort_changes(&mut self) {
+        let changes: &[FileChange] = &self.status.changes;
+        self.list_of_change = changes.iter().map(|change| self.changelists.list_of(change)).collect();
+        self.included_by_default = changes
+            .iter()
+            .zip(&self.list_of_change)
+            .filter(|(change, list)| {
+                change.kind != ChangeKind::Untracked
+                    && self.changelists.lists.get(**list).is_some_and(|list| list.is_active)
+            })
+            .map(|(change, _)| change.path.clone())
+            .collect();
+        let paths: FxHashSet<&str> = changes.iter().map(|change| change.path.as_str()).collect();
+        self.inclusions.retain(|path, _| paths.contains(path.as_str()));
+    }
+
+    pub fn inclusion(&self, path: &str) -> &Inclusion {
+        match self.inclusions.get(path) {
+            Some(inclusion) => inclusion,
+            None if self.included_by_default.contains(path) => &Inclusion::All,
+            None => &Inclusion::None,
+        }
+    }
+
+    pub fn include(&mut self, paths: impl IntoIterator<Item = String>, inclusion: &Inclusion, cx: &mut Context<Self>) {
+        self.inclusions.extend(paths.into_iter().map(|path| (path, inclusion.clone())));
+        cx.notify();
+    }
+
+    /// Lines left out of a commit stay out of the next one until they are picked.
+    pub fn forget_committed(&mut self, committed: &[(FileChange, Inclusion)], cx: &mut Context<Self>) {
+        for (change, inclusion) in committed {
+            if *inclusion == Inclusion::All {
+                self.inclusions.remove(&change.path);
+            } else {
+                self.inclusions.insert(change.path.clone(), Inclusion::None);
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn change_of(&self, path: &str) -> Option<&FileChange> {
+        let changes: &[FileChange] = &self.status.changes;
+        changes.binary_search_by(|change| change.path.as_str().cmp(path)).ok().map(|index| &changes[index])
+    }
+
     pub fn edit_changelists(&mut self, edits: &[Edit], cx: &mut Context<Self>) {
         match self.store.edit(edits) {
             Ok(changelists) => {
                 let is_queued: bool = changelists.source == Source::IdeOpen && self.changelists.pending == 0;
                 self.changelists = changelists;
+                self.sort_changes();
                 if is_queued {
                     self.notice(
                         "The project is open in a JetBrains IDE. The change shows here now and will be written once the IDE closes the project.",

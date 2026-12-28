@@ -1,18 +1,18 @@
-use super::graph_view::{GraphDecoration, rows_around, text_offset, width_at};
+use super::branches_panel::ask_new_branch;
+use super::graph_view::{GraphDecoration, last_lane, rows_around, text_offset};
 use super::model::{ModelEvent, RepoModel};
 use super::prompt::{self, Prompt};
 use super::theme::*;
 use super::time;
-use super::widgets::{empty_state, icon, icon_button, separator, toolbar};
+use super::widgets::{empty_state, icon, icon_button, menu_button, search_field, separator, toggle_button, toolbar};
 use gpui::{
-    AnyElement, App, AppContext as _, ClipboardItem, Context, Div, Entity, FocusHandle, Focusable, InteractiveElement as _, IntoElement,
+    AnyElement, App, AppContext as _, ClipboardItem, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement as _, IntoElement,
     KeyDownEvent, MouseButton, ParentElement as _, Render, ScrollStrategy, SharedString, Stateful,
     StatefulInteractiveElement as _, Styled as _, Subscription, UniformListScrollHandle, Window, div,
     prelude::FluentBuilder as _, px, rgb, uniform_list,
 };
-use gpui_component::Sizable as _;
-use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::input::{Input, InputEvent, InputState};
+use gpui_component::button::Button;
+use gpui_component::input::{InputEvent, InputState};
 use gpui_component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_component::scroll::Scrollbar;
 use mx_git_viewer::git::log::{Commit, Filter, Scope, Snapshot};
@@ -31,8 +31,13 @@ pub struct LogPanel {
     scroll: UniformListScrollHandle,
     focus: FocusHandle,
     since_label: Option<&'static str>,
+    pub has_branches: bool,
     _subscriptions: Vec<Subscription>,
 }
+
+pub struct BranchesToggled;
+
+impl EventEmitter<BranchesToggled> for LogPanel {}
 
 impl LogPanel {
     pub fn new(model: Entity<RepoModel>, window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -62,6 +67,7 @@ impl LogPanel {
             scroll: UniformListScrollHandle::new(),
             focus: cx.focus_handle(),
             since_label: None,
+            has_branches: true,
             _subscriptions: subscriptions,
         }
     }
@@ -123,7 +129,8 @@ impl LogPanel {
 
     fn filter_button(&self, id: &'static str, label: impl Into<SharedString>, is_active: bool) -> Button {
         let color: u32 = if is_active { LINK } else { TEXT_DIM };
-        Button::new(id).ghost().small().child(
+        menu_button(
+            id,
             div()
                 .flex()
                 .items_center()
@@ -230,19 +237,25 @@ impl LogPanel {
     }
 
     fn toggle(&self, id: &'static str, glyph: &str, tooltip: &'static str, is_on: bool) -> Stateful<Div> {
-        icon_button(id, glyph, tooltip, true).size(px(22.)).when(is_on, |button| button.bg(rgb(SELECTION)))
+        toggle_button(id, glyph, tooltip, is_on).size(px(22.)).rounded(px(4.))
     }
 
     fn render_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let filter: Filter = self.model.read(cx).filter.clone();
         let has_selection: bool = self.model.read(cx).selected.is_some();
         toolbar()
+            .overflow_hidden()
             .child(
-                div().w(px(270.)).child(
-                    Input::new(&self.search)
-                        .small()
-                        .cleanable(true)
-                        .prefix(icon("search", px(14.), rgb(TEXT_DIM)))
+                toggle_button("toggle-branches", "panel-left", "Branches", self.has_branches)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.has_branches = !this.has_branches;
+                        cx.emit(BranchesToggled);
+                        cx.notify();
+                    })),
+            )
+            .child(
+                div().w(px(270.)).min_w(px(170.)).child(
+                    search_field(&self.search)
                         .suffix(
                             div()
                                 .flex()
@@ -296,7 +309,7 @@ impl LogPanel {
                 let row: usize = model.log_row(visible);
                 let index: u32 = snapshot.order[row];
                 let commit: &Commit = &snapshot.commits[index as usize];
-                let width: u16 = if is_filtered { 1 } else { width_at(&graph, visible - graph_start) };
+                let lane: f32 = if is_filtered { 0. } else { last_lane(&graph, visible - graph_start) };
                 let is_selected: bool = model.selected == Some(commit.id);
                 let in_head: bool = snapshot.in_head(index);
                 let background: Option<u32> = match (is_selected, in_head) {
@@ -313,7 +326,7 @@ impl LogPanel {
                     .items_center()
                     .h(ROW_HEIGHT)
                     .w_full()
-                    .pl(text_offset(width))
+                    .pl(text_offset(lane))
                     .pr(px(14.))
                     .gap(px(8.))
                     .text_color(rgb(text))
@@ -422,15 +435,22 @@ fn commit_menu(menu: PopupMenu, model: &Entity<RepoModel>, cx: &App) -> PopupMen
             model.update(cx, |model, cx| model.git(busy, &args, cx));
         })
     };
-    let named = |label: &'static str, title: &'static str, confirm: &'static str, before: &'static [&'static str]| {
+    let new_branch: PopupMenuItem = {
         let model: Entity<RepoModel> = model.clone();
         let hash: String = hash.clone();
-        PopupMenuItem::new(label).on_click(move |_, window, cx| {
+        PopupMenuItem::new("New Branch…").on_click(move |_, window, cx| {
+            ask_new_branch(&model, format!("New branch from {}", &hash[..8]), hash.clone(), window, cx);
+        })
+    };
+    let new_tag: PopupMenuItem = {
+        let model: Entity<RepoModel> = model.clone();
+        let hash: String = hash.clone();
+        PopupMenuItem::new("New Tag…").on_click(move |_, window, cx| {
             let model: Entity<RepoModel> = model.clone();
             let hash: String = hash.clone();
-            prompt::open(Prompt::new(title, confirm).input("name", ""), window, cx, move |name, _, cx| {
-                let args: Vec<&str> = before.iter().copied().chain([name.as_str(), hash.as_str()]).collect();
-                model.update(cx, |model, cx| model.git("Creating…", &args, cx));
+            let prompt: Prompt = Prompt::new(format!("New tag on {}", &hash[..8]), "Create").input("Name", "");
+            prompt::open(prompt, window, cx, move |name, _, cx| {
+                model.update(cx, |model, cx| model.git("Creating…", &["tag", &name, &hash], cx));
             });
         })
     };
@@ -467,8 +487,8 @@ fn commit_menu(menu: PopupMenu, model: &Entity<RepoModel>, cx: &App) -> PopupMen
     .item(git(&format!("Mixed Reset {target} to Here (Keep Files)"), "Resetting…", &["reset", "--mixed", &hash]))
     .item(hard_reset)
     .separator()
-    .item(named("New Branch…", "New branch from this commit", "Create and Checkout", &["checkout", "-b"]))
-    .item(named("New Tag…", "New tag on this commit", "Create", &["tag"]))
+    .item(new_branch)
+    .item(new_tag)
 }
 
 impl Focusable for LogPanel {

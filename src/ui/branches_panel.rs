@@ -1,14 +1,13 @@
 use super::model::{RepoModel, push_branch};
 use super::prompt::{self, Prompt};
 use super::theme::*;
-use super::widgets::{chevron, icon, icon_button, toolbar};
+use super::widgets::{chevron, icon, icon_button, search_field, toolbar};
 use gpui::{
     AnyElement, App, AppContext as _, ClickEvent, ClipboardItem, Context, Entity, InteractiveElement as _, IntoElement, MouseButton,
     ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
     UniformListScrollHandle, Window, div, prelude::FluentBuilder as _, px, rgb, uniform_list,
 };
-use gpui_component::Sizable as _;
-use gpui_component::input::{Input, InputEvent, InputState};
+use gpui_component::input::{InputEvent, InputState};
 use gpui_component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
 use gpui_component::scroll::Scrollbar;
 use mx_git_viewer::git::ObjectId;
@@ -235,6 +234,22 @@ impl BranchesPanel {
     }
 }
 
+/// Asks for a name, then creates a branch with or without checking it out.
+pub fn ask_new_branch(model: &Entity<RepoModel>, title: String, start: String, window: &mut Window, cx: &mut App) {
+    let creating = |command: &'static [&'static str]| {
+        let model: Entity<RepoModel> = model.clone();
+        let start: String = start.clone();
+        move |name: String, _: &mut Window, cx: &mut App| {
+            let args: Vec<&str> = command.iter().copied().chain([name.as_str(), start.as_str()]).collect();
+            model.update(cx, |model, cx| model.git("Creating…", &args, cx));
+        }
+    };
+    let prompt: Prompt = Prompt::new(title, "Create and Checkout")
+        .input("Name", "")
+        .alternative("Create", creating(&["branch", "--no-track"]));
+    prompt::open(prompt, window, cx, creating(&["checkout", "--no-track", "-b"]));
+}
+
 fn reference_menu(menu: PopupMenu, model: &Entity<RepoModel>, kind: RefKind, name: &str, cx: &App) -> PopupMenu {
     let state: &RepoModel = model.read(cx);
     let current: Option<String> = state.snapshot.refs.current_branch().map(str::to_owned);
@@ -275,11 +290,13 @@ fn reference_menu(menu: PopupMenu, model: &Entity<RepoModel>, kind: RefKind, nam
     if !is_current {
         menu = menu.item(git("Checkout".into(), "Checking out…", checkout));
     }
-    menu = menu.item(asking(
-        &format!("New Branch from '{name}'…"),
-        |name| Prompt::new(format!("New branch from {name}"), "Create and Checkout").input("name", ""),
-        |name, answer| ["checkout", "--no-track", "-b", answer, name].map(str::to_owned).into(),
-    ));
+    menu = menu.item({
+        let model: Entity<RepoModel> = model.clone();
+        let name: String = name.to_owned();
+        PopupMenuItem::new(format!("New Branch from '{name}'…")).on_click(move |_, window, cx| {
+            ask_new_branch(&model, format!("New branch from {name}"), name.clone(), window, cx);
+        })
+    });
     if !is_current {
         menu = menu
             .separator()
@@ -305,7 +322,7 @@ fn reference_menu(menu: PopupMenu, model: &Entity<RepoModel>, kind: RefKind, nam
         };
         menu = menu.item(push).item(asking(
             "Rename…",
-            |name| Prompt::new(format!("Rename {name}"), "Rename").input("name", name),
+            |name| Prompt::new(format!("Rename {name}"), "Rename").input("Name", name),
             |name, answer| ["branch", "-m", name, answer].map(str::to_owned).into(),
         ));
     }
@@ -382,18 +399,10 @@ impl Render for BranchesPanel {
             .size_full()
             .child(
                 toolbar()
-                    .child(
-                        div().flex_1().child(
-                            Input::new(&self.search).small().cleanable(true).prefix(icon("search", px(14.), rgb(TEXT_DIM))),
-                        ),
-                    )
+                    .child(div().flex_1().child(search_field(&self.search)))
                     .child(icon_button("new-branch", "plus", "New branch from HEAD", true).on_click(cx.listener(
                         |this, _, window, cx| {
-                            let model: Entity<RepoModel> = this.model.clone();
-                            let prompt: Prompt = Prompt::new("New branch", "Create and Checkout").input("name", "");
-                            prompt::open(prompt, window, cx, move |name, _, cx| {
-                                model.update(cx, |model, cx| model.git("Creating…", &["checkout", "-b", &name], cx));
-                            });
+                            ask_new_branch(&this.model, "New branch from HEAD".into(), "HEAD".into(), window, cx);
                         },
                     ))),
             )

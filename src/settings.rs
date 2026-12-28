@@ -16,11 +16,16 @@ pub struct Settings {
 }
 
 impl Settings {
-    fn file() -> Option<PathBuf> {
+    /// Folder of everything the application stores for the user.
+    pub fn directory() -> Option<PathBuf> {
         let base: PathBuf = std::env::var_os("APPDATA")
             .map(PathBuf::from)
             .or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(".config")))?;
-        Some(base.join("MxGitViewer").join("settings.json"))
+        Some(base.join("MxGitViewer"))
+    }
+
+    fn file() -> Option<PathBuf> {
+        Some(Self::directory()?.join("settings.json"))
     }
 
     pub fn load() -> Self {

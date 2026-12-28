@@ -1,8 +1,10 @@
 use super::theme::*;
 use gpui::{
-    AnyElement, Div, ElementId, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, SharedString,
+    AnyElement, Div, ElementId, Entity, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, SharedString,
     Stateful, StatefulInteractiveElement as _, Styled as _, Svg, div, prelude::FluentBuilder as _, px, rgb, svg,
 };
+use gpui_component::button::{Button, ButtonVariants as _};
+use gpui_component::input::{Input, InputState};
 use gpui_component::tooltip::Tooltip;
 use mx_git_viewer::git::status::{ChangeKind, FileChange};
 
@@ -17,13 +19,71 @@ pub fn icon_button(id: impl Into<ElementId>, name: &str, tooltip: impl Into<Shar
         .id(id)
         .flex()
         .flex_none()
-        .size(px(26.))
+        .size(CONTROL_HEIGHT)
         .items_center()
         .justify_center()
-        .rounded(px(5.))
-        .when(is_enabled, |button| button.hover(|style| style.bg(rgb(0x393b40))).active(|style| style.bg(rgb(0x43454a))))
+        .rounded(CONTROL_RADIUS)
+        .when(is_enabled, |button| {
+            button.hover(|style| style.bg(rgb(CONTROL_HOVER))).active(|style| style.bg(rgb(CONTROL_ACTIVE)))
+        })
         .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
         .child(icon(name, px(15.), rgb(color)))
+}
+
+/// Icon button that stays lit while its option is on.
+pub fn toggle_button(id: impl Into<ElementId>, name: &str, tooltip: impl Into<SharedString>, is_on: bool) -> Stateful<Div> {
+    icon_button(id, name, tooltip, true).when(is_on, |button| button.bg(rgb(SELECTION)))
+}
+
+/// Text button. Color it with a variant such as `primary` or `outline`.
+pub fn button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Button {
+    let label: SharedString = label.into();
+    Button::new(id)
+        .h(CONTROL_HEIGHT)
+        .px(px(12.))
+        .accessibility_label(label.clone())
+        .child(div().text_size(FONT_SIZE).child(label))
+}
+
+/// Borderless button opening a menu.
+pub fn menu_button(id: impl Into<ElementId>, content: impl IntoElement) -> Button {
+    Button::new(id).ghost().h(CONTROL_HEIGHT).min_w(CONTROL_HEIGHT).px(px(6.)).child(content)
+}
+
+pub fn field(state: &Entity<InputState>) -> Input {
+    Input::new(state).h(CONTROL_HEIGHT).text_size(FONT_SIZE)
+}
+
+pub fn search_field(state: &Entity<InputState>) -> Input {
+    field(state).cleanable(true).prefix(icon("search", px(14.), rgb(TEXT_DIM)))
+}
+
+pub fn checkbox(id: impl Into<ElementId>, is_checked: bool, is_partial: bool) -> Stateful<Div> {
+    let glyph: &str = if is_partial { "minus" } else { "check" };
+    div()
+        .id(id)
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .size(px(15.))
+        .rounded(px(3.))
+        .border_1()
+        .border_color(rgb(if is_checked { ACCENT } else { 0x5a5d63 }))
+        .bg(rgb(if is_checked { ACCENT } else { RAISED }))
+        .when(is_checked, |field| field.child(icon(glyph, px(11.), rgb(0xffffff))))
+}
+
+/// Title row of a panel.
+pub fn panel_header(title: &'static str) -> Div {
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .h(TOOLBAR_HEIGHT)
+        .px(px(14.))
+        .gap(px(6.))
+        .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(title))
 }
 
 pub fn separator() -> Div {
@@ -37,7 +97,7 @@ pub fn toolbar() -> Div {
         .items_center()
         .h(TOOLBAR_HEIGHT)
         .px(px(6.))
-        .gap(px(2.))
+        .gap(px(4.))
         .border_b_1()
         .border_color(rgb(BORDER))
 }
@@ -68,8 +128,7 @@ fn badge(label: &'static str, background: u32, color: u32) -> AnyElement {
 }
 
 /// Icon telling the file type apart at a glance.
-pub fn file_icon(change: &FileChange) -> AnyElement {
-    let name: &str = change.file_name();
+pub fn file_icon(name: &str) -> AnyElement {
     let extension: String = name.rsplit_once('.').map(|(_, extension)| extension.to_lowercase()).unwrap_or_default();
     let glyph = |name: &str, color: u32| icon(name, px(15.), rgb(color)).into_any_element();
     match extension.as_str() {

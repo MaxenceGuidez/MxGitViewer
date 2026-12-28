@@ -1,17 +1,18 @@
+use super::git_updates::GitUpdates;
 use super::model::RepoModel;
 use super::repo_view::RepoView;
 use super::theme::*;
-use super::widgets::icon;
+use super::widgets::{button, icon, menu_button};
 use gpui::{
-    AnyElement, AppContext as _, Context, Div, Entity, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
+    AnyElement, AppContext as _, Context, Div, Entity, Focusable as _, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
     PathPromptOptions, Render, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Subscription,
     Window, WindowBounds, div, prelude::FluentBuilder as _, px, rgb,
 };
-use gpui_component::button::{Button, ButtonVariants as _};
+use gpui_component::button::ButtonVariants as _;
 use gpui_component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_component::notification::Notification;
 use gpui_component::tooltip::Tooltip;
-use gpui_component::{Sizable as _, TitleBar, WindowExt as _};
+use gpui_component::{TitleBar, WindowExt as _};
 use mx_git_viewer::settings::Settings;
 use std::path::{Path, PathBuf};
 
@@ -35,12 +36,15 @@ pub struct Workspace {
     settings: Settings,
     tabs: Vec<Tab>,
     active: usize,
+    updates: Entity<GitUpdates>,
     _subscriptions: Vec<Subscription>,
 }
 
 impl Workspace {
     pub fn new(settings: Settings, requested: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let updates: Entity<GitUpdates> = cx.new(GitUpdates::new);
         let subscriptions: Vec<Subscription> = vec![
+            cx.observe(&updates, |_, _, cx| cx.notify()),
             cx.observe_window_activation(window, |this, window, cx| {
                 let is_active: bool = window.is_window_active();
                 this.set_active_visible(is_active, cx);
@@ -54,7 +58,7 @@ impl Workspace {
         ];
         let tabs: Vec<Tab> = settings.open.iter().filter(|path| path.exists()).cloned().map(Tab::new).collect();
         let active: usize = settings.active.min(tabs.len().saturating_sub(1));
-        let mut workspace: Self = Self { settings, tabs, active, _subscriptions: subscriptions };
+        let mut workspace: Self = Self { settings, tabs, active, updates, _subscriptions: subscriptions };
         match requested {
             Some(path) => workspace.open(&path, window, cx),
             None => workspace.activate(active, window, cx),
@@ -115,6 +119,9 @@ impl Workspace {
             }
         }
         self.set_active_visible(true, cx);
+        if let Some(view) = self.active_view() {
+            view.focus_handle(cx).focus(window, cx);
+        }
         self.remember_tabs();
         cx.notify();
     }
@@ -164,7 +171,7 @@ impl Workspace {
             .flex()
             .flex_none()
             .items_center()
-            .h(px(26.))
+            .h(CONTROL_HEIGHT)
             .pl(px(10.))
             .pr(px(5.))
             .gap(px(5.))
@@ -198,7 +205,7 @@ impl Workspace {
             .filter(|path| !self.tabs.iter().any(|tab| tab.path == **path))
             .cloned()
             .collect();
-        Button::new("open").ghost().small().child(icon("plus", px(15.), rgb(TEXT))).dropdown_menu(move |menu, _, _| {
+        menu_button("open", icon("plus", px(15.), rgb(TEXT))).dropdown_menu(move |menu, _, _| {
             let browse: Entity<Self> = workspace.clone();
             let menu: PopupMenu = menu.item(PopupMenuItem::new("Open Repository…").on_click(move |_, window, cx| {
                 browse.update(cx, |workspace, cx| workspace.browse(window, cx));
@@ -251,6 +258,42 @@ impl Workspace {
         )
     }
 
+    /// Installed version of Git, lit up when a newer one is out.
+    fn render_git(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let updates: &GitUpdates = self.updates.read(cx);
+        if !updates.has_checked { return None; }
+        let (glyph, label, tooltip): (&str, String, String) = match (updates.installed, updates.available()) {
+            (None, _) => ("download", "Install Git".into(), "Git was not found on this computer".into()),
+            (Some(installed), Some(latest)) => (
+                "circle-arrow-up",
+                format!("Git {latest}"),
+                format!("Git {latest} is available, you have {installed}"),
+            ),
+            (Some(installed), None) => ("circle-check", format!("Git {installed}"), "See the versions of Git".into()),
+        };
+        let is_lit: bool = updates.installed.is_none() || updates.available().is_some();
+        let color: u32 = if is_lit { LINK } else { TEXT_DIM };
+        let target: Entity<GitUpdates> = self.updates.clone();
+        let content: AnyElement = div()
+            .id("git-version")
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(5.))
+            .h(CONTROL_HEIGHT)
+            .px(px(8.))
+            .rounded(CONTROL_RADIUS)
+            .text_color(rgb(color))
+            .hover(|style| style.bg(rgb(CONTROL_HOVER)))
+            .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
+            .child(icon(glyph, px(14.), rgb(color)))
+            .child(label)
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(move |_, window, cx| GitUpdates::open(&target, window, cx))
+            .into_any_element();
+        Some(content)
+    }
+
     fn render_welcome(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let recent: Vec<PathBuf> = self.settings.recent.iter().take(10).cloned().collect();
         div()
@@ -262,9 +305,8 @@ impl Workspace {
             .gap(px(18.))
             .child(div().text_size(px(22.)).font_weight(gpui::FontWeight::SEMIBOLD).child("MxGitViewer"))
             .child(
-                Button::new("browse")
+                button("browse", "Open Repository…")
                     .primary()
-                    .label("Open Repository…")
                     .on_click(cx.listener(|this, _, window, cx| this.browse(window, cx))),
             )
             .child(div().text_color(rgb(TEXT_FAINT)).child("or drop a folder here"))
@@ -290,19 +332,20 @@ impl Workspace {
     }
 }
 
-fn title_button(id: &'static str, glyph: &str, label: String, tooltip: &'static str, is_enabled: bool) -> Stateful<Div> {
+fn title_button(id: &'static str, glyph: &str, label: String, tooltip: impl Into<SharedString>, is_enabled: bool) -> Stateful<Div> {
+    let tooltip: SharedString = tooltip.into();
     let color: u32 = if is_enabled { TEXT } else { 0x5a5d63 };
     div()
         .id(id)
         .flex()
         .items_center()
         .gap(px(5.))
-        .h(px(26.))
+        .h(CONTROL_HEIGHT)
         .px(px(8.))
-        .rounded(px(6.))
+        .rounded(CONTROL_RADIUS)
         .text_color(rgb(color))
-        .when(is_enabled, |button| button.hover(|style| style.bg(rgb(0x393b40))))
-        .tooltip(move |window, cx| Tooltip::new(tooltip).build(window, cx))
+        .when(is_enabled, |button| button.hover(|style| style.bg(rgb(CONTROL_HOVER))))
+        .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
         .child(icon(glyph, px(14.), rgb(color)))
         .child(label)
 }
@@ -338,6 +381,7 @@ impl Render for Workspace {
                         .child(div().flex().min_w_0().overflow_hidden().gap(px(4.)).children(tabs))
                         .child(self.render_open_menu(cx))
                         .child(div().flex_1())
+                        .children(self.render_git(cx))
                         .children(self.render_actions(cx)),
                 ),
             )

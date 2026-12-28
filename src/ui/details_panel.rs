@@ -1,8 +1,8 @@
-use super::model::{ModelEvent, RepoModel};
+use super::model::{Document, ModelEvent, RepoModel};
 use super::theme::*;
 use super::time;
 use super::tree::{Node, TreeRow, flatten};
-use super::widgets::{chevron, empty_state, file_icon, file_label, icon, icon_button, open_in_explorer, toolbar};
+use super::widgets::{chevron, empty_state, file_icon, file_label, icon, icon_button, open_in_explorer, toggle_button, toolbar};
 use gpui::{
     AnyElement, ClipboardItem, Context, Entity, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
     Render, ScrollHandle, StatefulInteractiveElement as _, Styled as _, Subscription, UniformListScrollHandle, Window,
@@ -72,7 +72,7 @@ impl DetailsPanel {
             let Some(details) = model.details.clone() else { return };
             let Some(change) = details.changes.get(index) else { return };
             let source: DiffSource = DiffSource::Commit { id: details.id, parent: details.parents.first().copied() };
-            cx.emit(ModelEvent::OpenDiff { source, change: change.clone() });
+            cx.emit(ModelEvent::Open(Document::Diff { source, change: change.clone() }));
         });
     }
 
@@ -114,7 +114,7 @@ impl DetailsPanel {
                         base.when(is_selected, |row| row.bg(rgb(SELECTION)))
                             .when(!is_selected, |row| row.hover(|style| style.bg(rgb(HOVER))))
                             .child(div().flex_none().w(px(if self.is_flat { 0. } else { 14. })))
-                            .child(file_icon(change))
+                            .child(file_icon(change.file_name()))
                             .child(file_label(change))
                             .child(secondary_label(change, self.is_flat))
                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -248,29 +248,28 @@ impl Render for DetailsPanel {
                     .child(div().pl(px(6.)).text_color(rgb(TEXT_DIM)).child(count_label(details.changes.len())))
                     .child(div().flex_1())
                     .child(
-                        icon_button("group", "folder-tree", "Group by directory", true)
-                            .when(!self.is_flat, |button| button.bg(rgb(SELECTION)))
+                        toggle_button("group", "folder-tree", "Group by directory", !self.is_flat)
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.is_flat = !this.is_flat;
                                 this.rebuild(cx);
                             })),
                     )
-                    .child(icon_button("expand", "chevrons-up-down", "Expand all", true).on_click(cx.listener(
-                        |this, _, _, cx| {
-                            this.collapsed.clear();
-                            this.rebuild(cx);
-                        },
-                    )))
-                    .child(icon_button("collapse", "chevrons-down-up", "Collapse all", true).on_click(cx.listener(
-                        |this, _, _, cx| {
-                            let directories = this.rows.iter().filter_map(|row| match &row.node {
-                                Node::Directory { path, .. } => Some(path.clone()),
-                                Node::File { .. } => None,
-                            });
-                            this.collapsed.extend(directories.collect::<Vec<String>>());
-                            this.rebuild(cx);
-                        },
-                    ))),
+                    .when(!self.is_flat, |bar| {
+                        bar.child(icon_button("expand", "chevrons-up-down", "Expand all", true).on_click(cx.listener(
+                            |this, _, _, cx| {
+                                this.collapsed.clear();
+                                this.rebuild(cx);
+                            },
+                        )))
+                        .child(icon_button("collapse", "chevrons-down-up", "Collapse all", true).on_click(cx.listener(
+                            |this, _, _, cx| {
+                                let directories: Vec<String> =
+                                    this.rows.iter().filter_map(TreeRow::directory).map(str::to_owned).collect();
+                                this.collapsed.extend(directories);
+                                this.rebuild(cx);
+                            },
+                        )))
+                    }),
             )
             .child(
                 div()

@@ -1,16 +1,17 @@
 use super::highlight::{Highlighter, Spans, Syntax};
-use super::model::{ModelEvent, RepoModel};
+use super::inclusion::Inclusion;
+use super::model::{Document, ModelEvent, RepoModel};
 use super::theme::*;
-use super::widgets::{empty_state, file_icon, icon_button, separator, toolbar};
+use super::widgets::{checkbox, empty_state, file_icon, icon, icon_button, separator, toolbar};
 use anyhow::Result;
 use gpui::{
-    AnyElement, Context, Entity, FocusHandle, Focusable, HighlightStyle, InteractiveElement as _, IntoElement, Pixels,
-    ParentElement as _, Render, ScrollStrategy, StatefulInteractiveElement as _, Styled as _, StyledText, Subscription, Task, UniformListScrollHandle,
-    Window, combine_highlights, div, prelude::FluentBuilder as _, px, rgb, uniform_list,
+    AnyElement, ClickEvent, Context, Div, Entity, FocusHandle, Focusable, HighlightStyle, InteractiveElement as _, IntoElement,
+    ParentElement as _, Pixels, Render, ScrollStrategy, StatefulInteractiveElement as _, Styled as _, StyledText, Subscription,
+    Task, UniformListScrollHandle, Window, combine_highlights, div, prelude::FluentBuilder as _, px, rgb, uniform_list,
 };
 use gpui_component::scroll::Scrollbar;
-use mx_git_viewer::git::diff::{self, DiffRow, DiffSource, FileDiff, Line, RowKind};
-use mx_git_viewer::git::status::FileChange;
+use mx_git_viewer::git::diff::{self, DiffRow, DiffSource, FileDiff, Line, RowKey, RowKind};
+use mx_git_viewer::git::status::{ChangeKind, FileChange};
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -21,81 +22,91 @@ const CHARACTER_WIDTH: f32 = 7.8;
 
 struct Loaded {
     diff: FileDiff,
+    /// Changed rows, in order.
+    keys: Vec<RowKey>,
     widest: usize,
     left: Vec<Spans>,
     right: Vec<Spans>,
 }
 
+/// Viewer tab: a side-by-side diff, or a file of the working tree.
 pub struct DiffPanel {
     model: Entity<RepoModel>,
-    pub change: FileChange,
-    source: DiffSource,
+    pub document: Document,
     loaded: Option<Arc<Loaded>>,
     error: Option<String>,
     horizontal: Pixels,
     block: usize,
+    /// Last row toggled, where a shift click starts from.
+    anchor: Option<usize>,
     scroll: UniformListScrollHandle,
     focus: FocusHandle,
     task: Option<Task<()>>,
-    _subscription: Subscription,
+    _subscriptions: Vec<Subscription>,
 }
 
 impl DiffPanel {
-    pub fn new(model: Entity<RepoModel>, source: DiffSource, change: FileChange, cx: &mut Context<Self>) -> Self {
-        let subscription: Subscription = cx.subscribe(&model, |this, _, event, cx| {
-            if matches!(event, ModelEvent::StatusChanged) && this.source == DiffSource::Worktree {
-                this.load(false, cx);
-            }
-        });
+    pub fn new(model: Entity<RepoModel>, document: Document, cx: &mut Context<Self>) -> Self {
+        let subscriptions: Vec<Subscription> = vec![
+            cx.subscribe(&model, |this, _, event, cx| {
+                if matches!(event, ModelEvent::StatusChanged) {
+                    this.follow_worktree(cx);
+                }
+            }),
+            cx.observe(&model, |_, _, cx| cx.notify()),
+        ];
         let mut panel: Self = Self {
             model,
-            change,
-            source,
+            document,
             loaded: None,
             error: None,
             horizontal: px(0.),
             block: 0,
+            anchor: None,
             scroll: UniformListScrollHandle::new(),
             focus: cx.focus_handle(),
             task: None,
-            _subscription: subscription,
+            _subscriptions: subscriptions,
         };
         panel.load(true, cx);
         panel
     }
 
-    pub fn show(&mut self, source: DiffSource, change: FileChange, cx: &mut Context<Self>) {
-        if self.source == source && self.change == change { return; }
-        self.source = source;
-        self.change = change;
+    pub fn show(&mut self, document: Document, cx: &mut Context<Self>) {
+        if self.document == document { return; }
+        self.document = document;
+        // rows of the previous file must not be picked for this one
+        self.loaded = None;
+        self.error = None;
         self.horizontal = px(0.);
+        self.anchor = None;
         self.load(true, cx);
+        cx.notify();
+    }
+
+    fn follow_worktree(&mut self, cx: &mut Context<Self>) {
+        match &mut self.document {
+            Document::Diff { source: DiffSource::Worktree, change } => {
+                *change = self.model.read(cx).change_of(&change.path).cloned().unwrap_or_else(|| FileChange {
+                    // committed or rolled back
+                    path: change.path.clone(),
+                    old_path: None,
+                    kind: ChangeKind::Modified,
+                });
+            }
+            Document::Diff { .. } => return,
+            Document::File { .. } => {}
+        }
+        self.load(false, cx);
     }
 
     fn load(&mut self, is_new_file: bool, cx: &mut Context<Self>) {
         let model: &RepoModel = self.model.read(cx);
         let workdir: std::path::PathBuf = model.workdir.clone();
         let has_head: bool = model.has_head();
-        let source: DiffSource = self.source.clone();
-        let change: FileChange = self.change.clone();
-        let read: Task<Result<Loaded>> = cx.background_executor().spawn(async move {
-            let diff: FileDiff = diff::read(&workdir, &source, &change, has_head)?;
-            let syntax: Syntax = Syntax::of(&change.path);
-            let side = |line: fn(&DiffRow) -> Option<&Line>| -> Vec<Spans> {
-                let mut highlighter: Highlighter = Highlighter::new(syntax);
-                diff.rows.iter().map(|row| line(row).map_or_else(Vec::new, |line| highlighter.line(&line.text))).collect()
-            };
-            let left: Vec<Spans> = side(|row| row.left.as_ref());
-            let right: Vec<Spans> = side(|row| row.right.as_ref());
-            let widest: usize = diff
-                .rows
-                .iter()
-                .flat_map(|row| row.left.iter().chain(&row.right))
-                .map(|line| line.text.chars().count())
-                .max()
-                .unwrap_or_default();
-            Ok(Loaded { diff, widest, left, right })
-        });
+        let document: Document = self.document.clone();
+        let read: Task<Result<Loaded>> =
+            cx.background_executor().spawn(async move { read(&workdir, &document, has_head) });
         self.task = Some(cx.spawn(async move |this, cx| {
             let result: Result<Loaded> = read.await;
             let _ = this.update(cx, |this, cx| {
@@ -103,6 +114,7 @@ impl DiffPanel {
                     Ok(loaded) => {
                         this.loaded = Some(Arc::new(loaded));
                         this.error = None;
+                        this.drop_missing_rows(cx);
                     }
                     Err(error) => {
                         this.loaded = None;
@@ -110,6 +122,8 @@ impl DiffPanel {
                     }
                 }
                 if is_new_file {
+                    this.block = 0;
+                    this.scroll.scroll_to_item(0, ScrollStrategy::Top);
                     this.go_to_block(0, cx);
                 }
                 cx.notify();
@@ -117,20 +131,60 @@ impl DiffPanel {
         }));
     }
 
+    /// Changed file whose rows can be picked for the next commit.
+    fn divisible(&self) -> Option<(&FileChange, &Arc<Loaded>)> {
+        let Document::Diff { source: DiffSource::Worktree, change } = &self.document else { return None };
+        self.loaded.as_ref().filter(|loaded| loaded.diff.is_divisible).map(|loaded| (change, loaded))
+    }
+
+    /// Rows edited since they were picked are not part of the commit anymore.
+    fn drop_missing_rows(&mut self, cx: &mut Context<Self>) {
+        let Some((change, loaded)) = self.divisible() else { return };
+        let path: String = change.path.clone();
+        let loaded: Arc<Loaded> = loaded.clone();
+        self.model.update(cx, |model, cx| {
+            let inclusion: &Inclusion = model.inclusion(&path);
+            if !matches!(inclusion, Inclusion::Rows(_)) { return; }
+            let valid: Inclusion = inclusion.with_rows(&loaded.keys, &[], true);
+            if valid != *inclusion {
+                model.include([path], &valid, cx);
+            }
+        });
+    }
+
+    fn include_rows(&mut self, rows: Range<usize>, is_included: bool, cx: &mut Context<Self>) {
+        let Some((change, loaded)) = self.divisible() else { return };
+        let path: String = change.path.clone();
+        let keys: Vec<RowKey> =
+            loaded.diff.rows.get(rows).unwrap_or_default().iter().filter_map(|row| row.key).collect();
+        let loaded: Arc<Loaded> = loaded.clone();
+        self.model.update(cx, |model, cx| {
+            let inclusion: Inclusion = model.inclusion(&path).with_rows(&loaded.keys, &keys, is_included);
+            model.include([path], &inclusion, cx);
+        });
+    }
+
     fn go_to_block(&mut self, block: usize, cx: &mut Context<Self>) {
         let Some(loaded) = &self.loaded else { return };
-        let Some(&row) = loaded.diff.blocks.get(block) else { return };
+        let Some(rows) = loaded.diff.blocks.get(block) else { return };
         self.block = block;
-        self.scroll.scroll_to_item(row, ScrollStrategy::Center);
+        self.scroll.scroll_to_item(rows.start, ScrollStrategy::Center);
         cx.notify();
     }
 
-    fn render_rows(&mut self, range: Range<usize>, _window: &mut Window, _cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn render_rows(&mut self, range: Range<usize>, _window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let Some(loaded) = self.loaded.clone() else { return Vec::new() };
         let horizontal: Pixels = self.horizontal;
+        let is_file: bool = matches!(self.document, Document::File { .. });
+        let inclusion: Option<Inclusion> =
+            self.divisible().map(|(change, _)| self.model.read(cx).inclusion(&change.path).clone());
         range
             .filter_map(|index| Some((index, loaded.diff.rows.get(index)?)))
             .map(|(index, row)| {
+                let line: Div = div().flex().w_full().h(LINE_HEIGHT);
+                if is_file {
+                    return line.child(half(row.right.as_ref(), &loaded.right[index], None, 0, horizontal)).into_any_element();
+                }
                 let is_one_sided: bool = matches!(row.kind, RowKind::Added | RowKind::Removed);
                 let (background, word): (Option<u32>, u32) = match row.kind {
                     RowKind::Context => (None, 0),
@@ -138,24 +192,198 @@ impl DiffPanel {
                     RowKind::Added => (Some(DIFF_ADDED), DIFF_ADDED_WORD),
                     RowKind::Removed => (Some(DIFF_REMOVED), DIFF_REMOVED_WORD),
                 };
+                let is_left_out: bool = match (&inclusion, &row.key) {
+                    (Some(inclusion), Some(key)) => !inclusion.contains(key),
+                    _ => false,
+                };
                 let side = |line: &Option<Line>, spans: &Spans| {
                     let background: Option<u32> =
                         if line.is_none() && is_one_sided { Some(DIFF_EMPTY) } else { background };
-                    half(line.as_ref(), spans, background, word, horizontal)
+                    half(line.as_ref(), spans, background, word, horizontal).when(is_left_out, |half| half.opacity(0.5))
                 };
-                div()
-                    .flex()
-                    .w_full()
-                    .h(LINE_HEIGHT)
-                    .child(side(&row.left, &loaded.left[index]).border_r_1().border_color(rgb(BORDER)))
+                line.child(side(&row.left, &loaded.left[index]))
+                    .child(match &inclusion {
+                        Some(inclusion) => self.render_picker(index, row, inclusion, &loaded, cx),
+                        None => div().flex_none().w(px(1.)).h_full().bg(rgb(BORDER)).into_any_element(),
+                    })
                     .child(side(&row.right, &loaded.right[index]))
                     .into_any_element()
             })
             .collect()
     }
+
+    /// Middle column: a box for the block on its first row, then a box per line.
+    fn render_picker(
+        &self,
+        index: usize,
+        row: &DiffRow,
+        inclusion: &Inclusion,
+        loaded: &Loaded,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let column: Div = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .w(px(46.))
+            .h_full()
+            .px(px(6.))
+            .gap(px(5.))
+            .border_x_1()
+            .border_color(rgb(BORDER));
+        let Some(key) = &row.key else { return column.into_any_element() };
+        let is_included: bool = inclusion.contains(key);
+        let blocks: &[Range<usize>] = &loaded.diff.blocks;
+        let block: Option<Range<usize>> = blocks
+            .binary_search_by_key(&index, |block| block.start)
+            .ok()
+            .map(|position| blocks[position].clone())
+            .filter(|block| block.len() > 1);
+        let block_box: AnyElement = match block {
+            Some(block) => {
+                let mut rows = loaded.diff.rows[block.clone()].iter().filter_map(|row| row.key.as_ref());
+                let is_all: bool = rows.clone().all(|key| inclusion.contains(key));
+                let is_any: bool = rows.any(|key| inclusion.contains(key));
+                checkbox(("block", index), is_any, !is_all)
+                    .on_click(cx.listener(move |this, _, _, cx| this.include_rows(block.clone(), !is_all, cx)))
+                    .into_any_element()
+            }
+            None => div().flex_none().size(px(15.)).into_any_element(),
+        };
+        column
+            .child(block_box)
+            .child(checkbox(("line", index), is_included, false).size(px(13.)).on_click(cx.listener(
+                move |this, event: &ClickEvent, _, cx| {
+                    let anchor: usize = this.anchor.filter(|_| event.modifiers().shift).unwrap_or(index);
+                    this.anchor = Some(index);
+                    this.include_rows(anchor.min(index)..anchor.max(index) + 1, !is_included, cx);
+                },
+            )))
+            .into_any_element()
+    }
+
+    fn render_toolbar(&self, cx: &mut Context<Self>) -> Div {
+        let blocks: usize = self.loaded.as_ref().map_or(0, |loaded| loaded.diff.blocks.len());
+        let position: String = match blocks {
+            0 => String::new(),
+            1 => "1 change".to_owned(),
+            _ => format!("Change {} of {blocks}", self.block + 1),
+        };
+        let model: &RepoModel = self.model.read(cx);
+        let path: &str = self.document.path();
+        let change: Option<FileChange> = match &self.document {
+            Document::Diff { change, .. } => Some(change.clone()),
+            Document::File { path } => model.change_of(path).cloned(),
+        };
+        let is_file: bool = matches!(self.document, Document::File { .. });
+        let is_worktree: bool = matches!(&self.document, Document::Diff { source: DiffSource::Worktree, .. });
+        let other: Option<(&str, &str, Document)> = match &change {
+            Some(change) if is_file => {
+                let diff: Document = Document::Diff { source: DiffSource::Worktree, change: change.clone() };
+                Some(("git-compare", "Show the changes", diff))
+            }
+            Some(change) if is_worktree && change.kind != ChangeKind::Deleted => {
+                Some(("file-text", "Show the whole file", Document::File { path: change.path.clone() }))
+            }
+            _ => None,
+        };
+        let picked: Option<(usize, usize)> = self.divisible().map(|(change, loaded)| {
+            let inclusion: &Inclusion = model.inclusion(&change.path);
+            (loaded.keys.iter().filter(|key| inclusion.contains(key)).count(), loaded.keys.len())
+        });
+        toolbar()
+            .when(!is_file, |bar| {
+                bar.child(
+                    icon_button("previous-change", "arrow-up", "Previous change", self.block > 0).on_click(cx.listener(
+                        |this, _, _, cx| {
+                            if this.block > 0 {
+                                this.go_to_block(this.block - 1, cx);
+                            }
+                        },
+                    )),
+                )
+                .child(
+                    icon_button("next-change", "arrow-down", "Next change", self.block + 1 < blocks)
+                        .on_click(cx.listener(|this, _, _, cx| this.go_to_block(this.block + 1, cx))),
+                )
+                .child(separator())
+            })
+            .child(div().pl(px(4.)).child(file_icon(self.document.file_name())))
+            .child(
+                div()
+                    .pl(px(4.))
+                    .min_w_0()
+                    .truncate()
+                    .text_color(change.as_ref().map_or(rgb(TEXT), |change| change_color(change.kind)))
+                    .child(path.to_owned()),
+            )
+            .child(div().flex_1())
+            .child(div().flex_none().pr(px(8.)).text_color(rgb(TEXT_DIM)).child(position))
+            .when_some(picked, |bar, (included, count)| {
+                let is_all: bool = included == count;
+                let label: String = match included {
+                    0 => "Not in the commit".into(),
+                    _ if is_all => "In the commit".into(),
+                    _ => format!("{included} of {count} lines in the commit"),
+                };
+                bar.child(separator()).child(
+                    div()
+                        .id("pick-file")
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .h(CONTROL_HEIGHT)
+                        .px(px(8.))
+                        .gap(px(8.))
+                        .rounded(CONTROL_RADIUS)
+                        .hover(|style| style.bg(rgb(CONTROL_HOVER)))
+                        .child(checkbox("pick-file-box", included > 0, !is_all))
+                        .child(label)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let rows: usize = this.loaded.as_ref().map_or(0, |loaded| loaded.diff.rows.len());
+                            this.include_rows(0..rows, !is_all, cx);
+                        })),
+                )
+            })
+            .when(is_file, |bar| {
+                bar.child(icon("lock", px(13.), rgb(TEXT_DIM)))
+                    .child(div().flex_none().pr(px(8.)).text_color(rgb(TEXT_DIM)).child("Read-only"))
+            })
+            .when_some(other, |bar, (glyph, tooltip, document)| {
+                bar.child(icon_button("other-view", glyph, tooltip.to_owned(), true).on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        let document: Document = document.clone();
+                        this.model.update(cx, |_, cx| cx.emit(ModelEvent::Open(document)));
+                    },
+                )))
+            })
+    }
 }
 
-fn half(line: Option<&Line>, spans: &Spans, background: Option<u32>, word: u32, horizontal: Pixels) -> gpui::Div {
+fn read(workdir: &std::path::Path, document: &Document, has_head: bool) -> Result<Loaded> {
+    let diff: FileDiff = match document {
+        Document::Diff { source, change } => diff::read(workdir, source, change, has_head)?,
+        Document::File { path } => diff::read_file(workdir, path)?,
+    };
+    let syntax: Syntax = Syntax::of(document.path());
+    let side = |line: fn(&DiffRow) -> Option<&Line>| -> Vec<Spans> {
+        let mut highlighter: Highlighter = Highlighter::new(syntax);
+        diff.rows.iter().map(|row| line(row).map_or_else(Vec::new, |line| highlighter.line(&line.text))).collect()
+    };
+    let left: Vec<Spans> = side(|row| row.left.as_ref());
+    let right: Vec<Spans> = side(|row| row.right.as_ref());
+    let widest: usize = diff
+        .rows
+        .iter()
+        .flat_map(|row| row.left.iter().chain(&row.right))
+        .map(|line| line.text.chars().count())
+        .max()
+        .unwrap_or_default();
+    let keys: Vec<RowKey> = diff.rows.iter().filter_map(|row| row.key).collect();
+    Ok(Loaded { diff, keys, widest, left, right })
+}
+
+fn half(line: Option<&Line>, spans: &Spans, background: Option<u32>, word: u32, horizontal: Pixels) -> Div {
     let number: String = line.map(|line| line.number.to_string()).unwrap_or_default();
     let text: Option<StyledText> = line.map(|line| {
         let emphasis = line.emphasis.clone().map(|range| {
@@ -198,44 +426,18 @@ impl Focusable for DiffPanel {
 
 impl Render for DiffPanel {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let blocks: usize = self.loaded.as_ref().map_or(0, |loaded| loaded.diff.blocks.len());
         let count: usize = self.loaded.as_ref().map_or(0, |loaded| loaded.diff.rows.len());
         let notice: Option<String> = match (&self.error, &self.loaded) {
             (Some(error), _) => Some(error.clone()),
             (None, Some(loaded)) => loaded.diff.notice.map(str::to_owned),
             (None, None) => None,
         };
-        let position: String = match blocks {
-            0 => String::new(),
-            1 => "1 change".to_owned(),
-            _ => format!("Change {} of {blocks}", self.block + 1),
-        };
         div()
             .flex()
             .flex_col()
             .size_full()
             .track_focus(&self.focus)
-            .child(
-                toolbar()
-                    .child(
-                        icon_button("previous-change", "arrow-up", "Previous change", self.block > 0).on_click(cx.listener(
-                            |this, _, _, cx| {
-                                if this.block > 0 {
-                                    this.go_to_block(this.block - 1, cx);
-                                }
-                            },
-                        )),
-                    )
-                    .child(
-                        icon_button("next-change", "arrow-down", "Next change", self.block + 1 < blocks)
-                            .on_click(cx.listener(|this, _, _, cx| this.go_to_block(this.block + 1, cx))),
-                    )
-                    .child(separator())
-                    .child(file_icon(&self.change))
-                    .child(div().pl(px(4.)).truncate().text_color(change_color(self.change.kind)).child(self.change.path.clone()))
-                    .child(div().flex_1())
-                    .child(div().pr(px(8.)).text_color(rgb(TEXT_DIM)).child(position)),
-            )
+            .child(self.render_toolbar(cx))
             .child(
                 div()
                     .relative()

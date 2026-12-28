@@ -1,12 +1,16 @@
 use super::theme::*;
+use super::widgets::{button, field};
 use gpui::{
     App, AppContext as _, Entity, InteractiveElement as _, IntoElement as _, ParentElement as _, SharedString, Styled as _, Window, div,
     prelude::FluentBuilder as _, px, rgb,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::input::{Input, InputState};
-use gpui_component::{Sizable as _, WindowExt as _};
+use gpui_component::WindowExt as _;
+use gpui_component::input::InputState;
 use std::rc::Rc;
+
+type Answer = dyn Fn(String, &mut Window, &mut App);
+type Submit = dyn Fn(&mut Window, &mut App) -> bool;
 
 /// A modal question with an optional text field.
 pub struct Prompt {
@@ -14,6 +18,7 @@ pub struct Prompt {
     confirm: SharedString,
     message: Option<SharedString>,
     input: Option<(SharedString, String)>,
+    alternative: Option<(SharedString, Rc<Answer>)>,
     is_danger: bool,
     allows_empty: bool,
 }
@@ -25,6 +30,7 @@ impl Prompt {
             confirm: confirm.into(),
             message: None,
             input: None,
+            alternative: None,
             is_danger: false,
             allows_empty: false,
         }
@@ -40,6 +46,12 @@ impl Prompt {
         self
     }
 
+    /// Second way to answer, next to the main button.
+    pub fn alternative(mut self, label: impl Into<SharedString>, answer: impl Fn(String, &mut Window, &mut App) + 'static) -> Self {
+        self.alternative = Some((label.into(), Rc::new(answer)));
+        self
+    }
+
     pub fn danger(mut self) -> Self {
         self.is_danger = true;
         self
@@ -51,28 +63,35 @@ impl Prompt {
     }
 }
 
-type Submit = dyn Fn(&mut Window, &mut App) -> bool;
-
 pub fn open(prompt: Prompt, window: &mut Window, cx: &mut App, on_confirm: impl Fn(String, &mut Window, &mut App) + 'static) {
     let input: Option<Entity<InputState>> = prompt.input.map(|(placeholder, value)| {
         cx.new(|cx| InputState::new(window, cx).placeholder(placeholder).default_value(value))
     });
     let allows_empty: bool = prompt.allows_empty || input.is_none();
-    let submit: Rc<Submit> = {
+    let submitting = |answer: Rc<Answer>| -> Rc<Submit> {
         let input: Option<Entity<InputState>> = input.clone();
         Rc::new(move |window, cx| {
             let value: String =
                 input.as_ref().map(|input| input.read(cx).value().trim().to_owned()).unwrap_or_default();
             if value.is_empty() && !allows_empty { return false; }
-            on_confirm(value, window, cx);
+            answer(value, window, cx);
             true
         })
     };
+    let submit: Rc<Submit> = submitting(Rc::new(on_confirm));
+    let alternative: Option<(SharedString, Rc<Submit>)> =
+        prompt.alternative.map(|(label, answer)| (label, submitting(answer)));
     let focused: Option<Entity<InputState>> = input.clone();
     window.open_dialog(cx, move |dialog, _, _| {
         let on_ok = submit.clone();
-        let on_click = submit.clone();
-        let confirm: Button = Button::new("confirm").small().label(prompt.confirm.clone());
+        let submitted_by = |button: Button, submit: Rc<Submit>| {
+            button.on_click(move |_, window, cx| {
+                if submit(window, cx) {
+                    window.close_dialog(cx);
+                }
+            })
+        };
+        let confirm: Button = submitted_by(button("confirm", prompt.confirm.clone()), submit.clone());
         let confirm: Button = if prompt.is_danger { confirm.danger() } else { confirm.primary() };
         dialog
             .title(div().text_size(px(14.)).font_weight(gpui::FontWeight::SEMIBOLD).child(prompt.title.clone()))
@@ -83,25 +102,25 @@ pub fn open(prompt: Prompt, window: &mut Window, cx: &mut App, on_confirm: impl 
                 div()
                     .flex()
                     .flex_col()
-                    .gap(px(12.))
+                    .pt(px(6.))
+                    .gap(px(14.))
                     .occlude()
                     .when_some(prompt.message.clone(), |body, message| {
                         body.child(div().text_color(rgb(TEXT_DIM)).child(message))
                     })
-                    .when_some(input.clone(), |body, input| body.child(Input::new(&input)))
+                    .when_some(input.clone(), |body, input| body.child(field(&input)))
                     .child(
                         div()
                             .flex()
                             .justify_end()
                             .gap(px(8.))
                             .child(
-                                Button::new("cancel").small().outline().label("Cancel").on_click(|_, window, cx| window.close_dialog(cx)),
+                                button("cancel", "Cancel").outline().on_click(|_, window, cx| window.close_dialog(cx)),
                             )
-                            .child(confirm.on_click(move |_, window, cx| {
-                                if on_click(window, cx) {
-                                    window.close_dialog(cx);
-                                }
-                            })),
+                            .children(alternative.clone().map(|(label, submit)| {
+                                submitted_by(button("alternative", label).outline(), submit)
+                            }))
+                            .child(confirm),
                     )
                     .into_any_element(),
             )

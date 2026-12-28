@@ -13,6 +13,15 @@ pub struct TreeRow {
     pub node: Node,
 }
 
+impl TreeRow {
+    pub fn directory(&self) -> Option<&str> {
+        match &self.node {
+            Node::Directory { path, .. } => Some(path),
+            Node::File { .. } => None,
+        }
+    }
+}
+
 /// Flattens files into visible tree rows. `indexes` point into `changes`.
 ///
 /// Directories with a single child are merged, as IDEs do.

@@ -1,25 +1,29 @@
 use super::details_panel::{count_label, secondary_label};
-use super::model::{ModelEvent, RepoModel};
+use super::inclusion::Inclusion;
+use super::model::{Document, ModelEvent, RepoModel};
 use super::prompt::{self, Prompt};
 use super::theme::*;
 use super::tree::{Node, TreeRow, flatten};
-use super::widgets::{chevron, empty_state, file_icon, file_label, icon, icon_button, open_in_explorer, separator, toolbar};
+use super::widgets::{
+    button, checkbox, chevron, empty_state, file_icon, file_label, icon, icon_button, menu_button, open_in_explorer, panel_header,
+    separator, toggle_button, toolbar,
+};
 use anyhow::Result;
 use gpui::{
     AnyElement, App, AppContext as _, ClickEvent, ClipboardItem, Context, Div, Entity, InteractiveElement as _, IntoElement, MouseButton,
     ParentElement as _, Render, Stateful, StatefulInteractiveElement as _, Styled as _, Subscription,
     UniformListScrollHandle, Window, div, prelude::FluentBuilder as _, px, relative, rgb, uniform_list,
 };
-use gpui_component::button::{Button, ButtonVariants as _};
+use gpui_component::button::ButtonVariants as _;
 use gpui_component::input::{InputEvent, Textarea, TextareaState};
 use gpui_component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_component::scroll::Scrollbar;
-use gpui_component::{Disableable as _, Sizable as _};
+use gpui_component::Disableable as _;
 use mx_git_viewer::changelists::{self, Changelist, Edit, ListedChange, Source};
 use mx_git_viewer::git::command::{self, CommitRequest, Side};
 use mx_git_viewer::git::diff::DiffSource;
 use mx_git_viewer::git::status::{ChangeKind, FileChange, Operation};
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashSet;
 use std::ops::Range;
 use std::path::Path;
 
@@ -27,7 +31,7 @@ use std::path::Path;
 enum Row {
     /// A changelist, or the unversioned files when `list` is `None`.
     Section { list: Option<usize>, files: Vec<usize> },
-    Tree { list: Option<usize>, row: TreeRow },
+    Tree { row: TreeRow },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -59,8 +63,6 @@ pub struct CommitPanel {
     message: Entity<TextareaState>,
     rows: Vec<Row>,
     collapsed: FxHashSet<String>,
-    /// Checkbox changes made by the user, over the defaults.
-    overrides: FxHashMap<String, bool>,
     selected: FxHashSet<String>,
     anchor: Option<usize>,
     context: Option<MenuTarget>,
@@ -92,7 +94,6 @@ impl CommitPanel {
             message,
             rows: Vec::new(),
             collapsed: FxHashSet::default(),
-            overrides: FxHashMap::default(),
             selected: FxHashSet::default(),
             anchor: None,
             context: None,
@@ -109,15 +110,14 @@ impl CommitPanel {
     fn rebuild(&mut self, cx: &mut Context<Self>) {
         let model: &RepoModel = self.model.read(cx);
         let changes: &[FileChange] = &model.status.changes;
-        self.overrides.retain(|path, _| changes.iter().any(|change| change.path == *path));
-        self.selected.retain(|path| changes.iter().any(|change| change.path == *path));
+        self.selected.retain(|path| model.change_of(path).is_some());
 
         let mut files: Vec<Vec<usize>> = vec![Vec::new(); model.changelists.lists.len()];
         let mut unversioned: Vec<usize> = Vec::new();
         for (index, change) in changes.iter().enumerate() {
             match change.kind {
                 ChangeKind::Untracked => unversioned.push(index),
-                _ => files[model.changelists.list_of(change)].push(index),
+                _ => files[model.list_of_change[index]].push(index),
             }
         }
         let mut rows: Vec<Row> = Vec::new();
@@ -126,7 +126,7 @@ impl CommitPanel {
             let tree: Vec<TreeRow> =
                 if is_open { flatten(changes, &files, &self.collapsed, self.is_flat) } else { Vec::new() };
             rows.push(Row::Section { list, files });
-            rows.extend(tree.into_iter().map(|row| Row::Tree { list, row }));
+            rows.extend(tree.into_iter().map(|row| Row::Tree { row }));
         };
         for (index, files) in files.into_iter().enumerate() {
             push(Some(index), section_key(Some(&model.changelists.lists[index])), files);
@@ -138,29 +138,27 @@ impl CommitPanel {
         cx.notify();
     }
 
-    fn is_included(&self, change: &FileChange, list: Option<usize>, model: &RepoModel) -> bool {
-        self.overrides.get(&change.path).copied().unwrap_or_else(|| {
-            list.and_then(|list| model.changelists.lists.get(list)).is_some_and(|list| list.is_active)
-        })
-    }
-
-    fn included<'a>(&self, model: &'a RepoModel) -> Vec<&'a FileChange> {
-        self.rows
+    fn toggle_directories(&mut self, is_open: bool, cx: &mut Context<Self>) {
+        let directories: Vec<String> = self
+            .rows
             .iter()
             .filter_map(|row| match row {
-                Row::Section { list, files } => Some((*list, files)),
-                Row::Tree { .. } => None,
+                Row::Tree { row } => row.directory().map(str::to_owned),
+                Row::Section { .. } => None,
             })
-            .flat_map(|(list, files)| files.iter().map(move |&file| (list, file)))
-            .filter_map(|(list, file)| Some((list, model.status.changes.get(file)?)))
-            .filter(|(list, change)| self.is_included(change, *list, model))
-            .map(|(_, change)| change)
-            .collect()
+            .collect();
+        if is_open {
+            // sections keep their state, their keys start with two slashes
+            self.collapsed.retain(|key| key.starts_with("//"));
+        } else {
+            self.collapsed.extend(directories);
+        }
+        self.rebuild(cx);
     }
 
-    fn set_included(&mut self, paths: Vec<String>, is_included: bool, cx: &mut Context<Self>) {
-        self.overrides.extend(paths.into_iter().map(|path| (path, is_included)));
-        cx.notify();
+    fn include(&self, paths: Vec<String>, is_included: bool, cx: &mut Context<Self>) {
+        let inclusion: Inclusion = if is_included { Inclusion::All } else { Inclusion::None };
+        self.model.update(cx, |model, cx| model.include(paths, &inclusion, cx));
     }
 
     fn selected_changes(&self, cx: &App) -> Vec<FileChange> {
@@ -171,22 +169,35 @@ impl CommitPanel {
     fn commit(&mut self, then_push: bool, window: &mut Window, cx: &mut Context<Self>) {
         let message: String = self.message.read(cx).value().trim().to_owned();
         let model: &RepoModel = self.model.read(cx);
-        let changes: Vec<FileChange> = self.included(model).into_iter().cloned().collect();
+        let changes: Vec<(FileChange, Inclusion)> = included(model)
+            .into_iter()
+            .map(|change| (change.clone(), model.inclusion(&change.path).clone()))
+            .collect();
         if message.is_empty() || (changes.is_empty() && !self.is_amend) || has_conflicts(model) { return; }
         let is_amend: bool = self.is_amend;
         let is_merging: bool = model.status.operation.is_some();
         let count: usize = changes.len();
+        let committed: Vec<(FileChange, Inclusion)> = changes.clone();
         let job = move |workdir: &Path| -> Result<()> {
-            let untracked: Vec<String> = changes
-                .iter()
-                .filter(|change| change.kind == ChangeKind::Untracked)
-                .map(|change| change.path.clone())
-                .collect();
-            let paths: Vec<String> = changes.iter().flat_map(FileChange::all_paths).cloned().collect();
-            command::commit(
-                workdir,
-                &CommitRequest { message: &message, amend: is_amend, paths, untracked, merging: is_merging },
-            )
+            let mut request: CommitRequest<'_> = CommitRequest {
+                message: &message,
+                amend: is_amend,
+                paths: Vec::new(),
+                untracked: Vec::new(),
+                partial: Vec::new(),
+                merging: is_merging,
+            };
+            for (change, inclusion) in changes {
+                if let Inclusion::Rows(selection) = inclusion {
+                    request.partial.push((change, selection));
+                    continue;
+                }
+                if change.kind == ChangeKind::Untracked {
+                    request.untracked.push(change.path.clone());
+                }
+                request.paths.extend(change.all_paths().cloned());
+            }
+            command::commit(workdir, &request)
         };
         let success: String = format!("Committed {}", count_label(count));
         let task = self.model.update(cx, |model, cx| model.execute("Committing…", Some(success.into()), job, cx));
@@ -194,7 +205,7 @@ impl CommitPanel {
             if !task.await { return; }
             let _ = this.update_in(cx, |this, window, cx| {
                 this.is_amend = false;
-                this.overrides.clear();
+                this.model.update(cx, |model, cx| model.forget_committed(&committed, cx));
                 this.draft.clear();
                 this.message.update(cx, |message, cx| message.set_value("", window, cx));
                 if then_push {
@@ -253,7 +264,7 @@ impl CommitPanel {
             let paths: Vec<String> = self.rows[anchor.min(index)..=anchor.max(index)]
                 .iter()
                 .filter_map(|row| match row {
-                    Row::Tree { row: TreeRow { node: Node::File { index }, .. }, .. } => model.status.changes.get(*index),
+                    Row::Tree { row: TreeRow { node: Node::File { index }, .. } } => model.status.changes.get(*index),
                     _ => None,
                 })
                 .map(|change| change.path.clone())
@@ -273,7 +284,7 @@ impl CommitPanel {
     }
 
     fn show_diff(&self, change: FileChange, cx: &mut Context<Self>) {
-        self.model.update(cx, |_, cx| cx.emit(ModelEvent::OpenDiff { source: DiffSource::Worktree, change }));
+        self.model.update(cx, |_, cx| cx.emit(ModelEvent::Open(Document::Diff { source: DiffSource::Worktree, change })));
     }
 
     fn rollback(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -333,9 +344,8 @@ impl CommitPanel {
         let is_active: bool = changelist.is_some_and(|list| list.is_active);
         let is_open: bool = !self.collapsed.contains(&key);
         let changes: Vec<&FileChange> = files.iter().filter_map(|&file| model.status.changes.get(file)).collect();
-        let included: usize = changes.iter().filter(|change| self.is_included(change, list, model)).count();
+        let (is_any, is_all): (bool, bool) = included_among(model, &changes);
         let paths: Vec<String> = changes.iter().map(|change| change.path.clone()).collect();
-        let is_all: bool = included == paths.len();
         let count: usize = paths.len();
         let is_context: bool = self.context == Some(MenuTarget::Section(list));
         let target: Option<String> = changelist.map(|list| list.id.clone());
@@ -352,10 +362,10 @@ impl CommitPanel {
             .when(!is_context, |row| row.hover(|style| style.bg(rgb(HOVER))))
             .child(if count > 0 { chevron(is_open).into_any_element() } else { div().w(px(14.)).into_any_element() })
             .when(count > 0, |row| {
-                row.child(checkbox(("section", index), included > 0, !is_all).on_click(cx.listener(
+                row.child(checkbox(("section", index), is_any, !is_all).on_click(cx.listener(
                     move |this, _, _, cx| {
                         cx.stop_propagation();
-                        this.set_included(paths.clone(), !is_all, cx);
+                        this.include(paths.clone(), !is_all, cx);
                     },
                 )))
             })
@@ -391,12 +401,12 @@ impl CommitPanel {
             .filter_map(|index| Some((index, self.rows.get(index)?.clone())))
             .map(|(index, row)| match row {
                 Row::Section { list, files } => self.render_section(index, list, &files, cx),
-                Row::Tree { list, row } => self.render_tree_row(index, list, row, cx),
+                Row::Tree { row } => self.render_tree_row(index, row, cx),
             })
             .collect()
     }
 
-    fn render_tree_row(&self, index: usize, list: Option<usize>, row: TreeRow, cx: &mut Context<Self>) -> AnyElement {
+    fn render_tree_row(&self, index: usize, row: TreeRow, cx: &mut Context<Self>) -> AnyElement {
         let model: &RepoModel = self.model.read(cx);
         let base: Stateful<Div> = div()
             .id(index)
@@ -423,15 +433,14 @@ impl CommitPanel {
                     .filter_map(|&file| model.status.changes.get(file))
                     .filter(|change| change.path.starts_with(&path))
                     .collect();
-                let included: usize = inside.iter().filter(|change| self.is_included(change, list, model)).count();
-                let is_all: bool = included == inside.len();
+                let (is_any, is_all): (bool, bool) = included_among(model, &inside);
                 let paths: Vec<String> = inside.iter().map(|change| change.path.clone()).collect();
                 base.hover(|style| style.bg(rgb(HOVER)))
                     .child(chevron(is_open))
-                    .child(checkbox(("directory", index), included > 0, !is_all).on_click(cx.listener(
+                    .child(checkbox(("directory", index), is_any, !is_all).on_click(cx.listener(
                         move |this, _, _, cx| {
                             cx.stop_propagation();
-                            this.set_included(paths.clone(), !is_all, cx);
+                            this.include(paths.clone(), !is_all, cx);
                         },
                     )))
                     .child(icon("folder", px(14.), rgb(0xb4b8bf)))
@@ -447,7 +456,8 @@ impl CommitPanel {
             }
             Node::File { index: file } => {
                 let Some(change) = model.status.changes.get(file) else { return base.into_any_element() };
-                let is_included: bool = self.is_included(change, list, model);
+                let inclusion: &Inclusion = model.inclusion(&change.path);
+                let (is_any, is_all): (bool, bool) = (*inclusion != Inclusion::None, *inclusion == Inclusion::All);
                 let is_selected: bool = self.selected.contains(&change.path);
                 let path: String = change.path.clone();
                 let context_path: String = change.path.clone();
@@ -456,16 +466,16 @@ impl CommitPanel {
                 base.when(is_selected, |row| row.bg(rgb(SELECTION)))
                     .when(!is_selected, |row| row.hover(|style| style.bg(rgb(HOVER))))
                     .child(div().flex_none().w(px(14.)))
-                    .child(checkbox(("file", index), is_included, false).on_click(cx.listener(move |this, _, _, cx| {
+                    .child(checkbox(("file", index), is_any, !is_all).on_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
                         let paths: Vec<String> = if this.selected.contains(&path) {
                             this.selected.iter().cloned().collect()
                         } else {
                             vec![path.clone()]
                         };
-                        this.set_included(paths, !is_included, cx);
+                        this.include(paths, !is_all, cx);
                     })))
-                    .child(file_icon(change))
+                    .child(file_icon(change.file_name()))
                     .child(file_label(change))
                     .child(secondary_label(change, self.is_flat))
                     .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
@@ -496,9 +506,9 @@ impl CommitPanel {
         } else {
             format!("A {command} is in progress")
         };
-        let button = |id: &'static str, label: &'static str, flag: &'static str, cx: &mut Context<Self>| {
+        let action = |id: &'static str, label: &'static str, flag: &'static str, cx: &mut Context<Self>| {
             let is_disabled: bool = has_conflicts && flag == "--continue";
-            Button::new(id).small().outline().label(label).disabled(is_disabled).on_click(cx.listener(move |this, _, _, cx| {
+            button(id, label).outline().disabled(is_disabled).on_click(cx.listener(move |this, _, _, cx| {
                 this.model.update(cx, |model, cx| model.git("Working…", &[command, flag], cx));
             }))
         };
@@ -512,9 +522,20 @@ impl CommitPanel {
             .bg(rgb(0x3d3223))
             .child(icon("triangle-alert", px(15.), rgb(YELLOW)))
             .child(div().flex_1().min_w_0().truncate().child(text))
-            .child(button("continue", "Continue", "--continue", cx))
-            .child(button("abort", "Abort", "--abort", cx))
+            .child(action("continue", "Continue", "--continue", cx))
+            .child(action("abort", "Abort", "--abort", cx))
     }
+}
+
+fn included(model: &RepoModel) -> Vec<&FileChange> {
+    model.status.changes.iter().filter(|change| *model.inclusion(&change.path) != Inclusion::None).collect()
+}
+
+/// Whether some, then all of the changes are committed.
+fn included_among(model: &RepoModel, changes: &[&FileChange]) -> (bool, bool) {
+    let mut inclusions = changes.iter().map(|change| model.inclusion(&change.path));
+    let is_all: bool = inclusions.clone().all(|inclusion| *inclusion == Inclusion::All);
+    (inclusions.any(|inclusion| *inclusion != Inclusion::None), is_all)
 }
 
 fn has_conflicts(model: &RepoModel) -> bool {
@@ -523,22 +544,6 @@ fn has_conflicts(model: &RepoModel) -> bool {
 
 fn section_key(list: Option<&Changelist>) -> String {
     list.map_or_else(|| "//unversioned".to_owned(), |list| format!("//{}", list.id))
-}
-
-fn checkbox(id: impl Into<gpui::ElementId>, is_checked: bool, is_partial: bool) -> Stateful<Div> {
-    let glyph: &str = if is_partial { "minus" } else { "check" };
-    div()
-        .id(id)
-        .flex()
-        .flex_none()
-        .items_center()
-        .justify_center()
-        .size(px(15.))
-        .rounded(px(3.))
-        .border_1()
-        .border_color(rgb(if is_checked { ACCENT } else { 0x5a5d63 }))
-        .bg(rgb(if is_checked { ACCENT } else { RAISED }))
-        .when(is_checked, |field| field.child(icon(glyph, px(11.), rgb(0xffffff))))
 }
 
 fn roll_back(workdir: &Path, changes: &[FileChange]) -> Result<()> {
@@ -706,7 +711,7 @@ fn section_menu(menu: PopupMenu, panel: &Entity<CommitPanel>, list: Option<usize
 impl Render for CommitPanel {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let model: &RepoModel = self.model.read(cx);
-        let included: usize = self.included(model).len();
+        let included: usize = included(model).len();
         let is_busy: bool = model.busy.is_some();
         let operation: Option<Operation> = model.status.operation;
         let has_selection: bool = !self.selected.is_empty();
@@ -733,16 +738,7 @@ impl Render for CommitPanel {
             .flex()
             .flex_col()
             .size_full()
-            .child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .h(px(40.))
-                    .px(px(14.))
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child("Commit"),
-            )
+            .child(panel_header("Changes"))
             .child(
                 toolbar()
                     .child(icon_button("refresh-changes", "refresh-cw", "Refresh", true).on_click(cx.listener(
@@ -762,13 +758,23 @@ impl Render for CommitPanel {
                     )
                     .child(separator())
                     .child(
-                        icon_button("group-changes", "folder-tree", "Group by directory", true)
-                            .when(!self.is_flat, |button| button.bg(rgb(SELECTION)))
-                            .on_click(cx.listener(|this, _, _, cx| {
+                        toggle_button("group-changes", "folder-tree", "Group by directory", !self.is_flat).on_click(
+                            cx.listener(|this, _, _, cx| {
                                 this.is_flat = !this.is_flat;
                                 this.rebuild(cx);
-                            })),
-                    ),
+                            }),
+                        ),
+                    )
+                    .when(!self.is_flat, |bar| {
+                        bar.child(
+                            icon_button("expand-changes", "chevrons-up-down", "Expand all", true)
+                                .on_click(cx.listener(|this, _, _, cx| this.toggle_directories(true, cx))),
+                        )
+                        .child(
+                            icon_button("collapse-changes", "chevrons-down-up", "Collapse all", true)
+                                .on_click(cx.listener(|this, _, _, cx| this.toggle_directories(false, cx))),
+                        )
+                    }),
             )
             .children(operation.map(|operation| self.render_operation(operation, cx)))
             .child(
@@ -845,10 +851,7 @@ impl Render for CommitPanel {
                             )
                             .child(div().flex_1())
                             .child(
-                                Button::new("message-history")
-                                    .ghost()
-                                    .small()
-                                    .child(icon("clock", px(15.), rgb(TEXT)))
+                                menu_button("message-history", icon("clock", px(15.), rgb(TEXT)))
                                     .tooltip("Recent commit messages")
                                     .dropdown_menu(move |menu, _, _| {
                                         subjects.iter().fold(menu.max_w(px(460.)), |menu, subject| {
@@ -873,7 +876,7 @@ impl Render for CommitPanel {
                                     this.commit(false, window, cx);
                                 }
                             }))
-                            .child(Textarea::new(&self.message).h(relative(1.))),
+                            .child(Textarea::new(&self.message).h(relative(1.)).text_size(FONT_SIZE)),
                     )
                     .child(
                         div()
@@ -882,18 +885,14 @@ impl Render for CommitPanel {
                             .items_center()
                             .gap(px(8.))
                             .child(
-                                Button::new("commit")
-                                    .small()
+                                button("commit", if self.is_amend { "Amend Commit" } else { "Commit" })
                                     .primary()
-                                    .label(if self.is_amend { "Amend Commit" } else { "Commit" })
                                     .disabled(!can_commit)
                                     .on_click(cx.listener(|this, _, window, cx| this.commit(false, window, cx))),
                             )
                             .child(
-                                Button::new("commit-push")
-                                    .small()
+                                button("commit-push", "Commit and Push")
                                     .outline()
-                                    .label("Commit and Push")
                                     .disabled(!can_commit)
                                     .on_click(cx.listener(|this, _, window, cx| this.commit(true, window, cx))),
                             )

@@ -3,7 +3,7 @@ use gpui::{
     AnyElement, App, Bounds, Hsla, IntoElement as _, PathBuilder, Pixels, Point, Styled as _, UniformListDecoration,
     Window, canvas, fill, point, px, rgb, size,
 };
-use mx_git_viewer::git::graph::RowGraph;
+use mx_git_viewer::git::graph::{Edge, RowGraph};
 use mx_git_viewer::git::log::Snapshot;
 use std::ops::Range;
 use std::sync::Arc;
@@ -15,8 +15,9 @@ const LINE_WIDTH: f32 = 1.5;
 /// Wider graphs are clipped so that subjects stay readable.
 const MAX_LANES: u16 = 14;
 
-pub fn text_offset(width: u16) -> Pixels {
-    px(LEFT_MARGIN + f32::from(width.clamp(1, MAX_LANES)) * LANE_WIDTH - 2.)
+/// Left edge of the text of a row whose graph reaches `lane`.
+pub fn text_offset(lane: f32) -> Pixels {
+    px(LEFT_MARGIN + (lane.min(f32::from(MAX_LANES - 1)) + 1.) * LANE_WIDTH - 2.)
 }
 
 /// Graph rows around a window, padded so that joining edges are known.
@@ -27,11 +28,16 @@ pub fn rows_around(snapshot: &Snapshot, range: &Range<usize>) -> (usize, Vec<Row
     (start, rows)
 }
 
-/// Widest graph touching a row, so that no edge crosses its text.
-pub fn width_at(rows: &[RowGraph], index: usize) -> u16 {
-    let first: usize = index.saturating_sub(1);
-    let last: usize = (index + 2).min(rows.len());
-    rows[first.min(last)..last].iter().map(RowGraph::width).max().unwrap_or(1)
+/// Rightmost lane reached inside a row, so that no edge crosses its text.
+///
+/// Edges go from the middle of a row to the middle of the next one.
+pub fn last_lane(rows: &[RowGraph], index: usize) -> f32 {
+    let Some(row) = rows.get(index) else { return 0. };
+    let middle = |edge: &Edge| f32::from(edge.from + edge.to) / 2.;
+    let above = row.incoming.iter().map(|edge| middle(edge).max(f32::from(edge.to)));
+    let next: &[Edge] = rows.get(index + 1).map_or(&[], |next| &next.incoming);
+    let below = next.iter().map(|edge| middle(edge).max(f32::from(edge.from)));
+    above.chain(below).fold(f32::from(row.column), f32::max)
 }
 
 /// Paints the whole visible graph at once, above the rows.
@@ -46,7 +52,7 @@ impl UniformListDecoration for GraphDecoration {
     fn compute(
         &self,
         visible_range: Range<usize>,
-        _bounds: Bounds<Pixels>,
+        list: Bounds<Pixels>,
         scroll_offset: Point<Pixels>,
         _item_height: Pixels,
         _item_count: usize,
@@ -54,6 +60,8 @@ impl UniformListDecoration for GraphDecoration {
         _cx: &mut App,
     ) -> AnyElement {
         let head_row: Option<usize> = self.head_row;
+        // the list has already moved these bounds by the scroll offset
+        let origin: Point<Pixels> = list.origin;
         if let Some(filtered) = &self.filtered {
             let nodes: Vec<(usize, u16)> = visible_range
                 .filter_map(|visible| {
@@ -69,8 +77,7 @@ impl UniformListDecoration for GraphDecoration {
                 .collect();
             return canvas(
                 |_, _, _| {},
-                move |bounds, (), window, _| {
-                    let origin: Point<Pixels> = bounds.origin + point(px(0.), scroll_offset.y);
+                move |_, (), window, _| {
                     for (row, color) in nodes {
                         paint_node(origin, row, 0, lane_color(color), false, window);
                     }
@@ -83,10 +90,11 @@ impl UniformListDecoration for GraphDecoration {
         let (start, rows) = rows_around(&self.snapshot, &visible_range);
         canvas(
             |_, _, _| {},
-            move |bounds, (), window, _| {
-                let origin: Point<Pixels> = bounds.origin + point(px(0.), scroll_offset.y);
-                let clip: Bounds<Pixels> =
-                    Bounds::new(bounds.origin, size(text_offset(MAX_LANES) - px(4.), bounds.size.height));
+            move |_, (), window, _| {
+                let clip: Bounds<Pixels> = Bounds::new(
+                    origin - scroll_offset,
+                    size(text_offset(f32::from(MAX_LANES)) - px(4.), list.size.height),
+                );
                 window.with_content_mask(Some(gpui::ContentMask { bounds: clip }), |window| {
                     paint_edges(origin, start, &rows, window);
                     for (index, row) in rows.iter().enumerate() {
@@ -153,4 +161,22 @@ fn paint_node(origin: Point<Pixels>, row: usize, column: u16, color: Hsla, is_he
         disc(NODE_RADIUS + 1.5, rgb(WINDOW).into());
     }
     disc(NODE_RADIUS, color);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row(column: u16, edges: &[(u16, u16)]) -> RowGraph {
+        let incoming = edges.iter().map(|&(from, to)| Edge { from, to, color: 0 }).collect();
+        RowGraph { column, color: 0, incoming }
+    }
+
+    #[test]
+    fn text_starts_after_every_edge_of_its_row() {
+        let rows: [RowGraph; 4] =
+            [row(0, &[]), row(1, &[(0, 0), (0, 3)]), row(0, &[(0, 0), (3, 1), (1, 0)]), row(0, &[(0, 0), (1, 0)])];
+        let lanes: Vec<f32> = (0..rows.len()).map(|index| last_lane(&rows, index)).collect();
+        assert_eq!(lanes, [1.5, 3., 2., 0.5]);
+    }
 }

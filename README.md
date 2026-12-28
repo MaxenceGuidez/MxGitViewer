@@ -8,21 +8,38 @@ windows, without opening a project in an IDE.
 - History graph with search (text, regex, hash) and branch, author, date and path filters
 - Commit details with changed files, as a tree or a flat list
 - Side-by-side diff with syntax highlighting and word-level changes
-- Commit panel with changelists, partial commits, amend, commit and push, rollback and stash
+- Commit of whole files, blocks of changes or single lines
+- Changelists, amend, commit and push, rollback and stash
+- Tree of the working directory, colored by Git status, with a read-only file view
 - Changelists shared with JetBrains IDEs through `.idea/workspace.xml`
 - Branches, tags and stashes: checkout, create, rename, delete, merge, rebase
 - Cherry-pick, revert, reset, fetch, pull and push
 - Conflicts: accept yours or theirs, mark as resolved, continue or abort
+- Versions of Git for Windows: what is installed, what is new, release notes and installation
 - Several repositories in tabs, refreshed automatically when files change
 
 ## Shortcuts
 
 | Shortcut | Action |
 | --- | --- |
+| `Alt+1` | Show or hide the files |
+| `Alt+0` | Show or hide the changes |
+| `Alt+9` | Show or hide the history |
 | `Ctrl+F` | Search the history |
 | `Ctrl+Enter` | Commit, from the message field |
 | `F5` | Refresh |
-| `Esc` | Leave the diff |
+| `Esc` | Go back from a file to the history |
+
+## Commit a part of a file
+
+Open a changed file from the **Changes** panel. The column between both versions has a box for each block of changes
+and one for each line; `Shift+click` applies to every line in between. Lines left out stay in the working tree, and out
+of the next commit until they are picked. Lines edited after being picked must be picked again.
+
+## Git updates
+
+The version shown in the title bar comes from the releases of Git for Windows on GitHub, checked at most once a day.
+Installers are downloaded from there on request only, and checked against their published SHA-256 before they open.
 
 ## Build
 
@@ -37,4 +54,4 @@ The application is `target\release\mx-git-viewer.exe`. It takes an optional repo
 ## Changelists and running IDEs
 
 Lists are read live. An IDE keeps its own copy in memory while a project is open, so changelist edits made in
-MxGitViewer reach it once the project is closed. The commit panel shows when edits are waiting.
+MxGitViewer reach it once the project is closed. The **Changes** panel shows when edits are waiting.

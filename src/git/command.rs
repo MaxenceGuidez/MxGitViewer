@@ -1,6 +1,8 @@
+use super::diff::{self, RowSelection};
+use super::status::FileChange;
 use anyhow::{Context as _, Result, bail};
 use std::io::Write as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
 fn command(workdir: &Path) -> Command {
@@ -12,20 +14,41 @@ fn command(workdir: &Path) -> Command {
         .env("GIT_EDITOR", "true")
         .env("GIT_MERGE_AUTOEDIT", "no")
         .env("LC_ALL", "C.UTF-8");
+    hide_console(&mut command);
+    command
+}
+
+pub(super) fn hide_console(command: &mut Command) {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt as _;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         command.creation_flags(CREATE_NO_WINDOW);
     }
-    command
+    #[cfg(not(windows))]
+    let _ = command;
 }
 
-fn execute(workdir: &Path, args: &[&str], input: Option<&[u8]>, read_only: bool) -> Result<Output> {
+/// What a command may write to.
+#[derive(Clone, Copy)]
+enum Target<'a> {
+    Nothing,
+    Repository,
+    /// The repository, with another file in place of its index.
+    Index(&'a Path),
+}
+
+fn execute(workdir: &Path, args: &[&str], input: Option<&[u8]>, target: Target<'_>) -> Result<Output> {
     let mut command: Command = command(workdir);
     command.args(args).stdout(Stdio::piped()).stderr(Stdio::piped());
-    if read_only {
-        command.env("GIT_OPTIONAL_LOCKS", "0");
+    match target {
+        Target::Nothing => {
+            command.env("GIT_OPTIONAL_LOCKS", "0");
+        }
+        Target::Repository => {}
+        Target::Index(index) => {
+            command.env("GIT_INDEX_FILE", index);
+        }
     }
     command.stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() });
     let mut child: std::process::Child = command.spawn().context("Cannot start git. Is it installed and in PATH?")?;
@@ -58,12 +81,12 @@ fn check(args: &[&str], output: Output) -> Result<Vec<u8>> {
 
 /// Runs a query that must not touch the repository.
 pub fn read(workdir: &Path, args: &[&str]) -> Result<Vec<u8>> {
-    check(args, execute(workdir, args, None, true)?)
+    check(args, execute(workdir, args, None, Target::Nothing)?)
 }
 
 /// Runs a command that changes the repository.
 pub fn run(workdir: &Path, args: &[&str]) -> Result<String> {
-    let output: Vec<u8> = check(args, execute(workdir, args, None, false)?)?;
+    let output: Vec<u8> = check(args, execute(workdir, args, None, Target::Repository)?)?;
     Ok(String::from_utf8_lossy(&output).trim().to_owned())
 }
 
@@ -71,11 +94,15 @@ pub fn run(workdir: &Path, args: &[&str]) -> Result<String> {
 ///
 /// Avoids the Windows command line length limit on large selections.
 pub fn run_on_paths(workdir: &Path, args: &[&str], paths: &[String]) -> Result<()> {
+    write_paths(workdir, args, paths, Target::Repository)
+}
+
+fn write_paths(workdir: &Path, args: &[&str], paths: &[String], target: Target<'_>) -> Result<()> {
     if paths.is_empty() { return Ok(()); }
     let mut full: Vec<&str> = vec!["--literal-pathspecs"];
     full.extend_from_slice(args);
     full.extend(["--pathspec-from-file=-", "--pathspec-file-nul"]);
-    check(args, execute(workdir, &full, Some(paths.join("\0").as_bytes()), false)?)?;
+    check(args, execute(workdir, &full, Some(paths.join("\0").as_bytes()), target)?)?;
     Ok(())
 }
 
@@ -85,10 +112,14 @@ pub struct CommitRequest<'a> {
     /// Every path to commit, both sides of a rename included.
     pub paths: Vec<String>,
     pub untracked: Vec<String>,
+    /// Files of which only some rows are committed, absent from `paths`.
+    pub partial: Vec<(FileChange, RowSelection)>,
     pub merging: bool,
 }
 
 pub fn commit(workdir: &Path, request: &CommitRequest<'_>) -> Result<()> {
+    let has_head: bool = read(workdir, &["rev-parse", "--verify", "--quiet", "HEAD"]).is_ok();
+    let partial: Vec<u8> = partial_entries(workdir, &request.partial, has_head)?;
     run_on_paths(workdir, &["add"], &request.untracked)?;
     let mut message: tempfile::NamedTempFile = tempfile::NamedTempFile::new()?;
     message.write_all(request.message.as_bytes())?;
@@ -101,15 +132,80 @@ pub fn commit(workdir: &Path, request: &CommitRequest<'_>) -> Result<()> {
     if request.merging {
         // git refuses partial commits while a merge is in progress
         run_on_paths(workdir, &["add", "--all"], &request.paths)?;
+        stage_entries(workdir, &partial, Target::Repository)?;
         run(workdir, &args)?;
         return Ok(());
     }
+    if !request.partial.is_empty() { return commit_partially(workdir, request, &partial, &args, has_head); }
     args.push("--only");
     if request.paths.is_empty() {
         run(workdir, &args)?;
         return Ok(());
     }
     run_on_paths(workdir, &args, &request.paths)
+}
+
+/// Commits from a copy of the index, the way `git commit --only` does.
+///
+/// Whatever else is staged stays staged and out of the commit.
+fn commit_partially(
+    workdir: &Path,
+    request: &CommitRequest<'_>,
+    partial: &[u8],
+    args: &[&str],
+    has_head: bool,
+) -> Result<()> {
+    let directory: tempfile::TempDir = tempfile::tempdir()?;
+    let copy: PathBuf = directory.path().join("index");
+    let target: Target<'_> = Target::Index(&copy);
+    if has_head {
+        let index: String = String::from_utf8_lossy(&read(workdir, &["rev-parse", "--git-path", "index"])?).trim().to_owned();
+        let index: PathBuf = workdir.join(index);
+        if index.exists() {
+            // keeps file times, git would hash the whole tree again without them
+            std::fs::copy(index, &copy)?;
+        }
+        // -i: the working tree has no say in this
+        let reset: [&str; 4] = ["read-tree", "--reset", "-i", "HEAD"];
+        check(&reset, execute(workdir, &reset, None, target)?)?;
+    }
+    write_paths(workdir, &["add", "--all"], &request.paths, target)?;
+    stage_entries(workdir, partial, target)?;
+    check(args, execute(workdir, args, None, target)?)?;
+
+    let mut committed: Vec<String> = request.paths.clone();
+    committed.extend(request.partial.iter().flat_map(|(change, _)| change.all_paths()).cloned());
+    run_on_paths(workdir, &["reset", "--quiet"], &committed)
+}
+
+/// Writes the selected content of each file, as input for `update-index`.
+fn partial_entries(workdir: &Path, files: &[(FileChange, RowSelection)], has_head: bool) -> Result<Vec<u8>> {
+    let mut entries: Vec<u8> = Vec::new();
+    for (change, selection) in files {
+        let content: Vec<u8> = diff::select_rows(workdir, change, selection, has_head)?;
+        let hash: [&str; 3] = ["hash-object", "-w", "--stdin"];
+        let id: Vec<u8> = check(&hash, execute(workdir, &hash, Some(&content), Target::Repository)?)?;
+        let staged: Vec<u8> = read(workdir, &["--literal-pathspecs", "ls-files", "--stage", "-z", "--", &change.path])?;
+        let mode: &[u8] = staged.get(..6).unwrap_or(b"100644");
+        entries.extend_from_slice(mode);
+        entries.push(b' ');
+        entries.extend_from_slice(id.trim_ascii());
+        entries.push(b'\t');
+        entries.extend_from_slice(change.path.as_bytes());
+        entries.push(0);
+        if let Some(old_path) = &change.old_path {
+            // mode 0 removes the path
+            entries.extend_from_slice(format!("0 {}\t{old_path}\0", "0".repeat(40)).as_bytes());
+        }
+    }
+    Ok(entries)
+}
+
+fn stage_entries(workdir: &Path, entries: &[u8], target: Target<'_>) -> Result<()> {
+    if entries.is_empty() { return Ok(()); }
+    let args: [&str; 4] = ["update-index", "--add", "-z", "--index-info"];
+    check(&args, execute(workdir, &args, Some(entries), target)?)?;
+    Ok(())
 }
 
 /// Side of a conflict, in the terms of Git.
