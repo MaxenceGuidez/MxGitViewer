@@ -1,8 +1,9 @@
 use anyhow::{Context as _, Result};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-const MAX_RECENT: usize = 20;
+const MAX_KNOWN: usize = 200;
 
 /// Tool windows of a repository, around its open files.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -45,7 +46,18 @@ pub enum ActionsPlace {
     Right,
 }
 
-/// Arrangement of the interface, the same for every repository.
+/// Choices of the settings about the look of the application, whatever the repository.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Appearance {
+    #[serde(alias = "project_switcher")]
+    pub repository_switcher: RepositorySwitcher,
+    pub actions_place: ActionsPlace,
+    /// Every repository keeps an arrangement of its own.
+    pub has_own_layouts: bool,
+}
+
+/// Arrangement of the panels.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Layout {
@@ -63,15 +75,16 @@ pub struct Layout {
     pub details_share: f32,
     /// Part of the width given to the commit message when it is beside the changes.
     pub message_share: f32,
+    /// Part of the height given to it when it is under them.
+    pub message_height_share: f32,
+    /// Part of the height of the details given to the message of a commit.
+    pub information_share: f32,
     pub has_branches: bool,
     pub has_hidden_files: bool,
     pub is_files_flat: bool,
     pub is_changes_flat: bool,
     pub is_details_flat: bool,
     pub is_picker_flat: bool,
-    #[serde(alias = "project_switcher")]
-    pub repository_switcher: RepositorySwitcher,
-    pub actions_place: ActionsPlace,
 }
 
 impl Default for Layout {
@@ -82,7 +95,7 @@ impl Default for Layout {
                 (Panel::Changes, Zone::LeftTop),
                 (Panel::History, Zone::LeftBottom),
             ],
-            shown: vec![Panel::Changes, Panel::History],
+            shown: vec![Panel::Files],
             left_width: 350.,
             right_width: 350.,
             bottom_share: 0.45,
@@ -91,14 +104,14 @@ impl Default for Layout {
             branches_share: 0.25,
             details_share: 0.35,
             message_share: 0.38,
+            message_height_share: 0.36,
+            information_share: 0.38,
             has_branches: true,
             has_hidden_files: true,
             is_files_flat: false,
             is_changes_flat: false,
             is_details_flat: false,
             is_picker_flat: false,
-            repository_switcher: RepositorySwitcher::default(),
-            actions_place: ActionsPlace::default(),
         }
     }
 }
@@ -170,11 +183,16 @@ impl Layout {
 pub struct Settings {
     pub open: Vec<PathBuf>,
     pub active: usize,
-    pub recent: Vec<PathBuf>,
+    /// Repositories opened before, last one first. Only used to find what to erase, and where to clone.
+    #[serde(alias = "recent")]
+    pub known: Vec<PathBuf>,
     /// x, y, width, height in logical pixels.
     pub window: Option<[f32; 4]>,
     pub maximized: bool,
+    pub appearance: Appearance,
+    /// The one of every repository, unless they have their own.
     pub layout: Layout,
+    pub layouts: BTreeMap<PathBuf, Layout>,
 }
 
 impl Settings {
@@ -191,11 +209,49 @@ impl Settings {
     }
 
     pub fn load() -> Self {
-        let settings: Self = Self::file()
+        Self::file()
             .and_then(|file| std::fs::read(file).ok())
-            .and_then(|json| serde_json::from_slice(&json).ok())
-            .unwrap_or_default();
-        Self { layout: settings.layout.restored(), ..settings }
+            .and_then(|json| Self::parse(&json).ok())
+            .unwrap_or_default()
+    }
+
+    fn parse(json: &[u8]) -> Result<Self> {
+        let mut json: serde_json::Value = serde_json::from_slice(json)?;
+        if json.get("appearance").is_none() && let Some(layout) = json.get("layout").cloned() {
+            // where it was in the previous versions
+            json["appearance"] = layout;
+        }
+        let settings: Self = serde_json::from_value(json)?;
+        let layouts: BTreeMap<PathBuf, Layout> =
+            settings.layouts.into_iter().map(|(path, layout)| (path, layout.restored())).collect();
+        Ok(Self { layout: settings.layout.restored(), layouts, ..settings })
+    }
+
+    /// Arrangement a repository opens with.
+    pub fn layout_of(&self, repository: &Path) -> Layout {
+        match self.appearance.has_own_layouts {
+            true => self.layouts.get(repository).cloned().unwrap_or_default(),
+            false => self.layout.clone(),
+        }
+    }
+
+    pub fn keep_layout(&mut self, repository: Option<&Path>, layout: &Layout) {
+        match repository {
+            Some(repository) if self.appearance.has_own_layouts => {
+                self.layouts.insert(repository.to_owned(), layout.clone());
+            }
+            _ => self.layout = layout.clone(),
+        }
+    }
+
+    /// Repositories start from the arrangement they were sharing, or share the one on screen.
+    pub fn set_appearance(&mut self, appearance: Appearance, layout: &Layout) {
+        if appearance.has_own_layouts != self.appearance.has_own_layouts {
+            let owners: &[PathBuf] = if appearance.has_own_layouts { &self.open } else { &[] };
+            self.layouts = owners.iter().map(|path| (path.clone(), layout.clone())).collect();
+            self.layout = layout.clone();
+        }
+        self.appearance = appearance;
     }
 
     pub fn save(&self) -> Result<()> {
@@ -218,9 +274,9 @@ impl Settings {
     }
 
     pub fn remember(&mut self, path: &Path) {
-        self.recent.retain(|recent| recent != path);
-        self.recent.insert(0, path.to_owned());
-        self.recent.truncate(MAX_RECENT);
+        self.known.retain(|known| known != path);
+        self.known.insert(0, path.to_owned());
+        self.known.truncate(MAX_KNOWN);
     }
 }
 
@@ -231,6 +287,9 @@ mod tests {
     #[test]
     fn a_zone_shows_one_panel_at_a_time() {
         let mut layout: Layout = Layout::default();
+        layout.set_open(Panel::Changes, true);
+        layout.set_open(Panel::History, true);
+        assert_eq!(layout.shown, [Panel::Changes, Panel::History]);
         layout.set_open(Panel::Files, true);
         assert_eq!(layout.shown, [Panel::History, Panel::Files]);
         layout.move_panel(Panel::Files, Zone::LeftBottom, None);
@@ -241,7 +300,7 @@ mod tests {
 
     #[test]
     fn buttons_go_where_they_are_dropped() {
-        let mut layout: Layout = Layout::default();
+        let mut layout: Layout = Layout { shown: vec![Panel::Changes, Panel::History], ..Layout::default() };
         layout.move_panel(Panel::Files, Zone::LeftTop, Some(Panel::Changes));
         assert_eq!(layout.panels_in(Zone::LeftTop).collect::<Vec<Panel>>(), [Panel::Changes, Panel::Files]);
         layout.move_panel(Panel::Files, Zone::LeftTop, Some(Panel::Changes));
@@ -264,8 +323,32 @@ mod tests {
     #[test]
     fn settings_of_the_previous_version_are_still_read() -> Result<()> {
         let json: &str = r#"{"recent":["a"],"layout":{"order":["Viewer"],"open":["Viewer"],"files_width":1.0}}"#;
-        let settings: Settings = serde_json::from_str(json)?;
-        assert_eq!((settings.recent.len(), settings.layout), (1, Layout::default()));
+        let settings: Settings = Settings::parse(json.as_bytes())?;
+        assert_eq!((settings.known.len(), settings.layout), (1, Layout::default()));
+        let json: &str = r#"{"layout":{"repository_switcher":"Menu","actions_place":"Right","left_width":300.0}}"#;
+        let settings: Settings = Settings::parse(json.as_bytes())?;
+        assert_eq!(settings.appearance.repository_switcher, RepositorySwitcher::Menu);
+        assert_eq!((settings.appearance.actions_place, settings.layout.left_width), (ActionsPlace::Right, 300.));
+        Ok(())
+    }
+
+    #[test]
+    fn repositories_can_have_their_own_layout() -> Result<()> {
+        let (first, second, new): (&Path, &Path, &Path) = (Path::new("first"), Path::new("second"), Path::new("new"));
+        let mut settings: Settings = Settings { open: vec![first.into(), second.into()], ..Settings::default() };
+        let shared: Layout = Layout { left_width: 300., ..Layout::default() };
+        settings.keep_layout(Some(first), &shared);
+        assert_eq!(settings.layout_of(new), shared);
+
+        settings.set_appearance(Appearance { has_own_layouts: true, ..Appearance::default() }, &shared);
+        let own: Layout = Layout { left_width: 500., ..Layout::default() };
+        settings.keep_layout(Some(first), &own);
+        let settings: Settings = Settings::parse(&serde_json::to_vec(&settings)?)?;
+        assert_eq!([first, second, new].map(|path| settings.layout_of(path).left_width), [500., 300., 350.]);
+
+        let mut settings: Settings = settings;
+        settings.set_appearance(Appearance::default(), &own);
+        assert_eq!((settings.layout_of(second), settings.layouts.len()), (own, 0));
         Ok(())
     }
 }

@@ -52,8 +52,11 @@ public final class LinkService implements Disposable {
     private final Map<Path, RepositoryLink> links = new HashMap<>();
     private final Map<Path, WatchKey> keys = new HashMap<>();
 
+    private final FileChecks checks;
+
     public LinkService(@NotNull Project project) {
         this.project = project;
+        this.checks = new FileChecks(project, this, this::schedule);
     }
 
     void start() {
@@ -134,7 +137,7 @@ public final class LinkService implements Disposable {
             });
             for (Path root : roots) {
                 if (links.containsKey(root)) continue;
-                RepositoryLink link = RepositoryLink.locate(project, root);
+                RepositoryLink link = RepositoryLink.locate(project, root, checks);
                 if (link != null) {
                     links.put(root, link);
                 }

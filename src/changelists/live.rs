@@ -43,8 +43,10 @@ pub struct Request {
 #[derive(Clone, Debug, Default)]
 pub struct Live {
     pub ide: String,
-    /// Files whose lines the IDE tracks, not all the changed ones.
     pub lines: Vec<FileLines>,
+    /// Whether `lines` tells about every changed file, but for the untracked ones that are not
+    /// checked. Otherwise it only has the files whose lines the IDE tracks.
+    pub has_files: bool,
     /// Requests that this state may not show yet.
     pub waiting: Vec<String>,
 }
@@ -55,6 +57,8 @@ struct State {
     ide: String,
     lists: Vec<Changelist>,
     lines: Vec<FileLines>,
+    #[serde(default)]
+    has_files: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -92,7 +96,8 @@ impl Link {
         if state.version != VERSION || state.lists.is_empty() { return None; }
         let (waiting, requests): (Vec<String>, Vec<Request>) = waiting.into_iter().unzip();
         let edits: Vec<Edit> = requests.into_iter().flat_map(|request| request.edits).collect();
-        Some((state.lists, edits, Live { ide: state.ide, lines: state.lines, waiting }))
+        let live: Live = Live { ide: state.ide, lines: state.lines, has_files: state.has_files, waiting };
+        Some((state.lists, edits, live))
     }
 
     fn waiting(&self) -> Vec<(String, Request)> {

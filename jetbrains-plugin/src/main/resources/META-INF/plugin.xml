@@ -1,11 +1,11 @@
 <idea-plugin>
   <id>com.mxgitviewer.link</id>
   <name>MxGitViewer Link</name>
-  <version>0.1.0</version>
+  <version>0.2.0</version>
   <vendor>MxGitViewer</vendor>
   <idea-version since-build="263"/>
   <description><![CDATA[
-    Keeps changelists, and the lines picked for the next commit, the same in this IDE and in MxGitViewer.
+    Keeps changelists, and the files and lines checked for the next commit, the same in this IDE and in MxGitViewer.
     <br/>
     Only repositories that were opened in MxGitViewer are concerned. Everything goes through files of their
     <code>.git/mx-git-viewer</code> directory: no network, no port.

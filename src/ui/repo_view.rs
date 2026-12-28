@@ -5,20 +5,20 @@ use super::files_panel::{FilesPanel, find_files};
 use super::layout::{self, Divider, DraggedDivider, GAP, Resize, SharedLayout, layout, update_layout};
 use super::log_panel::LogPanel;
 use super::model::{ModelEvent, RepoModel};
+use super::status_bar::StatusBar;
 use super::theme::*;
 use super::viewer_panel::ViewerPanel;
-use super::widgets::{dragged_label, icon, notify, panel_header};
+use super::widgets::{Presence, dragged_label, icon, icon_button, notify, panel_header};
 use gpui::{
     AnyElement, App, AppContext as _, Context, Div, DragMoveEvent, Entity, FocusHandle, Focusable, InteractiveElement as _,
     IntoElement, KeyDownEvent, MouseButton, ParentElement as _, Pixels, Render, Size, StatefulInteractiveElement as _, Styled as _,
-    Subscription, Window, div, prelude::FluentBuilder as _, px, relative, rgb, rgba,
+    Subscription, Window, div, prelude::FluentBuilder as _, px, relative, rgb, rgba, size,
 };
 use gpui_component::menu::{ContextMenuExt as _, PopupMenuItem};
 use gpui_component::tooltip::Tooltip;
 use mx_git_viewer::settings::{Layout, Panel, Zone};
 
 const RAIL_WIDTH: f32 = 44.;
-const TITLE_BAR_HEIGHT: f32 = 40.;
 
 #[derive(Clone, Copy)]
 struct DraggedPanel(Panel);
@@ -31,6 +31,9 @@ pub struct RepoView {
     commit: Entity<CommitPanel>,
     files: Entity<FilesPanel>,
     viewer: Entity<ViewerPanel>,
+    status: Entity<StatusBar>,
+    /// Mouse over each panel, in the order of `Panel::ALL`.
+    presences: [Presence; Panel::ALL.len()],
     resize: Option<Resize>,
     /// A button of a panel is being dragged.
     is_moving: bool,
@@ -53,13 +56,17 @@ impl RepoView {
             }),
             cx.observe_global::<SharedLayout>(Self::follow_layout),
         ];
+        let files: Entity<FilesPanel> = cx.new(|cx| FilesPanel::new(model.clone(), cx));
+        let viewer: Entity<ViewerPanel> = cx.new(|_| ViewerPanel::new(model.clone()));
         let mut view: Self = Self {
             log: cx.new(|cx| LogPanel::new(model.clone(), window, cx)),
             branches: cx.new(|cx| BranchesPanel::new(model.clone(), window, cx)),
             details: cx.new(|cx| DetailsPanel::new(model.clone(), cx)),
             commit: cx.new(|cx| CommitPanel::new(model.clone(), window, cx)),
-            files: cx.new(|cx| FilesPanel::new(model.clone(), cx)),
-            viewer: cx.new(|_| ViewerPanel::new(model.clone())),
+            status: cx.new(|cx| StatusBar::new(model.clone(), files.clone(), viewer.clone(), cx)),
+            files,
+            viewer,
+            presences: Default::default(),
             model,
             resize: None,
             is_moving: false,
@@ -206,7 +213,6 @@ impl RepoView {
                 .w(px(RAIL_WIDTH))
                 .h_full()
                 .px(px(3.))
-                .pb(px(GAP))
                 .gap(px(GAP))
                 .when(is_empty, |rail| {
                     let rail: Div = rail.absolute().top_0().bg(rgb(WINDOW)).occlude();
@@ -227,6 +233,7 @@ impl RepoView {
         let layout: &Layout = layout(cx);
         let branches: Option<f32> = layout.has_branches.then_some(layout.branches_share);
         let details: f32 = layout.details_share;
+        self.details.update(cx, |panel, _| panel.height = height * details);
         let row = |share: f32| div().flex_none().w_full().h(relative(share)).overflow_hidden().border_color(rgb(BORDER));
         let handle = |top: f32, handle: gpui::Stateful<Div>| {
             div().absolute().left_0().right_0().top(px(top - GAP / 2.)).child(handle)
@@ -255,6 +262,7 @@ impl RepoView {
         let Some((branches, details)) = widths else {
             return self.render_history_column(height, cx);
         };
+        self.details.update(cx, |panel, _| panel.height = height - f32::from(TOOLBAR_HEIGHT));
         let column = |width: f32| div().flex_none().h_full().w(px(width)).overflow_hidden();
         // borders are one pixel wide, what moves them lies over the content
         let handle = |left: f32, handle: gpui::Stateful<Div>| {
@@ -277,19 +285,32 @@ impl RepoView {
         div().flex().flex_col().size_full().child(panel_header("History")).child(content).into_any_element()
     }
 
-    fn render_panel(&self, panel: Panel, width: f32, height: f32, cx: &mut Context<Self>) -> Div {
+    fn render_panel(&self, panel: Panel, width: f32, height: f32, window: &Window, cx: &mut Context<Self>) -> Div {
         if panel == Panel::Changes {
-            self.commit.update(cx, |commit, _| commit.width = width);
+            self.commit.update(cx, |commit, _| commit.size = size(width, height));
         }
-        island().child(match panel {
-            Panel::Files => self.files.clone().into_any_element(),
-            Panel::Changes => self.commit.clone().into_any_element(),
-            Panel::History => self.render_history(width, height, cx),
-        })
+        let presence: Presence = self.presences[panel as usize];
+        let hide = icon_button(gpui::SharedString::from(format!("hide-{panel:?}")), "minus", "Hide", true)
+            .absolute()
+            .top(px(6.))
+            .right(px(6.))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.presences[panel as usize] = Presence::default();
+                update_layout(cx, |layout| layout.set_open(panel, false));
+            }));
+        island()
+            .relative()
+            .child(match panel {
+                Panel::Files => self.files.clone().into_any_element(),
+                Panel::Changes => self.commit.clone().into_any_element(),
+                Panel::History => self.render_history(width, height, cx),
+            })
+            .children(presence.reveal(hide, window))
+            .child(presence.watch(cx.weak_entity(), move |this: &mut Self| &mut this.presences[panel as usize]))
     }
 
     /// Open files in the middle, columns on their sides, and a panel under all of them.
-    fn render_panels(&self, available: f32, height: f32, cx: &mut Context<Self>) -> AnyElement {
+    fn render_panels(&self, available: f32, height: f32, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let [left, bottom, right] = Zone::ALL.map(|zone| layout(cx).shown_in(zone));
         let (left_width, right_width): (f32, f32) = layout::column_widths(layout(cx), available);
         let share: f32 = layout(cx).bottom_share;
@@ -298,7 +319,7 @@ impl RepoView {
         if let Some(panel) = left {
             let divider: Divider = Divider::Zone(Zone::LeftTop);
             row = row
-                .child(div().flex_none().h_full().w(px(left_width)).child(self.render_panel(panel, left_width, column_height, cx)))
+                .child(div().flex_none().h_full().w(px(left_width)).child(self.render_panel(panel, left_width, column_height, window, cx)))
                 .child(layout::divider(divider, left_width, 1., cx, Self::begin_resize).flex_none());
         }
         row = row.child(div().flex_1().min_w_0().h_full().child(island().child(self.viewer.clone())));
@@ -306,14 +327,14 @@ impl RepoView {
             let divider: Divider = Divider::Zone(Zone::RightTop);
             row = row
                 .child(layout::divider(divider, right_width, 1., cx, Self::begin_resize).flex_none())
-                .child(div().flex_none().h_full().w(px(right_width)).child(self.render_panel(panel, right_width, column_height, cx)));
+                .child(div().flex_none().h_full().w(px(right_width)).child(self.render_panel(panel, right_width, column_height, window, cx)));
         }
         let mut stack: Div = div().flex().flex_col().size_full().child(row);
         if let Some(panel) = bottom {
             let divider: Divider = Divider::Zone(Zone::LeftBottom);
             stack = stack
                 .child(layout::divider(divider, share, height, cx, Self::begin_resize).flex_none())
-                .child(div().flex_none().w_full().h(relative(share)).child(self.render_panel(panel, available, height * share, cx)));
+                .child(div().flex_none().w_full().h(relative(share)).child(self.render_panel(panel, available, height * share, window, cx)));
         }
         stack.into_any_element()
     }
@@ -348,13 +369,25 @@ impl Render for RepoView {
         let side = |has_buttons: bool| if has_buttons { RAIL_WIDTH } else { GAP };
         let (left_side, right_side): (f32, f32) = (side(has_left), side(has_right));
         let available: f32 = f32::from(viewport.width) - left_side - right_side;
-        let height: f32 = f32::from(viewport.height) - TITLE_BAR_HEIGHT - GAP;
+        let height: f32 = f32::from(viewport.height) - f32::from(TITLE_BAR_HEIGHT + STATUS_BAR_HEIGHT);
         let rail: Option<AnyElement> = self.render_rail(&LEFT, cx);
         let (rail, floating): (Option<AnyElement>, Option<AnyElement>) =
             if has_left { (rail, None) } else { (None, rail) };
-        div()
+        let row: Div = div()
             .relative()
             .flex()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .when(!has_left, |view| view.pl(px(GAP)))
+            .when(!has_right, |view| view.pr(px(GAP)))
+            .children(rail)
+            .child(div().flex_1().min_w_0().h_full().child(self.render_panels(available, height, window, cx)))
+            .children(floating)
+            .children(self.render_rail(&RIGHT, cx));
+        div()
+            .flex()
+            .flex_col()
             .size_full()
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key))
@@ -363,11 +396,7 @@ impl Render for RepoView {
                     resize.follow(event, cx);
                 }
             }))
-            .when(!has_left, |view| view.pl(px(GAP)))
-            .when(!has_right, |view| view.pr(px(GAP)))
-            .children(rail)
-            .child(div().flex_1().min_w_0().h_full().pb(px(GAP)).child(self.render_panels(available, height, cx)))
-            .children(floating)
-            .children(self.render_rail(&RIGHT, cx))
+            .child(row)
+            .child(self.status.clone())
     }
 }

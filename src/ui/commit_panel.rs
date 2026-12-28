@@ -13,14 +13,13 @@ use super::widgets::{
 use anyhow::Result;
 use gpui::{
     AnyElement, App, AppContext as _, ClickEvent, Context, Div, DragMoveEvent, Entity, InteractiveElement as _, IntoElement, MouseButton,
-    MouseDownEvent, ParentElement as _, Render, Stateful, StatefulInteractiveElement as _, Styled as _, Subscription, Task,
+    MouseDownEvent, ParentElement as _, Render, Size, Stateful, StatefulInteractiveElement as _, Styled as _, Subscription, Task,
     UniformListScrollHandle, Window, div, prelude::FluentBuilder as _, px, relative, rgb, uniform_list,
 };
 use gpui_component::button::ButtonVariants as _;
 use gpui_component::input::{InputEvent, Textarea, TextareaState};
 use gpui_component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
 use gpui_component::scroll::Scrollbar;
-use gpui_component::tooltip::Tooltip;
 use gpui_component::Disableable as _;
 use mx_git_viewer::changelists::{self, Changelist, Edit, ListedChange, Source};
 use mx_git_viewer::git::command::{self, CommitRequest, Side};
@@ -31,6 +30,8 @@ use rustc_hash::FxHashSet;
 use std::cmp::Ordering;
 use std::ops::Range;
 use std::path::Path;
+
+const FORM_MIN_HEIGHT: f32 = 120.;
 
 #[derive(Clone, Debug)]
 enum Row {
@@ -65,10 +66,8 @@ pub struct CommitPanel {
     context: Option<MenuTarget>,
     /// Grouping the rows were made with.
     was_flat: bool,
-    is_amend: bool,
-    draft: String,
-    /// Width of the panel, given by the one that places it.
-    pub width: f32,
+    /// Size of the panel, given by the one that places it.
+    pub size: Size<f32>,
     resize: Option<Resize>,
     scroll: UniformListScrollHandle,
     _subscriptions: Vec<Subscription>,
@@ -104,9 +103,7 @@ impl CommitPanel {
             anchor: None,
             context: None,
             was_flat: false,
-            is_amend: false,
-            draft: String::new(),
-            width: 0.,
+            size: Size::default(),
             resize: None,
             scroll: UniformListScrollHandle::new(),
             _subscriptions: subscriptions,
@@ -185,15 +182,13 @@ impl CommitPanel {
             .into_iter()
             .map(|change| (change.clone(), model.inclusion(&change.path).clone()))
             .collect();
-        if message.is_empty() || (changes.is_empty() && !self.is_amend) || has_conflicts(model) { return; }
-        let is_amend: bool = self.is_amend;
+        if message.is_empty() || changes.is_empty() || has_conflicts(model) { return; }
         let is_merging: bool = model.status.operation.is_some();
         let count: usize = changes.len();
         let committed: Vec<(FileChange, Inclusion)> = changes.clone();
         let job = move |workdir: &Path| -> Result<()> {
             let mut request: CommitRequest<'_> = CommitRequest {
                 message: &message,
-                amend: is_amend,
                 paths: Vec::new(),
                 untracked: Vec::new(),
                 partial: Vec::new(),
@@ -216,37 +211,12 @@ impl CommitPanel {
         cx.spawn_in(window, async move |this, cx| {
             if !task.await { return; }
             let _ = this.update_in(cx, |this, window, cx| {
-                this.is_amend = false;
                 this.model.update(cx, |model, cx| model.forget_committed(&committed, cx));
-                this.draft.clear();
                 this.message.update(cx, |message, cx| message.set_value("", window, cx));
                 if then_push {
                     this.model.update(cx, |model, cx| model.push(cx));
                 }
                 cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    fn toggle_amend(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.is_amend = !self.is_amend;
-        cx.notify();
-        if !self.is_amend {
-            let draft: String = std::mem::take(&mut self.draft);
-            self.message.update(cx, |message, cx| message.set_value(draft, window, cx));
-            return;
-        }
-        self.draft = self.message.read(cx).value().to_string();
-        let workdir: std::path::PathBuf = self.model.read(cx).workdir.clone();
-        let read = cx.background_executor().spawn(async move { command::read(&workdir, &["log", "-1", "--format=%B"]) });
-        cx.spawn_in(window, async move |this, cx| {
-            let Ok(last) = read.await else { return };
-            let last: String = String::from_utf8_lossy(&last).trim().to_owned();
-            let _ = this.update_in(cx, |this, window, cx| {
-                if this.is_amend {
-                    this.message.update(cx, |message, cx| message.set_value(last, window, cx));
-                }
             });
         })
         .detach();
@@ -834,7 +804,7 @@ impl Render for CommitPanel {
         let is_clean: bool = model.has_status && model.status.changes.is_empty();
         let has_message: bool = !self.message.read(cx).value().trim().is_empty();
         let has_conflicts: bool = has_conflicts(model);
-        let can_commit: bool = !has_conflicts && has_message && (included > 0 || self.is_amend) && !is_busy;
+        let can_commit: bool = !has_conflicts && has_message && included > 0 && !is_busy;
         let source: Source = model.changelists.source;
         let pending: usize = model.changelists.pending;
         let link_color: u32 = match source {
@@ -922,7 +892,7 @@ impl Render for CommitPanel {
             .when(source != Source::Own, |view| {
                 let text: String = match (source, pending) {
                     (Source::Linked, _) => {
-                        format!("Changelists and picked lines are live with {}", ide.unwrap_or_default())
+                        format!("Changelists and checked files are live with {}", ide.unwrap_or_default())
                     }
                     (Source::IdeOpen, 0) => "Changelists follow your open JetBrains IDE".into(),
                     (Source::IdeOpen, _) => {
@@ -944,39 +914,25 @@ impl Render for CommitPanel {
                         .child(div().flex_1().min_w_0().child(text)),
                 )
             });
-        let share: f32 = layout(cx).message_share;
+        let Size { width, height } = self.size;
+        let height: f32 = height - f32::from(TOOLBAR_HEIGHT);
+        let share: f32 = match is_wide {
+            true => layout(cx).message_share,
+            // buttons and a few lines always fit
+            false => layout(cx).message_height_share.max(FORM_MIN_HEIGHT / height.max(1.)).min(1.),
+        };
         let form: Div = div()
             .flex()
             .flex_col()
             .flex_none()
             .map(|form| match is_wide {
                 true => form.w(relative(share)).h_full().border_l_1(),
-                false => form.w_full().h(relative(0.36)).min_h(px(180.)).border_t_1(),
+                false => form.w_full().h(relative(share)).border_t_1(),
             })
             .border_color(rgb(BORDER))
             .px(px(14.))
             .py(px(10.))
             .gap(px(10.))
-            .child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap(px(8.))
-                    .child(
-                        div()
-                            .id("amend")
-                            .flex()
-                            .items_center()
-                            .gap(px(8.))
-                            .child(checkbox("amend-box", self.is_amend, false))
-                            .child("Amend")
-                            .tooltip(|window, cx| {
-                                Tooltip::new("Replace the last commit instead of adding a new one").build(window, cx)
-                            })
-                            .on_click(cx.listener(|this, _, window, cx| this.toggle_amend(window, cx))),
-                    ),
-            )
             .child(
                 div()
                     .flex_1()
@@ -997,7 +953,7 @@ impl Render for CommitPanel {
                     .items_center()
                     .gap(px(8.))
                     .child(
-                        button("commit", if self.is_amend { "Amend Commit" } else { "Commit" })
+                        button("commit", "Commit")
                             .primary()
                             .disabled(!can_commit)
                             .on_click(cx.listener(|this, _, window, cx| this.commit(false, window, cx))),
@@ -1013,12 +969,14 @@ impl Render for CommitPanel {
                         bar.child(div().text_color(rgb(TEXT_FAINT)).child(count_label(included)))
                     }),
             );
-        let width: f32 = self.width;
-        let resizer: Option<Div> = is_wide.then(|| {
-            let begin = |this: &mut Self, resize: Resize| this.resize = Some(resize);
+        let begin = |this: &mut Self, resize: Resize| this.resize = Some(resize);
+        let resizer: Div = if is_wide {
             let divider: Stateful<Div> = layout::divider(Divider::Message, share, width, cx, begin);
             div().absolute().top_0().bottom_0().left(px(width * (1. - share) - GAP / 2.)).child(divider)
-        });
+        } else {
+            let divider: Stateful<Div> = layout::divider(Divider::MessageBelow, share, height, cx, begin);
+            div().absolute().left_0().right_0().top(px(height * (1. - share) - GAP / 2.)).child(divider)
+        };
         let body: Stateful<Div> = div()
             .id("commit-panel")
             .flex()
@@ -1038,7 +996,7 @@ impl Render for CommitPanel {
                 .when(!is_wide, |body| body.flex_col())
                 .child(files)
                 .child(form)
-                .children(resizer),
+                .child(resizer),
         )
     }
 }

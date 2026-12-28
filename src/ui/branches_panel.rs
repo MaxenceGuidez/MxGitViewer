@@ -1,9 +1,9 @@
 use super::model::{RepoModel, push_branch};
 use super::prompt::{self, Prompt};
 use super::theme::*;
-use super::widgets::{chevron, icon, icon_button, search_field, toolbar};
+use super::widgets::{chevron, copy, icon, icon_button, search_field, toolbar};
 use gpui::{
-    AnyElement, App, AppContext as _, ClickEvent, ClipboardItem, Context, Entity, InteractiveElement as _, IntoElement, MouseButton,
+    AnyElement, App, AppContext as _, ClickEvent, Context, Entity, InteractiveElement as _, IntoElement, MouseButton,
     ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
     UniformListScrollHandle, Window, div, prelude::FluentBuilder as _, px, rgb, uniform_list,
 };
@@ -363,8 +363,8 @@ fn reference_menu(menu: PopupMenu, model: &Entity<RepoModel>, kind: RefKind, nam
         };
     }
     let copied: String = name.to_owned();
-    menu.separator().item(PopupMenuItem::new("Copy Name").on_click(move |_, _, cx| {
-        cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()));
+    menu.separator().item(PopupMenuItem::new("Copy Name").on_click(move |_, window, cx| {
+        copy(copied.clone(), "Name", window, cx);
     }))
 }
 

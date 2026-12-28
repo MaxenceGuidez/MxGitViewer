@@ -10,7 +10,7 @@ windows, without opening a project in an IDE.
 - Commit details with changed files, as a tree or a flat list
 - Side-by-side diff with syntax highlighting and word-level changes
 - Commit of whole files, blocks of changes or single lines
-- Changelists that can be dragged in any order, amend, commit and push, rollback and stash
+- Changelists that can be dragged in any order, commit and push, rollback and stash
 - Files of the working directory, as a tree or a flat list, colored by Git status, with or without the hidden ones
 - One dialog to select files and directories, with a search: to find files, roll back, move to a changelist or filter the
   history
@@ -19,13 +19,16 @@ windows, without opening a project in an IDE.
 - Changelists shared with JetBrains IDEs through `.idea/workspace.xml`, or live with a plugin
 - Branches, tags and stashes: checkout, create, rename, delete, merge, rebase
 - Cherry-pick, revert, reset, fetch, pull and push
+- Remotes checked in the background, so that the commits to pull and to push are always up to date
 - Conflicts: accept yours or theirs, mark as resolved, continue or abort
-- Appearance settings: repositories as tabs or as a dropdown, Git actions in the center or on the right
+- Status bar with the path of the open file, and whatever is running
+- Appearance settings: repositories as tabs or as a dropdown, Git actions in the center or on the right, open panels
+  and their sizes the same everywhere or own to each repository
 - Settings with the versions of Git for Windows: what is installed, what is new, release notes and installation
 - Settings that go back to defaults, or an application that starts over from nothing, in one click
 - Several repositories in tabs, opened or cloned, refreshed automatically when files change
-- One arrangement for every repository, like JetBrains IDEs: drag the button of a panel to the top left, the bottom
-  left or the top right to open it there. Each place shows one panel at a time
+- Panels placed like in JetBrains IDEs: drag the button of a panel to the top left, the bottom left or the top right.
+  Each place shows one panel at a time, and every border can be dragged
 
 ## Shortcuts
 
@@ -47,6 +50,13 @@ windows, without opening a project in an IDE.
 Open a changed file from the **Changes** panel. The column between both versions has a box for each block of changes
 and one for each line; `Shift+click` applies to every line in between. Lines left out stay in the working tree, and out
 of the next commit until they are picked. Lines edited after being picked must be picked again.
+
+## Remotes
+
+The remotes of the repository on screen are fetched when it is opened or shown again, when the window comes back to the
+front, then every minute. That becomes every five minutes while another window is in use, and nothing while this one is
+minimized. A remote that does not answer is asked less and less often. This never asks for a password: the **Fetch**
+button does. Its tooltip tells when the remotes were checked for the last time.
 
 ## Git updates
 
@@ -71,8 +81,8 @@ MxGitViewer reach it once the project is closed. The **Changes** panel shows whe
 
 ### Live link
 
-With the plugin of `jetbrains-plugin`, nothing waits: changelists and the lines picked for the next commit are the same
-on both sides as soon as they change. It works in JetBrains IDEs since 2026.3, without network, and only looks at
+With the plugin of `jetbrains-plugin`, nothing waits: changelists, and the files and lines checked for the next commit,
+are the same on both sides as soon as they change. It works in JetBrains IDEs since 2026.3, without network, and only looks at
 repositories opened in MxGitViewer.
 
 ```powershell
@@ -83,4 +93,8 @@ This uses the compiler and the libraries of an installed IDE, WebStorm unless `-
 Then, in the IDE: **Settings > Plugins > gear > Install Plugin from Disk**, and pick
 `jetbrains-plugin\build\mx-git-viewer-link.zip`.
 
-Two things stay apart: the box of a whole file that is not open in the IDE, and the order of the changelists.
+An IDE checks no file by default, whereas MxGitViewer checks those of the active changelist. While both are linked, the
+IDE decides, except for the files that were already checked by hand in MxGitViewer when the IDE opened.
+
+Only the order of the changelists stays apart. In an IDE that uses the staging area or the commit dialog in place of the
+**Commit** tool window, the boxes of whole files stay apart too.

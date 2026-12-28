@@ -3,7 +3,7 @@ use gpui::{
     App, AppContext as _, BorrowAppContext as _, Context, Div, DragMoveEvent, Global, InteractiveElement as _, IntoElement, MouseButton,
     MouseDownEvent, Pixels, Point, Render, Stateful, StatefulInteractiveElement as _, Styled as _, Window, div, px, rgb,
 };
-use mx_git_viewer::settings::{Layout, Zone};
+use mx_git_viewer::settings::{Appearance, Layout, Zone};
 
 /// Space between two panels, which is also what moves their border.
 pub const GAP: f32 = 6.;
@@ -13,17 +13,28 @@ const LOG_MIN_WIDTH: f32 = 340.;
 /// Under this, branches go above the log and the details of a commit below.
 const HISTORY_MIN_WIDTH: f32 = 620.;
 
-/// Layout shared by every repository, so that switching between them moves nothing.
-pub struct SharedLayout(pub Layout);
+/// Arrangement on screen, the one of the repository in front when they have their own.
+pub struct SharedLayout {
+    pub layout: Layout,
+    pub appearance: Appearance,
+}
 
 impl Global for SharedLayout {}
 
 pub fn layout(cx: &App) -> &Layout {
-    &cx.global::<SharedLayout>().0
+    &cx.global::<SharedLayout>().layout
+}
+
+pub fn appearance(cx: &App) -> Appearance {
+    cx.global::<SharedLayout>().appearance
 }
 
 pub fn update_layout(cx: &mut App, update: impl FnOnce(&mut Layout)) {
-    cx.update_global::<SharedLayout, ()>(|shared, _| update(&mut shared.0));
+    cx.update_global::<SharedLayout, ()>(|shared, _| update(&mut shared.layout));
+}
+
+pub fn update_appearance(cx: &mut App, update: impl FnOnce(&mut Appearance)) {
+    cx.update_global::<SharedLayout, ()>(|shared, _| update(&mut shared.appearance));
 }
 
 /// Border that can be dragged.
@@ -38,6 +49,10 @@ pub enum Divider {
     DetailsBelow,
     /// Between the changes and the commit message on their right.
     Message,
+    /// Same one with the message under the changes.
+    MessageBelow,
+    /// Between the files of a commit and its message.
+    Information,
 }
 
 impl Divider {
@@ -56,6 +71,8 @@ impl Divider {
             Self::BranchesAbove => layout.branches_share = (start + part.y).clamp(0.1, 0.45),
             Self::DetailsBelow => layout.details_share = (start - part.y).clamp(0.1, 0.5),
             Self::Message => layout.message_share = (start - part.x).clamp(0.2, 0.75),
+            Self::MessageBelow => layout.message_height_share = (start - part.y).clamp(0.1, 0.85),
+            Self::Information => layout.information_share = (start - part.y).clamp(0.1, 0.85),
         }
     }
 }
@@ -104,7 +121,11 @@ pub fn divider<T: 'static>(
         .on_drag(DraggedDivider(divider), move |_, _, _, cx| cx.new(|_| DraggedDivider(divider)))
         .hover(|style| style.bg(rgb(CONTROL_BORDER)));
     match divider {
-        Divider::Zone(Zone::LeftBottom) | Divider::BranchesAbove | Divider::DetailsBelow => handle.h(px(GAP)).w_full().cursor_row_resize(),
+        Divider::Zone(Zone::LeftBottom)
+        | Divider::BranchesAbove
+        | Divider::DetailsBelow
+        | Divider::MessageBelow
+        | Divider::Information => handle.h(px(GAP)).w_full().cursor_row_resize(),
         _ => handle.w(px(GAP)).h_full().cursor_col_resize(),
     }
 }
@@ -136,6 +157,8 @@ mod tests {
         let mut layout: Layout = Layout::default();
         assert_eq!(column_widths(&layout, 1500.), (350., 0.));
         layout.move_panel(Panel::History, Zone::RightTop, None);
+        assert_eq!(column_widths(&layout, 1500.), (350., 0.));
+        layout.set_open(Panel::History, true);
         assert_eq!(column_widths(&layout, 1500.), (350., 350.));
         assert_eq!(column_widths(&layout, 670.), (175., 175.));
         assert_eq!(history_widths(&layout, 1000.), Some((210., 290.)));
@@ -155,5 +178,8 @@ mod tests {
         Divider::DetailsBelow.apply(&mut layout, 0.4, moved, 900.);
         Divider::Message.apply(&mut layout, 0.4, moved, 300.);
         assert_eq!((layout.branches_share, layout.details_share, layout.message_share), (0.35, 0.3, 0.3));
+        Divider::MessageBelow.apply(&mut layout, 0.4, moved, 900.);
+        Divider::Information.apply(&mut layout, 0.15, moved, 900.);
+        assert_eq!((layout.message_height_share, layout.information_share), (0.3, 0.1));
     }
 }

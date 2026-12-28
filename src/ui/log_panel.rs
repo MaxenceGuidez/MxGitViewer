@@ -6,9 +6,9 @@ use super::model::{Document, ModelEvent, RepoModel};
 use super::prompt::{self, Prompt};
 use super::theme::*;
 use super::time;
-use super::widgets::{empty_state, icon, icon_button, menu_button, search_field, separator, toggle_button, toolbar};
+use super::widgets::{close_button, copy, empty_state, icon, icon_button, menu_button, search_field, separator, toggle_button, toolbar};
 use gpui::{
-    AnyElement, App, AppContext as _, ClipboardItem, Context, Div, Entity, FocusHandle, Focusable, InteractiveElement as _, IntoElement,
+    AnyElement, App, AppContext as _, Context, Div, Entity, FocusHandle, Focusable, InteractiveElement as _, IntoElement,
     KeyDownEvent, MouseButton, MouseDownEvent, ParentElement as _, Render, ScrollStrategy, SharedString, Stateful,
     StatefulInteractiveElement as _, Styled as _, Subscription, UniformListScrollHandle, Window, div,
     prelude::FluentBuilder as _, px, rgb, uniform_list,
@@ -151,8 +151,27 @@ impl LogPanel {
         cx.stop_propagation();
     }
 
-    fn filter_button(&self, id: &'static str, label: impl Into<SharedString>, is_active: bool) -> Button {
+    /// Opens the choices of a filter. Once one is made, the arrow is replaced by a cross that clears it.
+    fn filter_button(
+        &self,
+        id: &'static str,
+        label: impl Into<SharedString>,
+        is_active: bool,
+        clear: fn(&mut Self, &mut Context<Self>),
+        cx: &mut Context<Self>,
+    ) -> Button {
         let color: u32 = if is_active { LINK } else { TEXT_DIM };
+        let end: AnyElement = if is_active {
+            close_button((id, 0_usize))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    clear(this, cx);
+                }))
+                .into_any_element()
+        } else {
+            icon("chevron-down", px(12.), rgb(color)).into_any_element()
+        };
         menu_button(
             id,
             div()
@@ -162,7 +181,7 @@ impl LogPanel {
                 .text_size(FONT_SIZE)
                 .text_color(rgb(color))
                 .child(div().max_w(px(140.)).truncate().child(label.into()))
-                .child(icon("chevron-down", px(12.), rgb(color))),
+                .child(end),
         )
     }
 
@@ -170,7 +189,11 @@ impl LogPanel {
         let model: Entity<RepoModel> = self.model.clone();
         let scope: &Scope = &model.read(cx).scope;
         let label: String = if scope.branches.is_empty() { "Branch".into() } else { scope.branches.join(", ") };
-        self.filter_button("filter-branch", label, !scope.branches.is_empty()).dropdown_menu(move |menu, _, cx| {
+        let is_active: bool = !scope.branches.is_empty();
+        let clear = |this: &mut Self, cx: &mut Context<Self>| {
+            this.model.update(cx, |model, cx| model.set_scope(Scope::default(), cx));
+        };
+        self.filter_button("filter-branch", label, is_active, clear, cx).dropdown_menu(move |menu, _, cx| {
             let current: Vec<String> = model.read(cx).scope.branches.clone();
             let snapshot: Snapshot = model.read(cx).snapshot.clone();
             let entry = |label: String, branches: Vec<String>| {
@@ -197,7 +220,9 @@ impl LogPanel {
         let model: Entity<RepoModel> = self.model.clone();
         let author: Option<String> = model.read(cx).filter.author.clone();
         let is_active: bool = author.is_some();
-        self.filter_button("filter-user", author.unwrap_or_else(|| "User".into()), is_active).dropdown_menu(move |menu, _, cx| {
+        let clear = |this: &mut Self, cx: &mut Context<Self>| this.update_filter(cx, |filter| filter.author = None);
+        let label: String = author.unwrap_or_else(|| "User".into());
+        self.filter_button("filter-user", label, is_active, clear, cx).dropdown_menu(move |menu, _, cx| {
             let current: Option<String> = model.read(cx).filter.author.clone();
             let entry = |label: String, author: Option<String>| {
                 let model: Entity<RepoModel> = model.clone();
@@ -223,7 +248,11 @@ impl LogPanel {
             [("Last 24 hours", DAY), ("Last 7 days", 7 * DAY), ("Last 30 days", 30 * DAY), ("Last year", 365 * DAY)];
         let panel: Entity<Self> = cx.entity();
         let label: Option<&'static str> = self.since_label;
-        self.filter_button("filter-date", label.unwrap_or("Date"), label.is_some()).dropdown_menu(move |menu, _, _| {
+        let clear = |this: &mut Self, cx: &mut Context<Self>| {
+            this.since_label = None;
+            this.update_filter(cx, |filter| filter.since = None);
+        };
+        self.filter_button("filter-date", label.unwrap_or("Date"), label.is_some(), clear, cx).dropdown_menu(move |menu, _, _| {
             let entry = |text: &'static str, choice: Option<(&'static str, i64)>| {
                 let panel: Entity<Self> = panel.clone();
                 PopupMenuItem::new(text).checked(label == choice.map(|(label, _)| label)).on_click(move |_, _, cx| {
@@ -248,7 +277,8 @@ impl LogPanel {
             paths => format!("{} paths", paths.len()),
         };
         let model: Entity<RepoModel> = self.model.clone();
-        self.filter_button("filter-path", label, !paths.is_empty()).dropdown_menu(move |menu, _, _| {
+        let clear = |this: &mut Self, cx: &mut Context<Self>| filter_paths(&this.model, Vec::new(), cx);
+        self.filter_button("filter-path", label, !paths.is_empty(), clear, cx).dropdown_menu(move |menu, _, _| {
             let everything: PopupMenuItem = {
                 let model: Entity<RepoModel> = model.clone();
                 PopupMenuItem::new("All paths")
@@ -295,7 +325,7 @@ impl LogPanel {
         let bar: Div = toolbar()
             .overflow_hidden()
             .child(
-                toggle_button("toggle-branches", "panel-left", "Branches", layout(cx).has_branches)
+                toggle_button("toggle-branches", if is_narrow { "panel-top" } else { "panel-left" }, "Branches", layout(cx).has_branches)
                     .on_click(|_, _, cx| update_layout(cx, |layout| layout.has_branches = !layout.has_branches)),
             )
             .child(
@@ -561,8 +591,8 @@ fn commit_menu(menu: PopupMenu, model: &Entity<RepoModel>, cx: &App) -> PopupMen
     let copied: String = hash.clone();
     let revert: Vec<&str> =
         if is_merge { vec!["revert", "--no-edit", "-m", "1", &hash] } else { vec!["revert", "--no-edit", &hash] };
-    menu.item(PopupMenuItem::new("Copy Revision Number").on_click(move |_, _, cx| {
-        cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()));
+    menu.item(PopupMenuItem::new("Copy Revision Number").on_click(move |_, window, cx| {
+        copy(copied.clone(), "Revision number", window, cx);
     }))
     .separator()
     .item(git("Cherry-Pick", "Cherry-picking…", &["cherry-pick", &hash]))
@@ -590,8 +620,8 @@ impl Render for LogPanel {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let model: &RepoModel = self.model.read(cx);
         let count: usize = model.row_count();
-        let is_complete: bool = model.snapshot.complete;
-        let is_reading_paths: bool = model.is_reading_paths();
+        // the status bar tells
+        let is_loading: bool = !model.snapshot.complete || model.is_reading_paths();
         let decoration: GraphDecoration = GraphDecoration {
             snapshot: model.snapshot.clone(),
             filtered: model.rows.clone(),
@@ -613,12 +643,7 @@ impl Render for LogPanel {
                     .on_key_down(cx.listener(Self::on_key))
                     .map(|list| {
                         if count == 0 {
-                            let message: &str = match is_complete {
-                                true if is_reading_paths => "Looking for commits…",
-                                true => "No commits to show",
-                                false => "Loading history…",
-                            };
-                            return list.child(empty_state(message));
+                            return list.when(!is_loading, |list| list.child(empty_state("No commits to show")));
                         }
                         list.child(
                             uniform_list("commits", count, cx.processor(Self::render_rows))

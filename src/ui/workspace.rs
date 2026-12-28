@@ -1,7 +1,7 @@
 use super::branch_picker::BranchPicker;
 use super::clone_dialog::CloneDialog;
 use super::git_updates::GitUpdates;
-use super::layout::{SharedLayout, layout, update_layout};
+use super::layout::{SharedLayout, appearance, layout, update_appearance, update_layout};
 use super::model::RepoModel;
 use super::repo_view::RepoView;
 use super::settings_dialog::{SettingsDialog, notice_dot};
@@ -9,7 +9,7 @@ use super::theme::*;
 use super::widgets::{button, close_button, dragged_label, icon, icon_button, menu_button, notify};
 use anyhow::Result;
 use gpui::{
-    AnyElement, App, AppContext as _, ClickEvent, Context, DismissEvent, Div, Entity, Focusable as _, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
+    AnyElement, AppContext as _, ClickEvent, Context, DismissEvent, Div, Entity, Focusable as _, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
     PathPromptOptions, Render, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Subscription, Task,
     Window, WindowBounds, div, prelude::FluentBuilder as _, px, rgb,
 };
@@ -17,9 +17,9 @@ use gpui_component::button::ButtonVariants as _;
 use gpui_component::popover::Popover;
 use gpui_component::tooltip::Tooltip;
 use gpui_component::TitleBar;
-use mx_git_viewer::settings::{ActionsPlace, Layout, RepositorySwitcher, Settings};
+use mx_git_viewer::settings::{ActionsPlace, Appearance, Layout, RepositorySwitcher, Settings};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const SAVE_DELAY: Duration = Duration::from_millis(500);
 
@@ -69,11 +69,13 @@ impl Workspace {
             cx.observe_global::<SharedLayout>(Self::keep_layout),
             cx.observe_window_activation(window, |this, window, cx| {
                 let is_active: bool = window.is_window_active();
-                this.set_active_visible(is_active, cx);
+                this.set_active_visible(window.is_visible(), cx);
+                this.set_active_focused(is_active, cx);
                 if !is_active {
                     this.save(window);
                 }
             }),
+            cx.observe_window_visibility(window, |this, _, window, cx| this.set_active_visible(window.is_visible(), cx)),
             cx.on_release(|this, _| {
                 let _ = this.settings.save();
             }),
@@ -99,7 +101,11 @@ impl Workspace {
 
     /// Saves the layout once it stops changing.
     fn keep_layout(&mut self, cx: &mut Context<Self>) {
-        self.settings.layout = layout(cx).clone();
+        let (layout, appearance): (Layout, Appearance) = (layout(cx).clone(), appearance(cx));
+        self.list_open();
+        self.settings.set_appearance(appearance, &layout);
+        let repository: Option<&Path> = self.tabs.get(self.active).map(|tab| tab.path.as_path());
+        self.settings.keep_layout(repository, &layout);
         cx.notify();
         self.save_task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(SAVE_DELAY).await;
@@ -117,15 +123,25 @@ impl Workspace {
         self.remember_tabs();
     }
 
-    fn remember_tabs(&mut self) {
+    fn list_open(&mut self) {
         self.settings.open = self.tabs.iter().map(|tab| tab.path.clone()).collect();
         self.settings.active = self.active;
+    }
+
+    fn remember_tabs(&mut self) {
+        self.list_open();
         let _ = self.settings.save();
     }
 
     fn set_active_visible(&self, is_visible: bool, cx: &mut Context<Self>) {
         if let Some(view) = self.active_view() {
             view.read(cx).model.clone().update(cx, |model, cx| model.set_visible(is_visible, cx));
+        }
+    }
+
+    fn set_active_focused(&self, is_focused: bool, cx: &mut Context<Self>) {
+        if let Some(view) = self.active_view() {
+            view.read(cx).model.clone().update(cx, |model, cx| model.set_focused(is_focused, cx));
         }
     }
 
@@ -160,7 +176,14 @@ impl Workspace {
                 notify(format!("{error:#}"), true, window, cx);
             }
         }
+        if let Some(tab) = self.tabs.get(self.active) {
+            let own: Layout = self.settings.layout_of(&tab.path);
+            if own != *layout(cx) {
+                update_layout(cx, |layout| *layout = own);
+            }
+        }
         self.set_active_visible(true, cx);
+        self.set_active_focused(window.is_window_active(), cx);
         if let Some(view) = self.active_view() {
             view.focus_handle(cx).focus(window, cx);
         }
@@ -203,7 +226,7 @@ impl Workspace {
         // next to the repository used last
         let parent: PathBuf = self
             .settings
-            .recent
+            .known
             .first()
             .and_then(|path| path.parent())
             .map(Path::to_owned)
@@ -275,10 +298,11 @@ impl Workspace {
 
     /// Starts over, as if the application had never been opened.
     fn erase(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let mut repositories: Vec<PathBuf> = self.settings.recent.clone();
+        let mut repositories: Vec<PathBuf> = self.settings.known.clone();
         repositories.extend(self.tabs.drain(..).map(|tab| tab.path));
         self.settings = Settings::default();
         self.activate(0, window, cx);
+        update_appearance(cx, |appearance| *appearance = Appearance::default());
         update_layout(cx, |layout| *layout = Layout::default());
         let work: Task<Result<()>> = cx.background_executor().spawn(async move { Settings::erase(&repositories) });
         cx.spawn_in(window, async move |_, cx| {
@@ -289,12 +313,6 @@ impl Workspace {
             });
         })
         .detach();
-    }
-
-    /// Recent repositories without the open ones.
-    fn closed_recent(&self) -> Vec<PathBuf> {
-        let is_open = |path: &Path| self.tabs.iter().any(|tab| tab.path == path);
-        self.settings.recent.iter().filter(|path| !is_open(path)).cloned().collect()
     }
 
     /// Name of the repository with every other one under it, or a "+" that only opens new ones.
@@ -340,9 +358,6 @@ impl Workspace {
                 .rounded(px(5.))
                 .hover(|style| style.bg(rgb(CONTROL_HOVER)))
         };
-        let title = |title: &'static str| {
-            div().flex_none().px(px(8.)).py(px(5.)).text_size(SMALL_FONT_SIZE).text_color(rgb(TEXT_FAINT)).child(title)
-        };
         let name = |name: SharedString| div().flex_none().max_w(px(220.)).truncate().child(name);
         let location = |path: &Path| {
             div()
@@ -364,7 +379,7 @@ impl Workspace {
                     .child(location(&tab.path))
                     .child(
                         close_button(("close-repository", index))
-                            .tooltip(|window, cx| Tooltip::new("Close, it stays in the recent ones").build(window, cx))
+                            .tooltip(|window, cx| Tooltip::new("Close").build(window, cx))
                             .invisible()
                             .group_hover("repository", |style| style.visible())
                             .on_click(cx.listener(move |this, _, window, cx| {
@@ -379,34 +394,6 @@ impl Workspace {
                     .into_any_element()
             })
             .collect();
-        let recent: Vec<AnyElement> = self
-            .closed_recent()
-            .into_iter()
-            .enumerate()
-            .map(|(index, path)| {
-                let forgotten: PathBuf = path.clone();
-                row(("recent-repository", index))
-                    .child(name(repository_name(&path)))
-                    .child(location(&path))
-                    .child(
-                        close_button(("forget-repository", index))
-                            .tooltip(|window, cx| Tooltip::new("Remove from this list").build(window, cx))
-                            .invisible()
-                            .group_hover("repository", |style| style.visible())
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                cx.stop_propagation();
-                                this.settings.recent.retain(|recent| *recent != forgotten);
-                                this.remember_tabs();
-                                cx.notify();
-                            })),
-                    )
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.is_repository_menu_open = false;
-                        this.open(&path, window, cx);
-                    }))
-                    .into_any_element()
-            })
-            .collect();
         let action = |index: usize, glyph: &str, label: &'static str, run: fn(&mut Self, &mut Window, &mut Context<Self>)| {
             row(("repository-action", index)).child(icon(glyph, px(16.), rgb(TEXT_DIM))).child(label).on_click(cx.listener(
                 move |this, _, window, cx| {
@@ -416,7 +403,6 @@ impl Workspace {
                 },
             ))
         };
-        let is_empty: bool = open.is_empty() && recent.is_empty();
         div()
             .id("repository-list")
             .flex()
@@ -426,10 +412,8 @@ impl Workspace {
             .overflow_y_scroll()
             .child(action(0, "folder-open", "Open Repository…", Self::browse))
             .child(action(1, "folder-down", "Clone Repository…", Self::clone_repository))
-            .when(has_list && !is_empty, |list| {
-                list.child(div().flex_none().h(px(1.)).my(px(5.)).bg(rgb(CONTROL_BORDER)))
-                    .when(!open.is_empty(), |list| list.child(title("Open Repositories")).children(open))
-                    .when(!recent.is_empty(), |list| list.child(title("Recent Repositories")).children(recent))
+            .when(has_list, |list| {
+                list.child(div().flex_none().h(px(1.)).my(px(5.)).bg(rgb(CONTROL_BORDER))).children(open)
             })
             .into_any_element()
     }
@@ -440,12 +424,15 @@ impl Workspace {
         let branch: String = state.snapshot.refs.current_branch().map_or_else(|| "detached".to_owned(), str::to_owned);
         let (ahead, behind) = (state.status.ahead, state.status.behind);
         let is_idle: bool = state.busy.is_none();
-        let action = |id: &'static str, glyph: &str, label: String, tooltip: &'static str, run: fn(&mut RepoModel, &mut Context<RepoModel>)| {
-            let model: Entity<RepoModel> = model.clone();
-            title_button(id, glyph, label, tooltip, is_idle)
+        let action = |name: &'static str, glyph: &str, count: u32, tooltip: &'static str, run: fn(&mut RepoModel, &mut Context<RepoModel>)| {
+            let (model, asked): (Entity<RepoModel>, Entity<RepoModel>) = (model.clone(), model.clone());
+            title_button(name, glyph, count, is_idle)
+                .tooltip(move |window, cx| {
+                    let text: String = format!("{tooltip}\n{}", freshness(asked.read(cx).fetched_at));
+                    Tooltip::new(text).build(window, cx)
+                })
                 .when(is_idle, |button| button.on_click(move |_, _, cx| model.update(cx, run)))
         };
-        let count = |label: &str, count: u32| if count > 0 { format!("{label} {count}") } else { label.to_owned() };
         Some(
             div()
                 .flex()
@@ -454,17 +441,11 @@ impl Workspace {
                 .gap(px(4.))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child(self.render_branch(branch, &model, cx))
-                .child(action("fetch", "refresh-cw", "Fetch".into(), "Fetch every remote", RepoModel::fetch))
-                .child(action("pull", "arrow-down-left", count("Pull", behind), "Pull the current branch", RepoModel::pull))
-                .child(action("push", "arrow-up-right", count("Push", ahead), "Push the current branch", RepoModel::push))
+                .child(action("Fetch", "refresh-cw", 0, "Fetch every remote", RepoModel::fetch))
+                .child(action("Pull", "arrow-down-left", behind, "Pull the current branch", RepoModel::pull))
+                .child(action("Push", "arrow-up-right", ahead, "Push the current branch", RepoModel::push))
                 .into_any_element(),
         )
-    }
-
-    /// What Git is doing.
-    fn render_busy(&self, cx: &App) -> Option<Div> {
-        let busy: SharedString = self.active_view()?.read(cx).model.read(cx).busy.clone()?;
-        Some(div().flex_none().px(px(8.)).text_color(rgb(TEXT_DIM)).child(busy))
     }
 
     fn render_branch(&self, branch: String, model: &Entity<RepoModel>, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -526,7 +507,9 @@ impl Workspace {
 
     fn render_title_bar(&self, cx: &mut Context<Self>) -> Div {
         let repositories: Div = div().flex().min_w_0().items_center().gap(px(4.));
-        let repositories: Div = match layout(cx).repository_switcher {
+        let repositories: Div = match appearance(cx).repository_switcher {
+            // the page in the middle offers everything there is to do
+            _ if self.tabs.is_empty() => repositories,
             RepositorySwitcher::Menu => repositories.child(self.render_repository_menu(true, cx)),
             RepositorySwitcher::Tabs => {
                 let tabs: Vec<AnyElement> = self
@@ -542,12 +525,10 @@ impl Workspace {
         };
         let bar: Div = div().flex().items_center().size_full().gap(px(4.));
         let actions: Option<AnyElement> = self.render_actions(cx);
-        let end: Div = div().flex().flex_none().items_center().justify_end().children(self.render_busy(cx));
-        match layout(cx).actions_place {
+        match appearance(cx).actions_place {
             ActionsPlace::Right => bar
                 .child(repositories)
                 .child(div().flex_1())
-                .child(end)
                 .children(actions)
                 .child(self.render_settings(cx)),
             // equal sides, once the window buttons are counted
@@ -555,12 +536,11 @@ impl Workspace {
                 .child(repositories.flex_1().overflow_hidden())
                 .child(div().flex_none().w(px(WINDOW_BUTTONS_WIDTH)))
                 .children(actions)
-                .child(end.flex_1().child(self.render_settings(cx))),
+                .child(div().flex().flex_1().items_center().justify_end().child(self.render_settings(cx))),
         }
     }
 
     fn render_welcome(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let recent: Vec<PathBuf> = self.settings.recent.iter().take(10).cloned().collect();
         div()
             .flex()
             .flex_col()
@@ -585,33 +565,23 @@ impl Workspace {
                     ),
             )
             .child(div().text_color(rgb(TEXT_FAINT)).child("or drop a folder here"))
-            .child(div().flex().flex_col().children(recent.into_iter().enumerate().map(|(index, path)| {
-                let name: String = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
-                let location: String = path.to_string_lossy().into_owned();
-                div()
-                    .id(("recent", index))
-                    .flex()
-                    .items_center()
-                    .gap(px(12.))
-                    .w(px(520.))
-                    .h(px(30.))
-                    .px(px(12.))
-                    .rounded(px(6.))
-                    .cursor_pointer()
-                    .hover(|style| style.bg(rgb(0x313338)))
-                    .child(icon("folder-git-2", px(16.), rgb(TEXT_DIM)))
-                    .child(div().flex_none().child(name))
-                    .child(div().flex_1().min_w_0().truncate().text_color(rgb(TEXT_FAINT)).child(location))
-                    .on_click(cx.listener(move |this, _, window, cx| this.open(&path, window, cx)))
-            })))
     }
 }
 
-fn title_button(id: &'static str, glyph: &str, label: String, tooltip: impl Into<SharedString>, is_enabled: bool) -> Stateful<Div> {
-    let tooltip: SharedString = tooltip.into();
+/// When the counters were last checked against the remotes.
+fn freshness(fetched_at: Option<Instant>) -> String {
+    match fetched_at.map(|at| at.elapsed().as_secs() / 60) {
+        None => "Remotes were not reached yet".to_owned(),
+        Some(0) => "Remotes checked just now".to_owned(),
+        Some(minutes) => format!("Remotes checked {minutes} min ago"),
+    }
+}
+
+/// Button of a Git action, with the number of commits it is about.
+fn title_button(name: &'static str, glyph: &str, count: u32, is_enabled: bool) -> Stateful<Div> {
     let color: u32 = if is_enabled { TEXT } else { 0x5a5d63 };
     div()
-        .id(id)
+        .id(name)
         .flex()
         .items_center()
         .gap(px(5.))
@@ -620,9 +590,26 @@ fn title_button(id: &'static str, glyph: &str, label: String, tooltip: impl Into
         .rounded(CONTROL_RADIUS)
         .text_color(rgb(color))
         .when(is_enabled, |button| button.hover(|style| style.bg(rgb(CONTROL_HOVER))))
-        .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
         .child(icon(glyph, px(14.), rgb(color)))
-        .child(label)
+        .child(name)
+        .when(count > 0, |button| {
+            button.child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .justify_center()
+                    .h(px(16.))
+                    .min_w(px(16.))
+                    .px(px(5.))
+                    .rounded_full()
+                    .bg(rgb(ACCENT))
+                    .text_size(px(11.))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(rgb(0xffffff))
+                    .child(count.to_string()),
+            )
+        })
 }
 
 impl Render for Workspace {
@@ -646,7 +633,7 @@ impl Render for Workspace {
                 }
             }))
             .child(
-                TitleBar::new().h(px(40.)).bg(rgb(WINDOW)).child(bar),
+                TitleBar::new().h(TITLE_BAR_HEIGHT).bg(rgb(WINDOW)).child(bar),
             )
             .child(div().flex_1().min_h_0().child(content))
     }

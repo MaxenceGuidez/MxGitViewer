@@ -43,7 +43,9 @@ pub const FONT_SIZE: Pixels = px(13.);
 pub const SMALL_FONT_SIZE: Pixels = px(12.);
 pub const ROW_HEIGHT: Pixels = px(26.);
 pub const TREE_ROW_HEIGHT: Pixels = px(24.);
+pub const TITLE_BAR_HEIGHT: Pixels = px(40.);
 pub const TOOLBAR_HEIGHT: Pixels = px(40.);
+pub const STATUS_BAR_HEIGHT: Pixels = px(24.);
 /// Shared by every button, field and tab, so that they line up.
 pub const CONTROL_HEIGHT: Pixels = px(28.);
 pub const CONTROL_RADIUS: Pixels = px(6.);

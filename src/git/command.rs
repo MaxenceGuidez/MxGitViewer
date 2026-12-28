@@ -99,6 +99,22 @@ pub fn run(workdir: &Path, args: &[&str]) -> Result<String> {
     Ok(String::from_utf8_lossy(&output).trim().to_owned())
 }
 
+/// Looks at the remotes without ever asking the user for anything.
+pub fn fetch_quietly(workdir: &Path) -> Result<()> {
+    let args: [&str; 14] = [
+        "-c", "core.askPass=",
+        "-c", "credential.interactive=false",
+        // a dead connection must not keep the next commands waiting
+        "-c", "http.lowSpeedLimit=1000",
+        "-c", "http.lowSpeedTime=15",
+        "fetch", "--all", "--quiet", "--no-write-fetch-head", "--no-auto-maintenance", "--no-recurse-submodules",
+    ];
+    let mut command: Command = command(workdir);
+    command.args(args).stdin(Stdio::null()).env("GCM_INTERACTIVE", "never").env("SSH_ASKPASS_REQUIRE", "never");
+    let output: Output = command.output().context("Cannot start git. Is it installed and in PATH?")?;
+    check(&["fetch"], output).map(drop)
+}
+
 /// Same as [`run`], feeding NUL-separated paths through stdin.
 ///
 /// Avoids the Windows command line length limit on large selections.
@@ -117,7 +133,6 @@ fn write_paths(workdir: &Path, args: &[&str], paths: &[String], target: Target<'
 
 pub struct CommitRequest<'a> {
     pub message: &'a str,
-    pub amend: bool,
     /// Every path to commit, both sides of a rename included.
     pub paths: Vec<String>,
     pub untracked: Vec<String>,
@@ -135,9 +150,6 @@ pub fn commit(workdir: &Path, request: &CommitRequest<'_>) -> Result<()> {
     message.flush()?;
     let message_path: String = message.path().to_string_lossy().into_owned();
     let mut args: Vec<&str> = vec!["commit", "--quiet", "-F", &message_path];
-    if request.amend {
-        args.push("--amend");
-    }
     if request.merging {
         // git refuses partial commits while a merge is in progress
         run_on_paths(workdir, &["add", "--all"], &request.paths)?;
@@ -147,10 +159,6 @@ pub fn commit(workdir: &Path, request: &CommitRequest<'_>) -> Result<()> {
     }
     if !request.partial.is_empty() { return commit_partially(workdir, request, &partial, &args, has_head); }
     args.push("--only");
-    if request.paths.is_empty() {
-        run(workdir, &args)?;
-        return Ok(());
-    }
     run_on_paths(workdir, &args, &request.paths)
 }
 

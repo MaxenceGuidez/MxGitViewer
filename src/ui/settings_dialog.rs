@@ -1,20 +1,20 @@
 use super::git_updates::GitUpdates;
-use super::layout::{SharedLayout, layout, update_layout};
+use super::layout::{SharedLayout, appearance, update_appearance, update_layout};
 use super::theme::*;
 use super::prompt::{self, Prompt};
-use super::widgets::{button, empty_state, icon, search_field};
+use super::widgets::{button, closes_from_title_bar, empty_state, icon, search_field};
 use gpui::{
     AnyElement, App, AppContext as _, Context, Div, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Render, Stateful,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, prelude::FluentBuilder as _, px, rgb,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, prelude::FluentBuilder as _, px, relative, rgb,
 };
 use gpui_component::WindowExt as _;
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::InputState;
-use mx_git_viewer::settings::{ActionsPlace, Layout, RepositorySwitcher};
+use mx_git_viewer::settings::{ActionsPlace, Appearance, Layout, RepositorySwitcher};
 use std::rc::Rc;
 
 const ERASE_WARNING: &str = "These are deleted for good:\n\n\
-    • settings, and the list of open and recent repositories\n\
+    • settings, and the list of open repositories\n\
     • history caches\n\
     • changelists of the repositories without a JetBrains project, and edits waiting for your IDE\n\n\
     Repositories, their files, commits and JetBrains changelists are left alone.";
@@ -48,7 +48,7 @@ impl Page {
     /// What the search finds the page by, in lowercase.
     fn keywords(self) -> &'static str {
         match self {
-            Self::Appearance => "appearance design layout repositories repository tabs menu dropdown git actions center right",
+            Self::Appearance => "appearance design layout repositories repository tabs menu dropdown git actions center right panels size shared same own",
             Self::Git => "git version update release installer download",
             Self::Reset => "reset restore default clear erase delete all data cache settings",
         }
@@ -150,7 +150,10 @@ impl SettingsDialog {
                 button("reset", "Reset to Defaults…").outline().on_click(|_, window, cx| {
                     let prompt: Prompt = Prompt::new("Reset to defaults?", "Reset")
                         .message("Appearance, place and size of the panels go back to what they were at first.");
-                    prompt::open(prompt, window, cx, |_, _, cx| update_layout(cx, |layout| *layout = Layout::default()));
+                    prompt::open(prompt, window, cx, |_, _, cx| {
+                        update_appearance(cx, |appearance| *appearance = Appearance::default());
+                        update_layout(cx, |layout| *layout = Layout::default());
+                    });
                 }),
             ))
             .child(section(
@@ -175,7 +178,9 @@ impl SettingsDialog {
 }
 
 fn render_appearance(cx: &App) -> AnyElement {
-    let (switcher, place): (RepositorySwitcher, ActionsPlace) = (layout(cx).repository_switcher, layout(cx).actions_place);
+    let (switcher, place): (RepositorySwitcher, ActionsPlace) =
+        (appearance(cx).repository_switcher, appearance(cx).actions_place);
+    let has_own_layouts: bool = appearance(cx).has_own_layouts;
     let block = |width: f32, color: u32| div().flex_none().h(px(8.)).w(px(width)).rounded(px(3.)).bg(rgb(color));
     let bar = || div().flex().items_center().size_full().px(px(10.)).gap(px(5.));
     let actions = || div().flex().gap(px(5.)).children([ACCENT; 3].map(|color| block(22., color)));
@@ -193,29 +198,65 @@ fn render_appearance(cx: &App) -> AnyElement {
         .gap(px(26.))
         .child(section("Repositories", [
             choice("Tabs", switcher == RepositorySwitcher::Tabs, |cx| {
-                update_layout(cx, |layout| layout.repository_switcher = RepositorySwitcher::Tabs);
+                update_appearance(cx, |appearance| appearance.repository_switcher = RepositorySwitcher::Tabs);
             })
             .child(preview(bar().child(block(44., ACCENT)).children([block(44., TEXT_FAINT), block(44., TEXT_FAINT)])))
             .into_any_element(),
             choice("Dropdown", switcher == RepositorySwitcher::Menu, |cx| {
-                update_layout(cx, |layout| layout.repository_switcher = RepositorySwitcher::Menu);
+                update_appearance(cx, |appearance| appearance.repository_switcher = RepositorySwitcher::Menu);
             })
             .child(preview(bar().child(block(60., ACCENT)).child(icon("chevron-down", px(12.), rgb(TEXT_DIM)))))
             .into_any_element(),
         ]))
         .child(section("Git actions", [
             choice("Center", place == ActionsPlace::Center, |cx| {
-                update_layout(cx, |layout| layout.actions_place = ActionsPlace::Center);
+                update_appearance(cx, |appearance| appearance.actions_place = ActionsPlace::Center);
             })
             .child(preview(bar().justify_center().child(actions())))
             .into_any_element(),
             choice("Right", place == ActionsPlace::Right, |cx| {
-                update_layout(cx, |layout| layout.actions_place = ActionsPlace::Right);
+                update_appearance(cx, |appearance| appearance.actions_place = ActionsPlace::Right);
             })
             .child(preview(bar().justify_end().child(actions())))
             .into_any_element(),
         ]))
+        .child(section("Open panels and their sizes", [
+            choice("Same for every repository", !has_own_layouts, |cx| {
+                update_appearance(cx, |appearance| appearance.has_own_layouts = false);
+            })
+            .child(div().flex().gap(px(8.)).children([miniature(0.35, 0.), miniature(0.35, 0.)]))
+            .into_any_element(),
+            choice("Own to each repository", has_own_layouts, |cx| {
+                update_appearance(cx, |appearance| appearance.has_own_layouts = true);
+            })
+            .child(div().flex().gap(px(8.)).children([miniature(0.35, 0.), miniature(0.2, 0.45)]))
+            .into_any_element(),
+        ]))
         .into_any_element()
+}
+
+/// Window in miniature, with a panel on the left and one at the bottom.
+fn miniature(left: f32, bottom: f32) -> Div {
+    let block = || div().rounded(px(2.)).bg(rgb(TEXT_FAINT));
+    div()
+        .flex()
+        .flex_col()
+        .flex_1()
+        .h(px(46.))
+        .p(px(5.))
+        .gap(px(3.))
+        .rounded(px(5.))
+        .bg(rgb(WINDOW))
+        .child(
+            div()
+                .flex()
+                .flex_1()
+                .min_h_0()
+                .gap(px(3.))
+                .child(block().h_full().w(relative(left)).bg(rgb(ACCENT)))
+                .child(block().h_full().flex_1()),
+        )
+        .when(bottom > 0., |window| window.child(block().w_full().h(relative(bottom)).bg(rgb(ACCENT))))
 }
 
 /// Title bar in miniature.
@@ -274,6 +315,7 @@ impl Render for SettingsDialog {
             .pt(px(6.))
             .gap(px(16.))
             .occlude()
+            .child(closes_from_title_bar())
             .child(
                 div()
                     .flex()

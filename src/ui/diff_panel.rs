@@ -136,6 +136,10 @@ impl DiffPanel {
         }));
     }
 
+    pub fn is_loading(&self) -> bool {
+        self.loaded.is_none() && self.error.is_none()
+    }
+
     /// Changed file whose rows can be picked for the next commit.
     fn divisible(&self) -> Option<(&FileChange, &Arc<Loaded>)> {
         let Document::Diff { source: DiffSource::Worktree, change } = &self.document else { return None };
@@ -291,10 +295,8 @@ impl DiffPanel {
             .flex_none()
             .items_center()
             .gap(px(4.))
-            .when(is_file, |bar| {
-                bar.child(icon("lock", px(13.), rgb(TEXT_DIM)))
-                    .child(div().flex_none().pr(px(8.)).text_color(rgb(TEXT_DIM)).child("Read-only"))
-            })
+            .child(icon("lock", px(13.), rgb(TEXT_DIM)))
+            .child(div().flex_none().pr(px(8.)).text_color(rgb(TEXT_DIM)).child("Read-only"))
             .when_some(other, |bar, (glyph, tooltip, document)| {
                 bar.child(icon_button("other-view", glyph, tooltip.to_owned(), true).on_click(cx.listener(
                     move |this, _, _, cx| {

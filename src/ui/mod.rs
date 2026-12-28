@@ -17,6 +17,7 @@ mod model;
 mod prompt;
 mod repo_view;
 mod settings_dialog;
+mod status_bar;
 mod theme;
 mod time;
 mod tree;
@@ -36,7 +37,7 @@ pub fn run(requested: Option<PathBuf>) {
         if let Err(error) = theme::install(cx) {
             eprintln!("Cannot load fonts: {error:#}");
         }
-        cx.set_global(layout::SharedLayout(settings.layout.clone()));
+        cx.set_global(layout::SharedLayout { layout: settings.layout.clone(), appearance: settings.appearance });
         let bounds: Bounds<gpui::Pixels> = match settings.window {
             Some([x, y, width, height]) => Bounds::new(point(px(x), px(y)), size(px(width), px(height))),
             None => Bounds::centered(None, size(px(1500.), px(900.)), cx),

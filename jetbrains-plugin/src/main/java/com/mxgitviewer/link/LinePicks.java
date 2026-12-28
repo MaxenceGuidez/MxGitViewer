@@ -19,8 +19,11 @@ final class LinePicks {
     private LinePicks() {
     }
 
-    /** Null while the tracker does not know its changes yet. */
-    static @Nullable Protocol.Lines read(@NotNull PartialLocalLineStatusTracker tracker, @NotNull String activeList) {
+    /**
+     * Null while the tracker does not know its changes yet. Blocks out of the active list are not in the next commit,
+     * unless there is none because the commit window tells it.
+     */
+    static @Nullable Protocol.Lines read(@NotNull PartialLocalLineStatusTracker tracker, @Nullable String activeList) {
         List<? extends Range> ranges = tracker.getRanges();
         if (ranges == null || ranges.isEmpty()) return null;
         BitSet removed = new BitSet();
@@ -29,8 +32,7 @@ final class LinePicks {
         for (Range range : ranges) {
             if (!(range instanceof LocalRange local)) return null;
             RangeExclusionState state = local.getExclusionState();
-            // blocks of the other lists are not in the next commit
-            boolean isActive = local.getChangelistId().equals(activeList);
+            boolean isActive = activeList == null || local.getChangelistId().equals(activeList);
             hasIncluded |= isActive && state.getHasIncluded();
             if (!isActive || !state.getHasIncluded()) {
                 removed.set(range.getVcsLine1(), range.getVcsLine2());

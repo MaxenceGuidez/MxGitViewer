@@ -30,10 +30,10 @@ fn read_status(root: &Path) -> Status {
     status::read(root, &root.join(".git")).unwrap()
 }
 
-fn commit(root: &Path, message: &str, paths: &[&str], untracked: &[&str], amend: bool) {
+fn commit(root: &Path, message: &str, paths: &[&str], untracked: &[&str]) {
     let owned = |paths: &[&str]| -> Vec<String> { paths.iter().map(|path| (*path).to_owned()).collect() };
     let request: CommitRequest<'_> =
-        CommitRequest { message, amend, paths: owned(paths), untracked: owned(untracked), partial: Vec::new(), merging: false };
+        CommitRequest { message, paths: owned(paths), untracked: owned(untracked), partial: Vec::new(), merging: false };
     command::commit(root, &request).unwrap();
 }
 
@@ -45,7 +45,7 @@ fn commits_only_the_selected_files() {
     write(root, "b.txt", "one\n");
     write(root, "gone.txt", "bye\n");
     let all: [&str; 3] = ["a.txt", "b.txt", "gone.txt"];
-    commit(root, "first", &all, &all, false);
+    commit(root, "first", &all, &all);
 
     write(root, "a.txt", "two\n");
     write(root, "b.txt", "two\n");
@@ -53,7 +53,7 @@ fn commits_only_the_selected_files() {
     std::fs::remove_file(root.join("gone.txt")).unwrap();
     // staged by another tool, must stay out of the commit
     command::run(root, &["add", "b.txt"]).unwrap();
-    commit(root, "feat: second\n\nbody", &["a.txt", "gone.txt", "dossier/été [1].txt"], &["dossier/été [1].txt"], false);
+    commit(root, "feat: second\n\nbody", &["a.txt", "gone.txt", "dossier/été [1].txt"], &["dossier/été [1].txt"]);
 
     let left: Status = read_status(root);
     assert_eq!(left.changes.len(), 1);
@@ -87,20 +87,17 @@ fn commits_only_the_selected_files() {
 }
 
 #[test]
-fn amends_and_commits_renames() {
+fn commits_renames() {
     let directory: tempfile::TempDir = repository();
     let root: &Path = directory.path();
     write(root, "before.txt", "some\ncontent\nto\nfollow\n");
-    commit(root, "first", &["before.txt"], &["before.txt"], false);
+    commit(root, "first", &["before.txt"], &["before.txt"]);
     command::run(root, &["mv", "before.txt", "after.txt"]).unwrap();
     let status: Status = read_status(root);
     assert_eq!(status.changes[0].kind, ChangeKind::Renamed);
     let paths: Vec<&str> = status.changes[0].all_paths().map(String::as_str).collect();
-    commit(root, "renamed", &paths, &[], false);
+    commit(root, "renamed", &paths, &[]);
     assert!(read_status(root).changes.is_empty());
-
-    commit(root, "reworded", &[], &[], true);
-    assert_eq!(command::run(root, &["log", "--format=%s"]).unwrap(), "reworded\nfirst");
 }
 
 #[test]
@@ -119,19 +116,19 @@ fn accepting_a_side_resolves_edits_and_deletions() {
     for name in all {
         write(root, name, "base\n");
     }
-    commit(root, "base", &all, &all, false);
+    commit(root, "base", &all, &all);
     command::run(root, &["checkout", "-q", "-b", "other"]).unwrap();
     for name in ["ours.txt", "theirs.txt", "gone-here.txt"] {
         write(root, name, "their edit\n");
     }
     std::fs::remove_file(root.join("gone-there.txt")).unwrap();
-    commit(root, "other", &all, &[], false);
+    commit(root, "other", &all, &[]);
     command::run(root, &["checkout", "-q", "main"]).unwrap();
     for name in ["ours.txt", "theirs.txt", "gone-there.txt"] {
         write(root, name, "our edit\n");
     }
     std::fs::remove_file(root.join("gone-here.txt")).unwrap();
-    commit(root, "main", &all, &[], false);
+    commit(root, "main", &all, &[]);
     assert!(command::run(root, &["merge", "other"]).is_err());
     let conflicted: Status = read_status(root);
     assert_eq!(conflicted.changes.iter().filter(|change| change.kind == ChangeKind::Conflicted).count(), 4);
@@ -167,7 +164,7 @@ fn commits_only_the_selected_lines() {
     write(root, "a.txt", "1\n2\n3\n4\n5\n");
     write(root, "b.txt", "base\n");
     write(root, "staged.txt", "base\n");
-    commit(root, "base", &all, &all, false);
+    commit(root, "base", &all, &all);
 
     write(root, "a.txt", "one\ntwo\nthree\n4\n5\nsix\n");
     write(root, "b.txt", "whole\n");
@@ -176,7 +173,6 @@ fn commits_only_the_selected_lines() {
     command::run(root, &["add", "staged.txt"]).unwrap();
     let request: CommitRequest<'_> = CommitRequest {
         message: "partial",
-        amend: false,
         paths: vec!["b.txt".into()],
         untracked: Vec::new(),
         partial: vec![partial(root, "a.txt", &[1, 5]), partial(root, "été [1].txt", &[1])],
@@ -201,12 +197,11 @@ fn selected_lines_keep_the_line_endings_of_the_repository() {
     let root: &Path = directory.path();
     command::run(root, &["config", "core.autocrlf", "true"]).unwrap();
     write(root, "a.txt", "1\r\n2\r\n");
-    commit(root, "base", &["a.txt"], &["a.txt"], false);
+    commit(root, "base", &["a.txt"], &["a.txt"]);
     write(root, "a.txt", "one\r\ntwo\r\n");
     write(root, "new.txt", "x\r\ny");
     let request: CommitRequest<'_> = CommitRequest {
         message: "partial",
-        amend: true,
         paths: Vec::new(),
         untracked: Vec::new(),
         partial: vec![partial(root, "a.txt", &[1]), partial(root, "new.txt", &[1])],
@@ -215,7 +210,7 @@ fn selected_lines_keep_the_line_endings_of_the_repository() {
     command::commit(root, &request).unwrap();
     assert_eq!(committed(root, "a.txt"), "1\ntwo\n");
     assert_eq!(committed(root, "new.txt"), "y");
-    assert_eq!(command::run(root, &["rev-list", "--count", "HEAD"]).unwrap(), "1");
+    assert_eq!(command::run(root, &["rev-list", "--count", "HEAD"]).unwrap(), "2");
 }
 
 #[test]
@@ -224,12 +219,11 @@ fn a_renamed_file_can_be_committed_in_part() {
     let root: &Path = directory.path();
     let lines: String = (0..40).map(|line| format!("line {line}\n")).collect();
     write(root, "before.txt", &lines);
-    commit(root, "base", &["before.txt"], &["before.txt"], false);
+    commit(root, "base", &["before.txt"], &["before.txt"]);
     command::run(root, &["mv", "before.txt", "after.txt"]).unwrap();
     write(root, "after.txt", &lines.replace("line 3\n", "third\n").replace("line 9\n", "ninth\n"));
     let request: CommitRequest<'_> = CommitRequest {
         message: "partial",
-        amend: false,
         paths: Vec::new(),
         untracked: Vec::new(),
         partial: vec![partial(root, "after.txt", &[3])],
@@ -248,13 +242,12 @@ fn refuses_lines_that_changed_since_their_selection() {
     let directory: tempfile::TempDir = repository();
     let root: &Path = directory.path();
     write(root, "a.txt", "1\n2\n");
-    commit(root, "base", &["a.txt"], &["a.txt"], false);
+    commit(root, "base", &["a.txt"], &["a.txt"]);
     write(root, "a.txt", "one\n2\n");
     let selected: (FileChange, RowSelection) = partial(root, "a.txt", &[0]);
     write(root, "a.txt", "uno\n2\n");
     let request: CommitRequest<'_> = CommitRequest {
         message: "partial",
-        amend: false,
         paths: Vec::new(),
         untracked: Vec::new(),
         partial: vec![selected],

@@ -99,6 +99,10 @@ impl FilesPanel {
         }
     }
 
+    pub fn is_loading(&self) -> bool {
+        self.refresh_task.is_some()
+    }
+
     fn refresh(&mut self, cx: &mut Context<Self>) {
         self.is_stale = true;
         if !self.is_visible || self.refresh_task.is_some() { return; }

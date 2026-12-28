@@ -1,11 +1,11 @@
-use super::layout::{SharedLayout, layout, update_layout};
+use super::layout::{self, Divider, DraggedDivider, GAP, Resize, SharedLayout, layout, update_layout};
 use super::model::{Document, ModelEvent, RepoModel};
 use super::theme::*;
 use super::time;
 use super::tree::{Node, TreeRow, flat_rows, tree_rows};
-use super::widgets::{chevron, empty_state, file_icon, file_label, icon, icon_button, path_menus, toggle_button, toolbar};
+use super::widgets::{chevron, copy, empty_state, file_icon, file_label, icon, icon_button, path_menus, toggle_button, toolbar};
 use gpui::{
-    AnyElement, ClipboardItem, Context, Entity, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
+    AnyElement, Context, Div, DragMoveEvent, Entity, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
     Render, ScrollHandle, StatefulInteractiveElement as _, Styled as _, Subscription, UniformListScrollHandle, Window,
     div, prelude::FluentBuilder as _, px, relative, rgb, uniform_list,
 };
@@ -29,6 +29,9 @@ pub struct DetailsPanel {
     shown: Option<ObjectId>,
     /// File whose history is on screen, under the name it had in this commit.
     followed: Option<String>,
+    /// Height of the panel, given by the one that places it.
+    pub height: f32,
+    resize: Option<Resize>,
     scroll: UniformListScrollHandle,
     message_scroll: ScrollHandle,
     _subscriptions: Vec<Subscription>,
@@ -56,6 +59,8 @@ impl DetailsPanel {
             selected: None,
             shown: None,
             followed: None,
+            height: 0.,
+            resize: None,
             scroll: UniformListScrollHandle::new(),
             message_scroll: ScrollHandle::new(),
             _subscriptions: subscriptions,
@@ -190,10 +195,7 @@ impl DetailsPanel {
                             .cursor_pointer()
                             .hover(|style| style.underline())
                             .child(hash[..10].to_owned())
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()));
-                                this.model.update(cx, |model, cx| model.notice("Revision number copied", false, cx));
-                            })),
+                            .on_click(move |_, window, cx| copy(copied.clone(), "Revision number", window, cx)),
                     ),
             )
             .child(person("Author", &details.author))
@@ -257,15 +259,25 @@ impl Render for DetailsPanel {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let model: &RepoModel = self.model.read(cx);
         let Some(details) = model.details.clone() else {
-            return div().size_full().child(empty_state("Select a commit"));
+            return div().size_full().child(empty_state("Select a commit")).into_any_element();
         };
         let workdir: std::path::PathBuf = model.workdir.clone();
         let panel: Entity<Self> = cx.entity();
         let count: usize = self.rows.len();
+        let share: f32 = layout(cx).information_share;
+        let height: f32 = self.height - f32::from(TOOLBAR_HEIGHT);
+        let begin = |this: &mut Self, resize: Resize| this.resize = Some(resize);
+        let divider: gpui::Stateful<Div> = layout::divider(Divider::Information, share, height, cx, begin);
         div()
+            .id("details-panel")
             .flex()
             .flex_col()
             .size_full()
+            .on_drag_move(cx.listener(|this, event: &DragMoveEvent<DraggedDivider>, _, cx| {
+                if let Some(resize) = this.resize {
+                    resize.follow(event, cx);
+                }
+            }))
             .child(
                 toolbar()
                     .child(div().pl(px(6.)).text_color(rgb(TEXT_DIM)).child(count_label(details.changes.len())))
@@ -292,11 +304,11 @@ impl Render for DetailsPanel {
                         )))
                     }),
             )
-            .child(
+            .child(div().relative().flex().flex_col().flex_1().min_h_0().child(
                 div()
                     .id("changes")
                     .relative()
-                    .h(relative(0.62))
+                    .flex_1()
                     .min_h_0()
                     .p(px(4.))
                     .when(count == 0, |list| list.child(empty_state("No changed files")))
@@ -324,12 +336,14 @@ impl Render for DetailsPanel {
             .child(
                 div()
                     .relative()
-                    .flex_1()
-                    .min_h_0()
+                    .flex_none()
+                    .h(relative(share))
                     .border_t_1()
                     .border_color(rgb(BORDER))
                     .child(self.render_information(&details, cx))
                     .child(Scrollbar::vertical(&self.message_scroll)),
             )
+            .child(div().absolute().left_0().right_0().top(px(height * (1. - share) - GAP / 2.)).child(divider)))
+            .into_any_element()
     }
 }

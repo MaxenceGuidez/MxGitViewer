@@ -2,7 +2,7 @@ use super::layout::{layout, update_layout};
 use super::theme::*;
 use super::tree::{Located, Node, TreeRow, flat_rows, tree_rows};
 use super::widgets::{
-    button, checkbox, chevron, empty_state, file_icon, icon, icon_button, search_field, separator, toggle_button,
+    button, checkbox, chevron, closes_from_title_bar, empty_state, file_icon, icon, icon_button, search_field, separator, toggle_button,
 };
 use gpui::{
     AnyElement, App, AppContext as _, Context, Div, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Render, Rgba,
@@ -467,6 +467,7 @@ impl Render for PickerView {
             .pt(px(6.))
             .gap(px(12.))
             .occlude()
+            .child(closes_from_title_bar())
             .when_some(self.options.message.clone(), |body, message| {
                 body.child(div().text_color(rgb(TEXT_DIM)).child(message))
             })

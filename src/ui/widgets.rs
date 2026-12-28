@@ -1,7 +1,8 @@
 use super::theme::*;
 use gpui::{
-    AnyElement, App, ClipboardItem, Context, Div, ElementId, Entity, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
-    Render, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Svg, Window, div, prelude::FluentBuilder as _, px, rgb, svg,
+    AnyElement, App, ClipboardItem, Context, DispatchPhase, Div, ElementId, Entity, Hsla, InteractiveElement as _, IntoElement,
+    MouseDownEvent, MouseExitEvent, MouseMoveEvent, ParentElement as _, Pixels, Render, SharedString, Stateful,
+    StatefulInteractiveElement as _, Styled, Svg, WeakEntity, Window, canvas, div, prelude::FluentBuilder as _, px, rgb, svg,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Input, InputState};
@@ -11,6 +12,9 @@ use gpui_component::tooltip::Tooltip;
 use gpui_component::{IconName, WindowExt as _};
 use mx_git_viewer::git::status::{ChangeKind, FileChange};
 use std::path::{MAIN_SEPARATOR_STR, Path, PathBuf};
+use std::time::{Duration, Instant};
+
+const FADE: Duration = Duration::from_millis(220);
 
 pub fn icon(name: &str, size: impl Into<Pixels>, color: impl Into<Hsla>) -> Svg {
     svg().path(format!("icons/{name}.svg")).size(size.into()).flex_none().text_color(color.into())
@@ -60,6 +64,76 @@ pub fn field(state: &Entity<InputState>) -> Input {
 
 pub fn search_field(state: &Entity<InputState>) -> Input {
     field(state).cleanable(true).prefix(icon("search", px(14.), rgb(TEXT_DIM)))
+}
+
+/// Copies a text and says so. `what` starts the sentence, "Path" for "Path copied".
+pub fn copy(text: String, what: &str, window: &mut Window, cx: &mut App) {
+    cx.write_to_clipboard(ClipboardItem::new_string(text));
+    notify(format!("{what} copied"), false, window, cx);
+}
+
+/// Whether the mouse is over an area, which controls can wait for to show up.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Presence {
+    is_inside: bool,
+    left_at: Option<Instant>,
+}
+
+impl Presence {
+    /// Element of the area while the mouse is in it. It fades out once the mouse has left.
+    pub fn reveal<E: Styled + IntoElement>(&self, element: E, window: &Window) -> Option<AnyElement> {
+        if self.is_inside { return Some(element.into_any_element()); }
+        let share: f32 = self.left_at?.elapsed().div_duration_f32(FADE);
+        if share >= 1. { return None; }
+        window.request_animation_frame();
+        Some(element.opacity(1. - share).into_any_element())
+    }
+
+    /// Invisible layer that follows the mouse over the element it is put in, whatever lies above.
+    pub fn watch<T: 'static>(self, view: WeakEntity<T>, get: impl Fn(&mut T) -> &mut Self + 'static) -> impl IntoElement {
+        canvas(
+            |_, _, _| (),
+            move |bounds, (), window, _| {
+                let update = std::rc::Rc::new(move |is_inside: bool, cx: &mut App| {
+                    if is_inside == self.is_inside { return; }
+                    let _ = view.update(cx, |view, cx| {
+                        let presence: &mut Self = get(view);
+                        if presence.is_inside == is_inside { return; }
+                        *presence = Self { is_inside, left_at: (!is_inside).then(Instant::now) };
+                        cx.notify();
+                    });
+                });
+                let exit = update.clone();
+                window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+                    if phase == DispatchPhase::Capture {
+                        update(bounds.contains(&event.position), cx);
+                    }
+                });
+                window.on_mouse_event(move |_: &MouseExitEvent, phase, _, cx| {
+                    if phase == DispatchPhase::Capture {
+                        exit(false, cx);
+                    }
+                });
+            },
+        )
+        .absolute()
+        .inset_0()
+    }
+}
+
+/// Goes in a dialog: a click on the title bar closes it, when it would otherwise start moving the window.
+pub fn closes_from_title_bar() -> impl IntoElement {
+    canvas(
+        |_, _, _| (),
+        |_, (), window, _| {
+            window.on_mouse_event(|event: &MouseDownEvent, phase, window, cx| {
+                if phase != DispatchPhase::Capture || event.position.y >= TITLE_BAR_HEIGHT { return; }
+                cx.stop_propagation();
+                window.close_dialog(cx);
+            });
+        },
+    )
+    .absolute()
 }
 
 /// Message at the corner of the window, with a cross as large as the one of dialogs.
@@ -244,14 +318,14 @@ pub fn path_menus(
             .item(PopupMenuItem::new("Terminal").on_click(move |_, _, _| open_in_terminal(&entered)))
     })
     .submenu("Copy", window, cx, move |menu, _, _| {
-        let copy = |label: &'static str, text: &String| {
+        let entry = |label: &'static str, text: &String| {
             let text: String = text.clone();
-            PopupMenuItem::new(label)
-                .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(text.clone())))
+            let what: String = label[..1].to_owned() + &label[1..].to_lowercase();
+            PopupMenuItem::new(label).on_click(move |_, window, cx| copy(text.clone(), &what, window, cx))
         };
-        menu.item(copy("File Name", &names))
-            .item(copy("Absolute Path", &absolutes))
-            .item(copy("Path in Repository", &relatives))
+        menu.item(entry("File Name", &names))
+            .item(entry("Absolute Path", &absolutes))
+            .item(entry("Path in Repository", &relatives))
     })
 }
 

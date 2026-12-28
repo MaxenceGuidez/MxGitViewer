@@ -22,10 +22,12 @@ Speed is the main feature: judge every change by its cost at startup, on refresh
   - `releases.rs`: versions of Git for Windows, read with `curl` and cached for a day
 - `src/changelists/`: JetBrains changelists; `live.rs` talks to the plugin of a running IDE
 - `jetbrains-plugin/`: that plugin, in Java, built by `build.ps1` against an installed IDE
-- `src/settings.rs`: what is saved for the user, `Layout` included
+- `src/settings.rs`: what is saved for the user. `Layout` is the panels and their sizes, `Appearance` the choices of the
+  settings; `known` repositories are never displayed, they only tell `erase` where to look
 - `src/ui/`: panels; `model.rs` holds the state of a repository and runs every background job
   - `widgets.rs`: shared buttons, fields and checkboxes; `CONTROL_HEIGHT` in `theme.rs` gives them all the same height
-  - `repo_view.rs`: arranges the panels from `Layout`; `layout.rs` shares it between repositories and moves borders
+  - `repo_view.rs`: arranges the panels from `Layout`; `layout.rs` holds the current one and moves borders
+  - `status_bar.rs`: path of the file on screen, and what is running
   - `viewer_panel.rs`: background of the window, tabs of files and diffs, each one a `DiffPanel`
   - `workspace.rs`: title bar and open projects; `branch_picker.rs`: its list of branches
   - `settings_dialog.rs`: pages of the settings; add one to `Page`
@@ -38,9 +40,13 @@ Speed is the main feature: judge every change by its cost at startup, on refresh
 - Never block the interface thread: Git and file access go through `RepoModel` background jobs
 - Long lists use `uniform_list`; render only visible rows
 - Explicit types and access modifiers, early returns, comments only for what is not obvious
-- Never write to a repository to read from it: `GIT_OPTIONAL_LOCKS=0` is set on reads
+- Never write to a repository to read from it: `GIT_OPTIONAL_LOCKS=0` is set on reads. The only exception is
+  `command::fetch_quietly`, in the background: it only moves remote branches and never asks for credentials
 - Build buttons and fields with the helpers of `widgets.rs`, never with sizes of their own
-- The arrangement of the interface belongs to `Layout`, never to a repository
+- The arrangement of the interface belongs to `Layout`, never to `RepoModel`: `Settings` keeps one for the application,
+  and one per repository when the user asks for it
+- Anything that takes time shows in the status bar, through `RepoModel::activity`, and nowhere else
+- Copy to the clipboard with `widgets::copy`, which tells the user
 - The `Zone` of a panel's button decides where it opens; a zone shows one panel at a time
 - A hidden panel or tab does no work: it catches up when it is shown
 - Ask for confirmation before any action that loses work
@@ -72,8 +78,11 @@ Speed is the main feature: judge every change by its cost at startup, on refresh
   plugin while it answers. Change `VERSION` on both sides with the format
 - The plugin deletes a request only once the state shows it
 - Lines travel by number with a fingerprint of the file: another version of the file is ignored, never guessed
+- Files and lines both travel as `PickedLines`. With `has_files`, the state tells about every changed file and the IDE
+  decides what is checked by default; without it, the IDE has no commit window and only shares the lines it tracks
 - `RepoModel::follow_ide` only takes over what changed in the IDE since the last time, so that both sides never fight
-- The plugin uses internal classes of the platform (`LineStatusTrackerManager`): check it with every new major version
+- The plugin uses internal classes of the platform (`LineStatusTrackerManager`, and the
+  `inclusionModel` field of `ChangesViewCommitWorkflowHandler` by reflection): check it with every new major version
 
 ## Commands
 

@@ -20,6 +20,16 @@ use std::time::{Duration, Instant};
 const WATCH_DELAY: Duration = Duration::from_millis(120);
 /// Lines picked in a row reach the IDE together.
 const SEND_DELAY: Duration = Duration::from_millis(100);
+/// How often remotes are looked at while the repository is on screen.
+const FETCH_PERIOD: Duration = Duration::from_secs(60);
+/// Same while another window is in use.
+const FETCH_BACKGROUND_PERIOD: Duration = Duration::from_secs(5 * 60);
+/// Longest time between two looks at remotes that do not answer.
+const FETCH_LONGEST_PERIOD: Duration = Duration::from_secs(15 * 60);
+/// Time between two looks when the repository keeps coming back on screen.
+const FETCH_PAUSE: Duration = Duration::from_secs(10);
+/// Leaves the first moments to what is on screen.
+const FETCH_DELAY: Duration = Duration::from_millis(500);
 
 /// What a tab of the viewer can show.
 #[derive(Clone, Debug, PartialEq)]
@@ -63,6 +73,8 @@ pub enum ModelEvent {
     /// The filters were replaced to show the history of a file.
     FileHistory,
     Open(Document),
+    /// Something started or stopped loading.
+    Activity,
     Notice { message: SharedString, is_error: bool },
 }
 
@@ -121,13 +133,24 @@ pub struct RepoModel {
     pub selected: Option<ObjectId>,
     pub details: Option<Arc<CommitDetails>>,
     pub busy: Option<SharedString>,
+    /// Last time the remotes answered.
+    pub fetched_at: Option<Instant>,
+    looked_at: Option<Instant>,
+    /// Looks at the remotes in a row that did not work.
+    fetch_failures: u32,
+    is_fetching: bool,
+    /// Held by whatever talks to the remotes: two fetches at once lock each other's refs.
+    remotes: Arc<Mutex<()>>,
     repo: gix::ThreadSafeRepository,
     loader: Arc<Mutex<LogLoader>>,
     store: Store,
     is_visible: bool,
+    /// The window is the one in use.
+    is_focused: bool,
     dirty: Dirty,
     is_loading_log: bool,
     is_loading_status: bool,
+    is_loading_details: bool,
     log_task: Option<Task<()>>,
     status_task: Option<Task<()>>,
     filter_task: Option<Task<()>>,
@@ -135,6 +158,8 @@ pub struct RepoModel {
     ide_task: Option<Task<()>>,
     lines_task: Option<Task<()>>,
     send_task: Option<Task<()>>,
+    fetch_timer: Option<Task<()>>,
+    fetch_task: Option<Task<()>>,
     _watch_task: Task<()>,
     _watcher: Option<notify::RecommendedWatcher>,
 }
@@ -178,13 +203,20 @@ impl RepoModel {
             selected: None,
             details: None,
             busy: None,
+            fetched_at: None,
+            looked_at: None,
+            fetch_failures: 0,
+            is_fetching: false,
+            remotes: Arc::default(),
             repo: repo.into_sync(),
             loader: Arc::new(Mutex::new(loader)),
             store,
             is_visible: true,
+            is_focused: true,
             dirty: Dirty::default(),
             is_loading_log: false,
             is_loading_status: false,
+            is_loading_details: false,
             log_task: None,
             status_task: None,
             filter_task: None,
@@ -192,6 +224,8 @@ impl RepoModel {
             ide_task: None,
             lines_task: None,
             send_task: None,
+            fetch_timer: None,
+            fetch_task: None,
             _watch_task: Self::listen(receiver, cx),
             _watcher: watcher,
         });
@@ -209,12 +243,16 @@ impl RepoModel {
                     dirty.ide |= more.ide;
                 }
                 let started: Instant = Instant::now();
-                let Ok(task) = this.update(cx, |this, cx| this.mark_dirty(dirty, cx)) else { break };
+                let Ok((task, rest)) = this.update(cx, |this, cx| {
+                    (this.mark_dirty(dirty, cx), if this.is_focused { 3 } else { 10 })
+                }) else {
+                    break;
+                };
                 if let Some(task) = task {
                     task.await;
                 }
                 // busy build directories must not keep git status running
-                cx.background_executor().timer(started.elapsed() * 3).await;
+                cx.background_executor().timer(started.elapsed() * rest).await;
             }
         })
     }
@@ -243,8 +281,85 @@ impl RepoModel {
     /// Hidden repositories only remember that they must refresh.
     pub fn set_visible(&mut self, is_visible: bool, cx: &mut Context<Self>) {
         self.is_visible = is_visible;
+        self.fetch_timer = None;
         if is_visible {
             self.flush(cx);
+            self.look_at_remotes_soon(cx);
+        }
+    }
+
+    /// A window behind another one stays up to date, at a slower pace.
+    pub fn set_focused(&mut self, is_focused: bool, cx: &mut Context<Self>) {
+        self.is_focused = is_focused;
+        if is_focused && self.is_visible {
+            self.look_at_remotes_soon(cx);
+        }
+    }
+
+    fn look_at_remotes_soon(&mut self, cx: &mut Context<Self>) {
+        if self.is_fetching { return; }
+        self.look_at_remotes_after(if self.fetch_failures == 0 { FETCH_PAUSE } else { FETCH_PERIOD }, cx);
+    }
+
+    /// What is loading, the most important first.
+    pub fn activity(&self) -> Option<SharedString> {
+        if self.busy.is_some() { return self.busy.clone(); }
+        let labels: [(bool, &'static str); 6] = [
+            (self.is_loading_log && !self.snapshot.complete, "Loading history…"),
+            (self.is_reading_paths(), "Looking for commits…"),
+            (self.is_loading_details, "Reading the commit…"),
+            (self.is_loading_status, "Refreshing changes…"),
+            (self.is_loading_log, "Refreshing history…"),
+            (self.is_fetching, "Checking remotes…"),
+        ];
+        labels.into_iter().find(|(is_on, _)| *is_on).map(|(_, label)| label.into())
+    }
+
+    /// Looks at the remotes once this much time has passed since the last look.
+    fn look_at_remotes_after(&mut self, pause: Duration, cx: &mut Context<Self>) {
+        let elapsed: Duration = self.looked_at.map_or(Duration::MAX, |at| at.elapsed());
+        let delay: Duration = pause.saturating_sub(elapsed).max(FETCH_DELAY);
+        self.fetch_timer = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(delay).await;
+            let _ = this.update(cx, Self::look_at_remotes);
+        }));
+    }
+
+    /// Fetches in the background, so that the commits of others show up by themselves.
+    fn look_at_remotes(&mut self, cx: &mut Context<Self>) {
+        if !self.is_visible || self.is_fetching { return; }
+        self.is_fetching = true;
+        self.looked_at = Some(Instant::now());
+        cx.emit(ModelEvent::Activity);
+        let workdir: PathBuf = self.workdir.clone();
+        let remotes: Arc<Mutex<()>> = self.remotes.clone();
+        let work: Task<Result<()>> = cx.background_executor().spawn(async move {
+            let _turn = remotes.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            command::fetch_quietly(&workdir)
+        });
+        self.fetch_task = Some(cx.spawn(async move |this, cx| {
+            let result: Result<()> = work.await;
+            let _ = this.update(cx, |this, cx| {
+                this.is_fetching = false;
+                this.remotes_answered(result.is_ok());
+                cx.emit(ModelEvent::Activity);
+                let factor: u32 = 1 << this.fetch_failures.min(4);
+                let period: Duration = if this.is_focused { FETCH_PERIOD } else { FETCH_BACKGROUND_PERIOD };
+                if this.is_visible {
+                    this.look_at_remotes_after((period * factor).min(FETCH_LONGEST_PERIOD), cx);
+                }
+            });
+        }));
+    }
+
+    fn remotes_answered(&mut self, is_ok: bool) {
+        let now: Instant = Instant::now();
+        self.looked_at = Some(now);
+        if is_ok {
+            self.fetched_at = Some(now);
+            self.fetch_failures = 0;
+        } else {
+            self.fetch_failures = self.fetch_failures.saturating_add(1);
         }
     }
 
@@ -259,6 +374,7 @@ impl RepoModel {
             return;
         }
         self.is_loading_log = true;
+        cx.emit(ModelEvent::Activity);
         let loader: Arc<Mutex<LogLoader>> = self.loader.clone();
         let scope: Scope = self.scope.clone();
         let (sender, mut receiver) = mpsc::unbounded();
@@ -276,6 +392,7 @@ impl RepoModel {
             let result: Result<()> = load.await;
             let _ = this.update(cx, |this, cx| {
                 this.is_loading_log = false;
+                cx.emit(ModelEvent::Activity);
                 if let Err(error) = result {
                     this.notice(format!("{error:#}"), true, cx);
                 }
@@ -323,6 +440,7 @@ impl RepoModel {
             }
         }
         self.filter = filter;
+        cx.emit(ModelEvent::Activity);
         self.apply_filter(cx);
     }
 
@@ -373,6 +491,7 @@ impl RepoModel {
                     (Vec::new(), Some(Arc::default()))
                 });
                 this.path_history = history;
+                cx.emit(ModelEvent::Activity);
                 this.rows = Some(Arc::new(rows));
                 let is_hidden: bool = this.selected.is_none_or(|id| this.visible_row_of(&id).is_none());
                 if !this.filter.paths.is_empty() && is_hidden && this.row_count() > 0 {
@@ -407,6 +526,8 @@ impl RepoModel {
     pub fn select(&mut self, id: ObjectId, cx: &mut Context<Self>) {
         if self.selected == Some(id) && self.details.is_some() { return; }
         self.selected = Some(id);
+        self.is_loading_details = true;
+        cx.emit(ModelEvent::Activity);
         cx.notify();
         let repo: gix::ThreadSafeRepository = self.repo.clone();
         let read = move |renames: Renames| -> Result<CommitDetails> { details::read(&repo.to_thread_local(), id, renames) };
@@ -423,6 +544,8 @@ impl RepoModel {
     }
 
     fn set_details(&mut self, details: Result<CommitDetails>, cx: &mut Context<Self>) {
+        self.is_loading_details = false;
+        cx.emit(ModelEvent::Activity);
         match details {
             Ok(details) => self.details = Some(Arc::new(details)),
             Err(error) => self.notice(format!("{error:#}"), true, cx),
@@ -442,6 +565,7 @@ impl RepoModel {
             return;
         }
         self.is_loading_status = true;
+        cx.emit(ModelEvent::Activity);
         let workdir: PathBuf = self.workdir.clone();
         let git_dir: PathBuf = self.git_dir.clone();
         let store: Store = self.store.clone();
@@ -454,6 +578,7 @@ impl RepoModel {
             let result: Result<(Status, Changelists, Vec<Stash>)> = read.await;
             let _ = this.update(cx, |this, cx| {
                 this.is_loading_status = false;
+                cx.emit(ModelEvent::Activity);
                 match result {
                     Ok((status, changelists, stashes)) => {
                         this.status = status;
@@ -494,17 +619,36 @@ impl RepoModel {
         }));
     }
 
-    /// Takes over the lines picked in the linked IDE since the last time.
+    /// Whether the linked IDE tells which files are checked, not only which lines.
+    fn shares_files(&self) -> bool {
+        self.changelists.live.as_ref().is_some_and(|live| live.has_files)
+    }
+
+    /// Takes over what was picked in the linked IDE since the last time.
     fn follow_ide(&mut self, cx: &mut Context<Self>) {
-        let Some(live) = self.changelists.live.clone() else {
+        let Some(mut live) = self.changelists.live.clone() else {
             self.ide_lines.clear();
             self.unsent.clear();
             self.sent.clear();
             return;
         };
+        if live.has_files {
+            // the IDE leaves out the untracked files that are not checked
+            let told: FxHashSet<&str> = live.lines.iter().map(|file| file.path.as_str()).collect();
+            let unchecked: Vec<FileLines> = self
+                .status
+                .changes
+                .iter()
+                .filter(|change| change.kind == ChangeKind::Untracked && !told.contains(change.path.as_str()))
+                .map(|change| FileLines { path: change.path.clone(), lines: PickedLines::None })
+                .collect();
+            live.lines.extend(unchecked);
+        }
         let mut unread: Vec<(FileChange, FileLines)> = Vec::new();
         for file in &live.lines {
-            if !self.included_by_default.contains(&file.path) {
+            if live.has_files {
+                if self.change_of(&file.path).is_none() { continue; }
+            } else if !self.included_by_default.contains(&file.path) {
                 // lines of the other lists are not in the next commit of the IDE
                 if self.ide_lines.remove(&file.path).is_some() {
                     self.inclusions.remove(&file.path);
@@ -521,13 +665,19 @@ impl RepoModel {
             }
             let known: Option<&PickedLines> = self.ide_lines.get(&file.path);
             if known == Some(&file.lines) { continue; }
-            // the IDE checks no file by default: only lines are a choice the first time a file shows up
-            if known.is_none() && !matches!(file.lines, PickedLines::Except { .. }) {
+            // the IDE checks no file by default: what was picked here before it opened wins
+            let is_picked_here: bool = self.inclusions.get(&file.path).is_some_and(|picked| *picked != Inclusion::None);
+            if live.has_files && known.is_none() && file.lines == PickedLines::None && is_picked_here {
+                self.unsent.insert(file.path.clone());
+                continue;
+            }
+            // without its files, only lines are a choice the first time one shows up
+            if !live.has_files && known.is_none() && !matches!(file.lines, PickedLines::Except { .. }) {
                 self.ide_lines.insert(file.path.clone(), file.lines.clone());
                 continue;
             }
             match &file.lines {
-                PickedLines::All => drop(self.inclusions.remove(&file.path)),
+                PickedLines::All => drop(self.inclusions.insert(file.path.clone(), Inclusion::All)),
                 PickedLines::None => drop(self.inclusions.insert(file.path.clone(), Inclusion::None)),
                 PickedLines::Except { .. } => {
                     unread.extend(self.change_of(&file.path).map(|change| (change.clone(), file.clone())));
@@ -538,6 +688,7 @@ impl RepoModel {
         }
         self.ide_lines.retain(|path, _| live.lines.iter().any(|file| file.path == *path));
         self.read_ide_lines(unread, cx);
+        self.send_lines(cx);
     }
 
     fn read_ide_lines(&mut self, unread: Vec<(FileChange, FileLines)>, cx: &mut Context<Self>) {
@@ -565,7 +716,7 @@ impl RepoModel {
         }));
     }
 
-    /// Tells the linked IDE which lines were picked here.
+    /// Tells the linked IDE what was picked here.
     fn send_lines(&mut self, cx: &mut Context<Self>) {
         if self.unsent.is_empty() || self.send_task.is_some() { return; }
         self.send_task = Some(cx.spawn(async move |this, cx| {
@@ -618,13 +769,15 @@ impl RepoModel {
 
     /// Assigns every change to its list and forgets choices about files that are gone.
     fn sort_changes(&mut self) {
+        let is_ide_deciding: bool = self.shares_files();
         let changes: &[FileChange] = &self.status.changes;
         self.list_of_change = changes.iter().map(|change| self.changelists.list_of(change)).collect();
         self.included_by_default = changes
             .iter()
             .zip(&self.list_of_change)
             .filter(|(change, list)| {
-                change.kind != ChangeKind::Untracked
+                !is_ide_deciding
+                    && change.kind != ChangeKind::Untracked
                     && self.changelists.lists.get(**list).is_some_and(|list| list.is_active)
             })
             .map(|(change, _)| change.path.clone())
@@ -643,8 +796,9 @@ impl RepoModel {
 
     pub fn include(&mut self, paths: impl IntoIterator<Item = String>, inclusion: &Inclusion, cx: &mut Context<Self>) {
         let is_linked: bool = self.changelists.live.is_some();
+        let is_sharing_files: bool = self.shares_files();
         for path in paths {
-            if is_linked && self.included_by_default.contains(&path) {
+            if is_linked && (is_sharing_files || self.included_by_default.contains(&path)) {
                 self.unsent.insert(path.clone());
             }
             self.inclusions.insert(path, inclusion.clone());
@@ -655,13 +809,19 @@ impl RepoModel {
 
     /// Lines left out of a commit stay out of the next one until they are picked.
     pub fn forget_committed(&mut self, committed: &[(FileChange, Inclusion)], cx: &mut Context<Self>) {
+        let is_sharing_files: bool = self.shares_files();
         for (change, inclusion) in committed {
+            if is_sharing_files {
+                // the IDE would check again what is left of the file
+                self.unsent.insert(change.path.clone());
+            }
             if *inclusion == Inclusion::All {
                 self.inclusions.remove(&change.path);
             } else {
                 self.inclusions.insert(change.path.clone(), Inclusion::None);
             }
         }
+        self.send_lines(cx);
         cx.notify();
     }
 
@@ -728,6 +888,7 @@ impl RepoModel {
             return Task::ready(false);
         }
         self.busy = Some(label.into());
+        cx.emit(ModelEvent::Activity);
         cx.notify();
         let workdir: PathBuf = self.workdir.clone();
         let work: Task<Result<()>> = cx.background_executor().spawn(async move { job(&workdir) });
@@ -736,6 +897,7 @@ impl RepoModel {
             let is_ok: bool = result.is_ok();
             let _ = this.update(cx, |this, cx| {
                 this.busy = None;
+                cx.emit(ModelEvent::Activity);
                 match (result, success) {
                     (Err(error), _) => this.notice(format!("{error:#}"), true, cx),
                     (Ok(()), Some(success)) => this.notice(success, false, cx),
@@ -762,12 +924,43 @@ impl RepoModel {
         .detach();
     }
 
+    /// Same as `execute` for what goes over the network, once nothing else does.
+    fn execute_remotely(
+        &mut self,
+        label: &'static str,
+        success: Option<SharedString>,
+        job: impl FnOnce(&Path) -> Result<()> + Send + 'static,
+        cx: &mut Context<Self>,
+    ) -> Task<bool> {
+        let remotes: Arc<Mutex<()>> = self.remotes.clone();
+        self.execute(
+            label,
+            success,
+            move |workdir| {
+                let _turn = remotes.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                job(workdir)
+            },
+            cx,
+        )
+    }
+
+    fn bring(&mut self, label: &'static str, args: &'static [&'static str], cx: &mut Context<Self>) {
+        let task: Task<bool> =
+            self.execute_remotely(label, None, |workdir| command::run(workdir, args).map(drop), cx);
+        cx.spawn(async move |this, cx| {
+            if task.await {
+                let _ = this.update(cx, |this, _| this.remotes_answered(true));
+            }
+        })
+        .detach();
+    }
+
     pub fn fetch(&mut self, cx: &mut Context<Self>) {
-        self.git("Fetching…", &["fetch", "--all", "--prune"], cx);
+        self.bring("Fetching…", &["fetch", "--all", "--prune"], cx);
     }
 
     pub fn pull(&mut self, cx: &mut Context<Self>) {
-        self.git("Updating…", &["pull", "--no-edit"], cx);
+        self.bring("Pulling…", &["pull", "--no-edit"], cx);
     }
 
     pub fn push(&mut self, cx: &mut Context<Self>) {
@@ -781,7 +974,7 @@ impl RepoModel {
             .refs
             .of_kind(RefKind::Remote)
             .find_map(|reference| reference.name.split_once('/').map(|(remote, _)| remote.to_owned()));
-        self.execute(
+        self.execute_remotely(
             "Pushing…",
             Some(format!("Pushed {branch}").into()),
             move |workdir| push_branch(workdir, &branch, has_upstream, remote.as_deref()),

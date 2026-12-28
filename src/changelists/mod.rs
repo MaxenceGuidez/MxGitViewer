@@ -432,7 +432,7 @@ mod tests {
         let state: &str = r#"{"version":1,"ide":"WebStorm","lists":[
             {"id":"a","name":"Changes","comment":"","is_active":false,"changes":[{"before":"x","after":"x"}]},
             {"id":"b","name":"Later","comment":"","is_active":true,"changes":[{"before":"x","after":"x"}]}
-        ],"lines":[{"path":"x","lines":{"Except":{"text":"0","removed":[1],"added":[2,3]}}}]}"#;
+        ],"lines":[{"path":"x","lines":{"Except":{"text":"0","removed":[1],"added":[2,3]}}},{"path":"y","lines":"All"}],"has_files":true}"#;
         std::fs::write(directory.join("state.json"), state)?;
         assert_eq!(store.read()?.source, Source::Own);
 
@@ -440,7 +440,8 @@ mod tests {
         lock.lock()?;
         let lists: Changelists = store.read()?;
         assert_eq!((lists.source, lists.list_of(&modified("x"))), (Source::Linked, 1));
-        assert_eq!(lists.live.unwrap().lines.len(), 1);
+        let live: Live = lists.live.unwrap();
+        assert_eq!((live.lines.len(), live.has_files), (2, true));
         let sent: Changelists = store.edit(&[Edit::Rename { id: "b".into(), name: "Now".into() }])?;
         assert_eq!((sent.lists[1].name.as_str(), sent.pending), ("Now", 0));
         assert_eq!(store.read()?.live.unwrap().waiting.len(), 1);

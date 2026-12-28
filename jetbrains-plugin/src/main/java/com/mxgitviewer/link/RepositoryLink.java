@@ -23,6 +23,7 @@ import com.intellij.openapi.vcs.ex.PartialLocalLineStatusTracker;
 import com.intellij.openapi.vcs.impl.LineStatusTrackerManager;
 import com.intellij.openapi.vfs.LocalFileSystem;
 import com.intellij.openapi.vfs.VirtualFile;
+import com.intellij.util.ui.ThreeStateCheckBox;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
@@ -52,19 +53,21 @@ final class RepositoryLink {
     private final Path gitDirectory;
     private final Path directory;
     private final ListEdits edits;
+    private final FileChecks checks;
     private final Map<String, Protocol.Lines> lines = new HashMap<>();
     private @Nullable FileChannel lock;
     private @Nullable String written;
 
-    private RepositoryLink(Project project, Path root, Path gitDirectory) {
+    private RepositoryLink(Project project, Path root, Path gitDirectory, FileChecks checks) {
         this.project = project;
         this.root = root;
         this.gitDirectory = gitDirectory;
         this.directory = gitDirectory.resolve("mx-git-viewer").resolve("ide");
         this.edits = new ListEdits(project, root);
+        this.checks = checks;
     }
 
-    static @Nullable RepositoryLink locate(@NotNull Project project, @NotNull Path root) {
+    static @Nullable RepositoryLink locate(@NotNull Project project, @NotNull Path root, @NotNull FileChecks checks) {
         try {
             Path git = root.resolve(".git");
             if (Files.isRegularFile(git)) {
@@ -73,7 +76,7 @@ final class RepositoryLink {
                 if (!target.startsWith("gitdir:")) return null;
                 git = root.resolve(target.substring("gitdir:".length()).strip()).normalize();
             }
-            return Files.isDirectory(git) ? new RepositoryLink(project, root, git) : null;
+            return Files.isDirectory(git) ? new RepositoryLink(project, root, git, checks) : null;
         } catch (IOException exception) {
             LOG.warn(exception);
             return null;
@@ -140,7 +143,8 @@ final class RepositoryLink {
                 LOG.warn("Cannot apply " + file, exception);
             }
         }
-        String state = ReadAction.computeBlocking(this::describe);
+        Map<FilePath, ThreeStateCheckBox.State> checked = onInterfaceThread(checks::read);
+        String state = ReadAction.computeBlocking(() -> describe(checked));
         if (!state.equals(written)) {
             Path temporary = directory.resolve("state.tmp");
             Files.writeString(temporary, state);
@@ -178,7 +182,7 @@ final class RepositoryLink {
             }
         }
         for (Protocol.FileLines file : request.lines()) {
-            if (file.lines() instanceof Protocol.Lines.Except) {
+            if (file.lines() instanceof Protocol.Lines.Except || !checks.isKnown(edits.pathOf(file.path()))) {
                 paths.add(file.path());
             }
         }
@@ -193,6 +197,13 @@ final class RepositoryLink {
     }
 
     private void pick(Protocol.FileLines file) throws Exception {
+        boolean isWhole = file.lines() instanceof Protocol.Lines.Whole;
+        boolean isChecked = onInterfaceThread(() -> {
+            if (project.isDisposed() || !checks.isAvailable()) return false;
+            checks.check(edits.pathOf(file.path()), file.lines() != Protocol.Lines.Whole.NONE);
+            return true;
+        });
+        if (isWhole && isChecked) return;
         VirtualFile virtual = LocalFileSystem.getInstance().findFileByNioFile(root.resolve(file.path()));
         if (virtual == null) return;
         LineStatusTrackerManager manager = LineStatusTrackerManager.getInstanceImpl(project);
@@ -240,7 +251,7 @@ final class RepositoryLink {
         return tracker instanceof PartialLocalLineStatusTracker partial ? partial : null;
     }
 
-    private String describe() {
+    private String describe(@Nullable Map<FilePath, ThreeStateCheckBox.State> checked) {
         ChangeListManager manager = ChangeListManager.getInstance(project);
         JsonArray lists = new JsonArray();
         for (LocalChangeList list : manager.getChangeLists()) {
@@ -263,11 +274,12 @@ final class RepositoryLink {
         state.addProperty("version", Protocol.VERSION);
         state.addProperty("ide", ApplicationInfo.getInstance().getVersionName());
         state.add("lists", lists);
-        state.add("lines", describeLines(manager.getDefaultChangeList().getId()));
+        state.addProperty("has_files", checked != null);
+        state.add("lines", describeLines(manager.getDefaultChangeList().getId(), checked));
         return state.toString();
     }
 
-    private JsonArray describeLines(String activeList) {
+    private JsonArray describeLines(String activeList, @Nullable Map<FilePath, ThreeStateCheckBox.State> checked) {
         Set<String> tracked = new HashSet<>();
         for (LineStatusTracker<?> any : LineStatusTrackerManager.getInstanceImpl(project).getTrackers()) {
             PartialLocalLineStatusTracker tracker = partial(any);
@@ -275,18 +287,37 @@ final class RepositoryLink {
             String path = relativize(tracker.getVirtualFile().getPath());
             if (path == null) continue;
             tracked.add(path);
+            Protocol.Lines picked = LinePicks.read(tracker, checked == null ? activeList : null);
             // MxGitViewer reads the file on the disk: numbers wait until it is saved
-            if (FileDocumentManager.getInstance().isDocumentUnsaved(tracker.getDocument())) continue;
-            Protocol.Lines picked = LinePicks.read(tracker, activeList);
-            if (picked != null) {
+            boolean isWaiting = picked instanceof Protocol.Lines.Except
+                && FileDocumentManager.getInstance().isDocumentUnsaved(tracker.getDocument());
+            if (picked != null && !isWaiting) {
                 lines.put(path, picked);
             }
         }
         lines.keySet().retainAll(tracked);
+        Map<String, Protocol.Lines> picks = checked == null ? lines : mergePicks(checked);
         JsonArray files = new JsonArray();
-        lines.entrySet().stream().sorted(Map.Entry.comparingByKey())
+        picks.entrySet().stream().sorted(Map.Entry.comparingByKey())
             .forEach(entry -> files.add(new Protocol.FileLines(entry.getKey(), entry.getValue()).write()));
         return files;
+    }
+
+    /** Whole files as the commit window has them, and the lines of the others. */
+    private Map<String, Protocol.Lines> mergePicks(Map<FilePath, ThreeStateCheckBox.State> checked) {
+        Map<String, Protocol.Lines> picks = new HashMap<>();
+        checked.forEach((file, state) -> {
+            String path = relativize(file.getPath());
+            if (path == null) return;
+            // the commit window learns later than the tracker which lines are picked
+            Protocol.Lines picked = lines.get(path);
+            if (picked != null) {
+                picks.put(path, picked);
+            } else if (state != ThreeStateCheckBox.State.DONT_CARE) {
+                picks.put(path, state == ThreeStateCheckBox.State.SELECTED ? Protocol.Lines.Whole.ALL : Protocol.Lines.Whole.NONE);
+            }
+        });
+        return picks;
     }
 
     private @Nullable Protocol.Change relativize(Change change) {

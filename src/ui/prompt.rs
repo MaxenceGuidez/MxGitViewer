@@ -1,7 +1,7 @@
 use super::theme::*;
-use super::widgets::{button, field};
+use super::widgets::{button, closes_from_title_bar, field};
 use gpui::{
-    App, AppContext as _, Entity, InteractiveElement as _, IntoElement as _, ParentElement as _, SharedString, Styled as _, Window, div,
+    App, AppContext as _, FocusHandle, Entity, InteractiveElement as _, IntoElement as _, ParentElement as _, SharedString, Styled as _, Window, div,
     prelude::FluentBuilder as _, px, rgb,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
@@ -82,6 +82,10 @@ pub fn open(prompt: Prompt, window: &mut Window, cx: &mut App, on_confirm: impl 
     let alternative: Option<(SharedString, Rc<Submit>)> =
         prompt.alternative.map(|(label, answer)| (label, submitting(answer)));
     let focused: Option<Entity<InputState>> = input.clone();
+    let body: FocusHandle = cx.focus_handle();
+    // enter confirms, unless something would be lost
+    let is_confirmed_by_enter: bool = input.is_none() && !prompt.is_danger;
+    let tracked: FocusHandle = body.clone();
     window.open_dialog(cx, move |dialog, _, _| {
         let on_ok = submit.clone();
         let submitted_by = |button: Button, submit: Rc<Submit>| {
@@ -100,11 +104,13 @@ pub fn open(prompt: Prompt, window: &mut Window, cx: &mut App, on_confirm: impl 
             .on_ok(move |_, window, cx| on_ok(window, cx))
             .child(
                 div()
+                    .track_focus(&tracked)
                     .flex()
                     .flex_col()
                     .pt(px(6.))
                     .gap(px(14.))
                     .occlude()
+                    .child(closes_from_title_bar())
                     .when_some(prompt.message.clone(), |body, message| {
                         body.child(div().text_color(rgb(TEXT_DIM)).child(message))
                     })
@@ -127,5 +133,7 @@ pub fn open(prompt: Prompt, window: &mut Window, cx: &mut App, on_confirm: impl 
     });
     if let Some(input) = focused {
         input.update(cx, |input, cx| input.focus(window, cx));
+    } else if is_confirmed_by_enter {
+        body.focus(window, cx);
     }
 }
