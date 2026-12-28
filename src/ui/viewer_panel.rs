@@ -1,44 +1,39 @@
 use super::diff_panel::DiffPanel;
-use super::layout::update_layout;
-use super::model::{Document, RepoModel};
+use super::model::{Document, ModelEvent, RepoModel};
 use super::theme::*;
-use super::widgets::{close_button, empty_state, file_icon, icon, panel_header, toolbar};
+use super::widgets::{close_button, file_icon, icon, path_menus, toolbar};
 use gpui::{
     AnyElement, AppContext as _, ClickEvent, Context, Entity, InteractiveElement as _, IntoElement, MouseButton,
     ParentElement as _, Render, ScrollHandle, StatefulInteractiveElement as _, Styled as _, Window, div,
     prelude::FluentBuilder as _, px, rgb,
 };
-use gpui_component::menu::{ContextMenuExt as _, PopupMenuItem};
+use gpui_component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
 use gpui_component::tooltip::Tooltip;
 use mx_git_viewer::git::diff::DiffSource;
-use mx_git_viewer::settings::Panel;
+use mx_git_viewer::git::status::FileChange;
+use std::path::PathBuf;
 
-/// Files and diffs, one tab each.
+/// Background of the application: open files and diffs, one tab each.
 pub struct ViewerPanel {
     model: Entity<RepoModel>,
     tabs: Vec<Entity<DiffPanel>>,
     active: usize,
-    is_visible: bool,
     /// Tab the context menu is about.
     context: usize,
+    /// Tab whose tooltip would cover its menu, until the mouse leaves it.
+    quiet: Option<usize>,
     scroll: ScrollHandle,
 }
 
 impl ViewerPanel {
     pub fn new(model: Entity<RepoModel>) -> Self {
-        Self { model, tabs: Vec::new(), active: 0, is_visible: false, context: 0, scroll: ScrollHandle::new() }
-    }
-
-    pub fn set_visible(&mut self, is_visible: bool, cx: &mut Context<Self>) {
-        if self.is_visible == is_visible { return; }
-        self.is_visible = is_visible;
-        self.sync(cx);
+        Self { model, tabs: Vec::new(), active: 0, context: 0, quiet: None, scroll: ScrollHandle::new() }
     }
 
     /// Only the tab on screen follows the working tree.
     fn sync(&mut self, cx: &mut Context<Self>) {
         for (index, tab) in self.tabs.iter().enumerate() {
-            let is_visible: bool = self.is_visible && index == self.active;
+            let is_visible: bool = index == self.active;
             tab.update(cx, |tab, cx| tab.set_visible(is_visible, cx));
         }
         cx.notify();
@@ -67,7 +62,7 @@ impl ViewerPanel {
         if index < self.active || self.active == self.tabs.len() {
             self.active = self.active.saturating_sub(1);
         }
-        self.after_close(cx);
+        self.sync(cx);
     }
 
     pub fn close_active(&mut self, cx: &mut Context<Self>) {
@@ -78,14 +73,41 @@ impl ViewerPanel {
         let kept: Option<Entity<DiffPanel>> = except.and_then(|index| self.tabs.get(index).cloned());
         self.tabs = kept.into_iter().collect();
         self.active = 0;
-        self.after_close(cx);
+        self.sync(cx);
     }
 
-    fn after_close(&mut self, cx: &mut Context<Self>) {
-        self.sync(cx);
-        if self.tabs.is_empty() {
-            update_layout(cx, |layout| layout.set_open(Panel::Viewer, false));
-        }
+    fn tab_menu(menu: PopupMenu, panel: &Entity<Self>, window: &mut Window, cx: &mut Context<PopupMenu>) -> PopupMenu {
+        let viewer: &Self = panel.read(cx);
+        let Some(tab) = viewer.tabs.get(viewer.context) else { return menu };
+        let document: Document = tab.read(cx).document.clone();
+        let model: Entity<RepoModel> = viewer.model.clone();
+        let state: &RepoModel = model.read(cx);
+        let path: String = document.path().to_owned();
+        let workdir: PathBuf = state.workdir.clone();
+        let change: Option<FileChange> = state.change_of(&path).cloned();
+        let has_file: bool = workdir.join(&path).is_file();
+        let open = |label: &'static str, document: Option<Document>| {
+            let model: Entity<RepoModel> = model.clone();
+            PopupMenuItem::new(label).disabled(document.is_none()).on_click(move |_, _, cx| {
+                let Some(document) = document.clone() else { return };
+                model.update(cx, |_, cx| cx.emit(ModelEvent::Open(document)));
+            })
+        };
+        let other: PopupMenuItem = match document {
+            Document::File { .. } => {
+                open("Show Diff", change.map(|change| Document::Diff { source: DiffSource::Worktree, change }))
+            }
+            Document::Diff { .. } => open("Show File", has_file.then(|| Document::File { path: path.clone() })),
+        };
+        let entry = |label: &'static str, run: fn(&mut Self, &mut Context<Self>)| {
+            let panel: Entity<Self> = panel.clone();
+            PopupMenuItem::new(label).on_click(move |_, _, cx| panel.update(cx, run))
+        };
+        path_menus(menu.item(other).separator(), workdir, vec![path], window, cx)
+            .separator()
+            .item(entry("Close", |panel, cx| panel.close(panel.context, cx)))
+            .item(entry("Close Others", |panel, cx| panel.close_all(Some(panel.context), cx)))
+            .item(entry("Close All", |panel, cx| panel.close_all(None, cx)))
     }
 
     fn render_tab(&self, index: usize, tab: &Entity<DiffPanel>, cx: &mut Context<Self>) -> AnyElement {
@@ -120,7 +142,14 @@ impl ViewerPanel {
             .rounded(CONTROL_RADIUS)
             .when(is_active, |tab| tab.bg(rgb(SELECTION_INACTIVE)))
             .when(!is_active, |tab| tab.hover(|style| style.bg(rgb(HOVER))))
-            .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
+            .when(self.quiet != Some(index), |tab| {
+                tab.tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
+            })
+            .on_hover(cx.listener(|this, is_hovered: &bool, _, cx| {
+                if !is_hovered && this.quiet.take().is_some() {
+                    cx.notify();
+                }
+            }))
             .child(glyph)
             .child(div().max_w(px(240.)).truncate().text_color(color).child(name))
             .child(
@@ -137,45 +166,66 @@ impl ViewerPanel {
                     this.close(index, cx);
                 }
             }))
-            .on_mouse_down(MouseButton::Right, cx.listener(move |this, _, _, _| this.context = index))
+            .on_mouse_down(MouseButton::Right, cx.listener(move |this, _, _, cx| {
+                this.context = index;
+                this.quiet = Some(index);
+                cx.notify();
+            }))
             .into_any_element()
     }
 }
 
+fn render_empty() -> gpui::Div {
+    let shortcut = |label: &'static str, keys: &'static str| {
+        div()
+            .flex()
+            .w(px(230.))
+            .justify_between()
+            .child(div().text_color(rgb(TEXT_FAINT)).child(label))
+            .child(div().text_color(rgb(LINK)).child(keys))
+    };
+    div()
+        .flex()
+        .flex_col()
+        .size_full()
+        .overflow_hidden()
+        .items_center()
+        .justify_center()
+        .gap(px(8.))
+        .child(div().pb(px(8.)).text_color(rgb(TEXT_DIM)).child("Open a file or pick a change to see its diff"))
+        .child(shortcut("Files", "Alt+1"))
+        .child(shortcut("Changes", "Alt+0"))
+        .child(shortcut("History", "Alt+9"))
+        .child(shortcut("Search the history", "Ctrl+F"))
+}
+
 impl Render for ViewerPanel {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let tools: Option<AnyElement> =
-            self.tabs.get(self.active).cloned().map(|tab| tab.update(cx, |tab, cx| tab.render_tools(cx).into_any_element()));
-        let header: gpui::Div = panel_header("Viewer").overflow_hidden().child(div().flex_1()).children(tools);
-        let view: gpui::Div = div().flex().flex_col().size_full().child(header);
-        let Some(active) = self.tabs.get(self.active) else {
-            return view.child(empty_state("Select a file to see it here"));
-        };
+        let view: gpui::Div = div().flex().flex_col().size_full();
+        let Some(active) = self.tabs.get(self.active).cloned() else { return view.child(render_empty()) };
+        let tools: AnyElement = active.update(cx, |tab, cx| tab.render_tools(cx).into_any_element());
         let tabs: Vec<AnyElement> =
             self.tabs.iter().enumerate().map(|(index, tab)| self.render_tab(index, tab, cx)).collect();
         let panel: Entity<Self> = cx.entity();
         view.child(
-            toolbar().child(
-                div()
-                    .id("file-tabs")
-                    .flex()
-                    .size_full()
-                    .items_center()
-                    .gap(px(4.))
-                    .overflow_x_scroll()
-                    .track_scroll(&self.scroll)
-                    .children(tabs)
-                    .context_menu(move |menu, _, _| {
-                        let entry = |label: &'static str, run: fn(&mut Self, &mut Context<Self>)| {
-                            let panel: Entity<Self> = panel.clone();
-                            PopupMenuItem::new(label).on_click(move |_, _, cx| panel.update(cx, run))
-                        };
-                        menu.item(entry("Close", |panel, cx| panel.close(panel.context, cx)))
-                            .item(entry("Close Others", |panel, cx| panel.close_all(Some(panel.context), cx)))
-                            .item(entry("Close All", |panel, cx| panel.close_all(None, cx)))
-                    }),
-            ),
+            toolbar()
+                .overflow_hidden()
+                .child(
+                    div()
+                        .id("file-tabs")
+                        .flex()
+                        .flex_1()
+                        .min_w(px(120.))
+                        .h_full()
+                        .items_center()
+                        .gap(px(4.))
+                        .overflow_x_scroll()
+                        .track_scroll(&self.scroll)
+                        .children(tabs)
+                        .context_menu(move |menu, window, cx| Self::tab_menu(menu, &panel, window, cx)),
+                )
+                .child(tools),
         )
-        .child(div().flex_1().min_h_0().child(active.clone()))
+        .child(div().flex_1().min_h_0().child(active))
     }
 }

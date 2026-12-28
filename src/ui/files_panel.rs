@@ -1,9 +1,9 @@
 use super::layout::{SharedLayout, layout, update_layout};
 use super::model::{Document, ModelEvent, RepoModel};
 use super::theme::*;
-use super::widgets::{chevron, file_icon, icon, icon_button, open_in_explorer, panel_header, separator, toggle_button, toolbar};
+use super::widgets::{chevron, file_icon, icon, icon_button, panel_header, path_menus, separator, toggle_button, toolbar};
 use gpui::{
-    AnyElement, ClipboardItem, Context, Entity, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Render,
+    AnyElement, Context, Entity, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Render,
     Rgba, StatefulInteractiveElement as _, Styled as _, Subscription, Task, UniformListScrollHandle, Window,
     div, prelude::FluentBuilder as _, px, rgb, uniform_list,
 };
@@ -283,10 +283,16 @@ impl FilesPanel {
     }
 }
 
-fn entry_menu(menu: PopupMenu, model: &Entity<RepoModel>, path: &str, cx: &gpui::App) -> PopupMenu {
+fn entry_menu(
+    menu: PopupMenu,
+    model: &Entity<RepoModel>,
+    path: &str,
+    window: &mut Window,
+    cx: &mut Context<PopupMenu>,
+) -> PopupMenu {
     let is_directory: bool = path.ends_with('/');
     let state: &RepoModel = model.read(cx);
-    let file: PathBuf = state.workdir.join(path.trim_end_matches('/').replace('/', std::path::MAIN_SEPARATOR_STR));
+    let workdir: PathBuf = state.workdir.clone();
     let open = |label: &'static str, document: Document| {
         let model: Entity<RepoModel> = model.clone();
         PopupMenuItem::new(label).on_click(move |_, _, cx| {
@@ -303,19 +309,15 @@ fn entry_menu(menu: PopupMenu, model: &Entity<RepoModel>, path: &str, cx: &gpui:
         menu = menu.separator();
     }
     let model: Entity<RepoModel> = model.clone();
-    let copied: String = path.trim_end_matches('/').to_owned();
-    let filtered: String = copied.clone();
-    menu.item(PopupMenuItem::new("Show in History").on_click(move |_, _, cx| {
+    let filtered: String = path.trim_end_matches('/').to_owned();
+    let menu: PopupMenu = menu.item(PopupMenuItem::new("Show in History").on_click(move |_, _, cx| {
         model.update(cx, |model, cx| {
             let filter: Filter = Filter { path: Some(filtered.clone()), ..model.filter.clone() };
             model.set_filter(filter, cx);
             cx.emit(ModelEvent::Reveal);
         });
-    }))
-    .item(PopupMenuItem::new("Copy Path").on_click(move |_, _, cx| {
-        cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()));
-    }))
-    .item(PopupMenuItem::new("Show in Explorer").on_click(move |_, _, _| open_in_explorer(&file)))
+    }));
+    path_menus(menu.separator(), workdir, vec![path.to_owned()], window, cx)
 }
 
 impl Render for FilesPanel {
@@ -364,10 +366,10 @@ impl Render for FilesPanel {
                             .track_scroll(&self.scroll),
                     )
                     .child(Scrollbar::vertical(&self.scroll))
-                    .context_menu(move |menu, _, cx| {
+                    .context_menu(move |menu, window, cx| {
                         let state: &Self = panel.read(cx);
                         match state.selected.clone() {
-                            Some(path) => entry_menu(menu, &state.model, &path, cx),
+                            Some(path) => entry_menu(menu, &state.model.clone(), &path, window, cx),
                             None => menu.label("Select a file"),
                         }
                     }),

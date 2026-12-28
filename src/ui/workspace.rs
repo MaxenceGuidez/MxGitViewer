@@ -1,3 +1,4 @@
+use super::branch_picker::BranchPicker;
 use super::clone_dialog::CloneDialog;
 use super::git_updates::GitUpdates;
 use super::layout::{SharedLayout, layout};
@@ -7,20 +8,24 @@ use super::settings_dialog::{SettingsDialog, notice_dot};
 use super::theme::*;
 use super::widgets::{button, close_button, dragged_label, icon, icon_button, menu_button};
 use gpui::{
-    AnyElement, AppContext as _, ClickEvent, Context, Div, Entity, Focusable as _, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
+    AnyElement, App, AppContext as _, ClickEvent, Context, DismissEvent, Div, Entity, Focusable as _, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
     PathPromptOptions, Render, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Subscription, Task,
     Window, WindowBounds, div, prelude::FluentBuilder as _, px, rgb,
 };
 use gpui_component::button::ButtonVariants as _;
+use gpui_component::popover::Popover;
 use gpui_component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_component::notification::Notification;
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{TitleBar, WindowExt as _};
-use mx_git_viewer::settings::Settings;
+use mx_git_viewer::settings::{ActionsPlace, ProjectSwitcher, Settings};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 const SAVE_DELAY: Duration = Duration::from_millis(500);
+
+/// Width of the window buttons, less the space left before the title bar.
+const WINDOW_BUTTONS_WIDTH: f32 = 90.;
 
 /// Position of the project being moved.
 #[derive(Clone, Copy)]
@@ -36,10 +41,13 @@ struct Tab {
 
 impl Tab {
     fn new(path: PathBuf) -> Self {
-        let name: SharedString =
-            path.file_name().map_or_else(|| "repository".into(), |name| name.to_string_lossy().into_owned().into());
+        let name: SharedString = project_name(&path);
         Self { path, name, view: None, observer: None }
     }
+}
+
+fn project_name(path: &Path) -> SharedString {
+    path.file_name().map_or_else(|| "repository".into(), |name| name.to_string_lossy().into_owned().into())
 }
 
 pub struct Workspace {
@@ -47,6 +55,9 @@ pub struct Workspace {
     tabs: Vec<Tab>,
     active: usize,
     updates: Entity<GitUpdates>,
+    /// Open while it exists.
+    branch_picker: Option<(Entity<BranchPicker>, Subscription)>,
+    is_project_menu_open: bool,
     save_task: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
@@ -70,7 +81,16 @@ impl Workspace {
         ];
         let tabs: Vec<Tab> = settings.open.iter().filter(|path| path.exists()).cloned().map(Tab::new).collect();
         let active: usize = settings.active.min(tabs.len().saturating_sub(1));
-        let mut workspace: Self = Self { settings, tabs, active, updates, save_task: None, _subscriptions: subscriptions };
+        let mut workspace: Self = Self {
+            settings,
+            tabs,
+            active,
+            updates,
+            branch_picker: None,
+            is_project_menu_open: false,
+            save_task: None,
+            _subscriptions: subscriptions,
+        };
         match requested {
             Some(path) => workspace.open(&path, window, cx),
             None => workspace.activate(active, window, cx),
@@ -81,6 +101,7 @@ impl Workspace {
     /// Saves the layout once it stops changing.
     fn keep_layout(&mut self, cx: &mut Context<Self>) {
         self.settings.layout = layout(cx).clone();
+        cx.notify();
         self.save_task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(SAVE_DELAY).await;
             let _ = this.update(cx, |this, _| this.remember_tabs());
@@ -114,6 +135,7 @@ impl Workspace {
     }
 
     fn activate(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.branch_picker = None;
         self.set_active_visible(false, cx);
         self.active = index;
         let Some(tab) = self.tabs.get_mut(index) else {
@@ -252,15 +274,132 @@ impl Workspace {
             .on_drop(cx.listener(move |this, moved: &DraggedTab, _, cx| this.move_tab(moved.0, index, cx)))
     }
 
+    /// Recent projects without the open ones.
+    fn closed_recent(&self) -> Vec<PathBuf> {
+        let is_open = |path: &Path| self.tabs.iter().any(|tab| tab.path == path);
+        self.settings.recent.iter().filter(|path| !is_open(path)).cloned().collect()
+    }
+
+    fn render_project_menu(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let name: SharedString = self.tabs.get(self.active).map_or_else(|| "Open a project".into(), |tab| tab.name.clone());
+        let workspace: Entity<Self> = cx.entity();
+        let label: Div = div()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .children(self.tabs.get(self.active).map(|tab| project_badge(&tab.name)))
+            .child(div().max_w(px(260.)).truncate().text_size(FONT_SIZE).child(name))
+            .child(icon("chevron-down", px(14.), rgb(TEXT_DIM)));
+        div().flex_none().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).child(
+            Popover::new("projects")
+                .trigger(menu_button("project", label))
+                .open(self.is_project_menu_open)
+                .on_open_change(cx.listener(|this, is_open: &bool, _, cx| {
+                    this.is_project_menu_open = *is_open;
+                    cx.notify();
+                }))
+                .p(px(6.))
+                .content(move |_, _, cx| workspace.update(cx, |workspace, cx| workspace.render_projects(cx))),
+        )
+    }
+
+    fn render_projects(&self, cx: &mut Context<Self>) -> AnyElement {
+        let row = |id: (&'static str, usize)| {
+            div()
+                .id(id)
+                .group("project")
+                .flex()
+                .flex_none()
+                .items_center()
+                .h(px(30.))
+                .px(px(8.))
+                .gap(px(9.))
+                .rounded(px(5.))
+                .hover(|style| style.bg(rgb(CONTROL_HOVER)))
+        };
+        let title = |title: &'static str| {
+            div().flex_none().px(px(8.)).py(px(5.)).text_size(SMALL_FONT_SIZE).text_color(rgb(TEXT_FAINT)).child(title)
+        };
+        let name = |name: SharedString| div().flex_none().max_w(px(220.)).truncate().child(name);
+        let location = |path: &Path| {
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_size(SMALL_FONT_SIZE)
+                .text_color(rgb(TEXT_FAINT))
+                .child(path.to_string_lossy().into_owned())
+        };
+        let open: Vec<AnyElement> = self
+            .tabs
+            .iter()
+            .enumerate()
+            .map(|(index, tab)| {
+                row(("open-project", index))
+                    .when(index == self.active, |row| row.bg(rgb(SELECTION)))
+                    .child(project_badge(&tab.name))
+                    .child(name(tab.name.clone()))
+                    .child(location(&tab.path))
+                    .child(
+                        close_button(("close-project", index))
+                            .invisible()
+                            .group_hover("project", |style| style.visible())
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.close(index, window, cx);
+                            })),
+                    )
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.is_project_menu_open = false;
+                        this.activate(index, window, cx);
+                    }))
+                    .into_any_element()
+            })
+            .collect();
+        let recent: Vec<AnyElement> = self
+            .closed_recent()
+            .into_iter()
+            .enumerate()
+            .map(|(index, path)| {
+                let label: SharedString = project_name(&path);
+                row(("recent-project", index))
+                    .child(project_badge(&label))
+                    .child(name(label))
+                    .child(location(&path))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.is_project_menu_open = false;
+                        this.open(&path, window, cx);
+                    }))
+                    .into_any_element()
+            })
+            .collect();
+        let action = |index: usize, glyph: &str, label: &'static str, run: fn(&mut Self, &mut Window, &mut Context<Self>)| {
+            row(("project-action", index)).child(icon(glyph, px(16.), rgb(TEXT_DIM))).child(label).on_click(cx.listener(
+                move |this, _, window, cx| {
+                    this.is_project_menu_open = false;
+                    run(this, window, cx);
+                    cx.notify();
+                },
+            ))
+        };
+        div()
+            .id("project-list")
+            .flex()
+            .flex_col()
+            .w(px(460.))
+            .max_h(px(560.))
+            .overflow_y_scroll()
+            .child(action(0, "folder-open", "Open Repository…", Self::browse))
+            .child(action(1, "folder-down", "Clone Repository…", Self::clone_repository))
+            .child(div().flex_none().h(px(1.)).my(px(5.)).bg(rgb(CONTROL_BORDER)))
+            .when(!open.is_empty(), |list| list.child(title("Open Projects")).children(open))
+            .when(!recent.is_empty(), |list| list.child(title("Recent Projects")).children(recent))
+            .into_any_element()
+    }
+
     fn render_open_menu(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let workspace: Entity<Self> = cx.entity();
-        let recent: Vec<PathBuf> = self
-            .settings
-            .recent
-            .iter()
-            .filter(|path| !self.tabs.iter().any(|tab| tab.path == **path))
-            .cloned()
-            .collect();
+        let recent: Vec<PathBuf> = self.closed_recent();
         menu_button("open", icon("plus", px(15.), rgb(TEXT))).dropdown_menu(move |menu, _, _| {
             let browse: Entity<Self> = workspace.clone();
             let clone: Entity<Self> = workspace.clone();
@@ -286,8 +425,7 @@ impl Workspace {
         let state: &RepoModel = model.read(cx);
         let branch: String = state.snapshot.refs.current_branch().map_or_else(|| "detached".to_owned(), str::to_owned);
         let (ahead, behind) = (state.status.ahead, state.status.behind);
-        let busy: Option<SharedString> = state.busy.clone();
-        let is_idle: bool = busy.is_none();
+        let is_idle: bool = state.busy.is_none();
         let action = |id: &'static str, glyph: &str, label: String, tooltip: &'static str, run: fn(&mut RepoModel, &mut Context<RepoModel>)| {
             let model: Entity<RepoModel> = model.clone();
             title_button(id, glyph, label, tooltip, is_idle)
@@ -301,21 +439,50 @@ impl Workspace {
                 .items_center()
                 .gap(px(4.))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .children(busy.map(|busy| div().pr(px(8.)).text_color(rgb(TEXT_DIM)).child(busy)))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(5.))
-                        .pr(px(8.))
-                        .child(icon("git-branch", px(14.), rgb(TEXT_DIM)))
-                        .child(div().max_w(px(240.)).truncate().child(branch)),
-                )
+                .child(self.render_branch(branch, &model, cx))
                 .child(action("fetch", "refresh-cw", "Fetch".into(), "Fetch every remote", RepoModel::fetch))
                 .child(action("pull", "arrow-down-left", count("Pull", behind), "Pull the current branch", RepoModel::pull))
                 .child(action("push", "arrow-up-right", count("Push", ahead), "Push the current branch", RepoModel::push))
                 .into_any_element(),
         )
+    }
+
+    /// What Git is doing.
+    fn render_busy(&self, cx: &App) -> Option<Div> {
+        let busy: SharedString = self.active_view()?.read(cx).model.read(cx).busy.clone()?;
+        Some(div().flex_none().px(px(8.)).text_color(rgb(TEXT_DIM)).child(busy))
+    }
+
+    fn render_branch(&self, branch: String, model: &Entity<RepoModel>, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let label: Div = div()
+            .flex()
+            .items_center()
+            .gap(px(5.))
+            .child(icon("git-branch", px(14.), rgb(TEXT_DIM)))
+            .child(div().max_w(px(240.)).truncate().text_size(FONT_SIZE).child(branch))
+            .child(icon("chevron-down", px(14.), rgb(TEXT_DIM)));
+        let picker: Option<Entity<BranchPicker>> = self.branch_picker.as_ref().map(|(picker, _)| picker.clone());
+        let model: Entity<RepoModel> = model.clone();
+        Popover::new("branches")
+            .trigger(menu_button("branch", label))
+            .open(picker.is_some())
+            .on_open_change(cx.listener(move |this, is_open: &bool, window, cx| {
+                this.branch_picker = is_open.then(|| {
+                    let picker: Entity<BranchPicker> = cx.new(|cx| BranchPicker::new(model.clone(), window, cx));
+                    // the popover only knows about it once it is drawn
+                    picker.focus_handle(cx).focus(window, cx);
+                    let closing: Subscription = cx.subscribe(&picker, |this, _, _: &DismissEvent, cx| {
+                        this.branch_picker = None;
+                        cx.notify();
+                    });
+                    (picker, closing)
+                });
+                cx.notify();
+            }))
+            .p(px(6.))
+            .when_some(picker, |popover, picker| {
+                popover.track_focus(&picker.focus_handle(cx)).content(move |_, _, _| picker.clone())
+            })
     }
 
     fn render_settings(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -335,6 +502,41 @@ impl Workspace {
                     .on_click(move |_, window, cx| SettingsDialog::open(updates.clone(), window, cx)),
             )
             .when(notice.is_some(), |button| button.child(notice_dot().absolute().top(px(3.)).right(px(3.))))
+    }
+
+    fn render_title_bar(&self, cx: &mut Context<Self>) -> Div {
+        let projects: Div = div().flex().min_w_0().items_center().gap(px(4.));
+        let projects: Div = match layout(cx).project_switcher {
+            ProjectSwitcher::Menu => projects.child(self.render_project_menu(cx)),
+            ProjectSwitcher::Tabs => {
+                let tabs: Vec<AnyElement> = self
+                    .tabs
+                    .iter()
+                    .enumerate()
+                    .map(|(index, tab)| self.render_tab(index, tab, cx).into_any_element())
+                    .collect();
+                projects
+                    .child(div().flex().min_w_0().overflow_hidden().gap(px(4.)).children(tabs))
+                    .child(self.render_open_menu(cx))
+            }
+        };
+        let bar: Div = div().flex().items_center().size_full().gap(px(4.));
+        let actions: Option<AnyElement> = self.render_actions(cx);
+        let end: Div = div().flex().flex_none().items_center().justify_end().children(self.render_busy(cx));
+        match layout(cx).actions_place {
+            ActionsPlace::Right => bar
+                .child(projects)
+                .child(div().flex_1())
+                .child(end)
+                .children(actions)
+                .child(self.render_settings(cx)),
+            // equal sides, once the window buttons are counted
+            ActionsPlace::Center => bar
+                .child(projects.flex_1().overflow_hidden())
+                .child(div().flex_none().w(px(WINDOW_BUTTONS_WIDTH)))
+                .children(actions)
+                .child(end.flex_1().child(self.render_settings(cx))),
+        }
     }
 
     fn render_welcome(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -385,6 +587,33 @@ impl Workspace {
     }
 }
 
+/// Initials of a project on a color of its own.
+fn project_badge(name: &str) -> Div {
+    let mut words = name.split(|character: char| !character.is_alphanumeric()).filter(|word| !word.is_empty());
+    let first: Option<&str> = words.next();
+    let initials: String = [first, words.next()]
+        .into_iter()
+        .flatten()
+        .filter_map(|word| word.chars().next())
+        .flat_map(char::to_uppercase)
+        .collect();
+    let hash: u32 = name.bytes().fold(0x811c_9dc5, |hash: u32, byte| (hash ^ u32::from(byte)).wrapping_mul(0x0100_0193));
+    // mixed once more, so that close names get distant colors
+    let hash: u32 = (hash ^ (hash >> 15)).wrapping_mul(0xc2b2_ae35);
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .size(px(18.))
+        .rounded(px(4.))
+        .bg(gpui::hsla((hash >> 16) as f32 / 65_536., 0.45, 0.42, 1.))
+        .text_color(rgb(0xffffff))
+        .text_size(px(9.))
+        .font_weight(gpui::FontWeight::SEMIBOLD)
+        .child(initials)
+}
+
 fn title_button(id: &'static str, glyph: &str, label: String, tooltip: impl Into<SharedString>, is_enabled: bool) -> Stateful<Div> {
     let tooltip: SharedString = tooltip.into();
     let color: u32 = if is_enabled { TEXT } else { 0x5a5d63 };
@@ -405,8 +634,7 @@ fn title_button(id: &'static str, glyph: &str, label: String, tooltip: impl Into
 
 impl Render for Workspace {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let tabs: Vec<AnyElement> =
-            self.tabs.iter().enumerate().map(|(index, tab)| self.render_tab(index, tab, cx).into_any_element()).collect();
+        let bar: Div = self.render_title_bar(cx);
         let content: AnyElement = match self.active_view() {
             Some(view) => view.clone().into_any_element(),
             None => self.render_welcome(cx).into_any_element(),
@@ -425,18 +653,7 @@ impl Render for Workspace {
                 }
             }))
             .child(
-                TitleBar::new().h(px(40.)).bg(rgb(WINDOW)).child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .size_full()
-                        .gap(px(4.))
-                        .child(div().flex().min_w_0().overflow_hidden().gap(px(4.)).children(tabs))
-                        .child(self.render_open_menu(cx))
-                        .child(div().flex_1())
-                        .children(self.render_actions(cx))
-                        .child(self.render_settings(cx)),
-                ),
+                TitleBar::new().h(px(40.)).bg(rgb(WINDOW)).child(bar),
             )
             .child(div().flex_1().min_h_0().child(content))
     }

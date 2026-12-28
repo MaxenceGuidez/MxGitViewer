@@ -11,27 +11,29 @@ windows, without opening a project in an IDE.
 - Commit of whole files, blocks of changes or single lines
 - Changelists, amend, commit and push, rollback and stash
 - Files of the working directory, as a tree or a flat list, colored by Git status
-- Viewer with a tab per file or diff
+- Files and diffs in tabs, in the middle of the window
+- Branch switcher with search in the title bar
 - Changelists shared with JetBrains IDEs through `.idea/workspace.xml`
 - Branches, tags and stashes: checkout, create, rename, delete, merge, rebase
 - Cherry-pick, revert, reset, fetch, pull and push
 - Conflicts: accept yours or theirs, mark as resolved, continue or abort
+- Appearance settings: projects as tabs or as a dropdown, Git actions on the right or in the center
 - Settings with the versions of Git for Windows: what is installed, what is new, release notes and installation
 - Several repositories in tabs, opened or cloned, refreshed automatically when files change
-- One arrangement for every repository: drag the borders, the buttons of the left bar and the repository tabs
+- One arrangement for every repository, like JetBrains IDEs: drag the button of a panel to the top left, the bottom
+  left or the top right to open it there. Each place shows one panel at a time
 
 ## Shortcuts
 
 | Shortcut | Action |
 | --- | --- |
 | `Alt+1` | Show or hide the files |
-| `Alt+2` | Show or hide the viewer |
 | `Alt+0` | Show or hide the changes |
 | `Alt+9` | Show or hide the history |
 | `Ctrl+F` | Search the history |
 | `Ctrl+Enter` | Commit, from the message field |
 | `F5` | Refresh |
-| `Ctrl+W` | Close the file shown in the viewer |
+| `Ctrl+W` | Close the open file or diff |
 | Middle click | Close a tab |
 
 ## Commit a part of a file

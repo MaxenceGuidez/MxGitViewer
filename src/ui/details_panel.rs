@@ -3,13 +3,13 @@ use super::model::{Document, ModelEvent, RepoModel};
 use super::theme::*;
 use super::time;
 use super::tree::{Node, TreeRow, flatten};
-use super::widgets::{chevron, empty_state, file_icon, file_label, icon, icon_button, open_in_explorer, toggle_button, toolbar};
+use super::widgets::{chevron, empty_state, file_icon, file_label, icon, icon_button, path_menus, toggle_button, toolbar};
 use gpui::{
     AnyElement, ClipboardItem, Context, Entity, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
     Render, ScrollHandle, StatefulInteractiveElement as _, Styled as _, Subscription, UniformListScrollHandle, Window,
     div, prelude::FluentBuilder as _, px, relative, rgb, uniform_list,
 };
-use gpui_component::menu::{ContextMenuExt as _, PopupMenuItem};
+use gpui_component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
 use gpui_component::scroll::Scrollbar;
 use mx_git_viewer::git::ObjectId;
 use mx_git_viewer::git::details::{CommitDetails, Person};
@@ -293,17 +293,15 @@ impl Render for DetailsPanel {
                             .track_scroll(&self.scroll),
                     )
                     .child(Scrollbar::vertical(&self.scroll))
-                    .context_menu(move |menu, _, cx| {
+                    .context_menu(move |menu, window, cx| {
                         let state: &Self = panel.read(cx);
                         let change: Option<FileChange> = state
                             .selected
                             .and_then(|index| state.model.read(cx).details.as_ref()?.changes.get(index).cloned());
                         let Some(change) = change else { return menu.label("Select a file") };
                         let model: Entity<RepoModel> = state.model.clone();
-                        let copied: String = change.path.clone();
                         let filter_path: String = change.path.clone();
-                        let file: std::path::PathBuf = workdir.join(&change.path);
-                        menu.item(PopupMenuItem::new("Show File History").on_click(move |_, _, cx| {
+                        let menu: PopupMenu = menu.item(PopupMenuItem::new("Show File History").on_click(move |_, _, cx| {
                             model.update(cx, |model, cx| {
                                 let filter = mx_git_viewer::git::log::Filter {
                                     path: Some(filter_path.clone()),
@@ -312,10 +310,8 @@ impl Render for DetailsPanel {
                                 model.set_filter(filter, cx);
                             });
                         }))
-                        .item(PopupMenuItem::new("Copy Path").on_click(move |_, _, cx| {
-                            cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()));
-                        }))
-                        .item(PopupMenuItem::new("Show in Explorer").on_click(move |_, _, _| open_in_explorer(&file)))
+                        .separator();
+                        path_menus(menu, workdir.clone(), vec![change.path], window, cx)
                     }),
             )
             .child(

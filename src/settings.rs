@@ -4,91 +4,150 @@ use std::path::{Path, PathBuf};
 
 const MAX_RECENT: usize = 20;
 
-/// Tool windows of a repository.
+/// Tool windows of a repository, around its open files.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Panel {
     Files,
     Changes,
     History,
-    Viewer,
 }
 
 impl Panel {
-    pub const ALL: [Self; 4] = [Self::Files, Self::Changes, Self::History, Self::Viewer];
+    pub const ALL: [Self; 3] = [Self::Files, Self::Changes, Self::History];
+}
 
-    /// Lists take a column each. The others share what is left, one above the other.
-    pub fn is_column(self) -> bool {
-        matches!(self, Self::Files | Self::Changes)
-    }
+/// Where the button of a panel is, which decides where the panel opens. One panel at a time in each.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Zone {
+    /// Column on the left.
+    LeftTop,
+    /// Row under everything else.
+    LeftBottom,
+    /// Column on the right.
+    RightTop,
+}
+
+impl Zone {
+    pub const ALL: [Self; 3] = [Self::LeftTop, Self::LeftBottom, Self::RightTop];
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ProjectSwitcher {
+    #[default]
+    Tabs,
+    Menu,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ActionsPlace {
+    #[default]
+    Right,
+    Center,
 }
 
 /// Arrangement of the interface, the same for every repository.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Layout {
-    pub order: Vec<Panel>,
-    pub open: Vec<Panel>,
-    pub files_width: f32,
-    pub changes_width: f32,
+    /// Zone of every panel, in the order of their buttons.
+    pub placement: Vec<(Panel, Zone)>,
+    pub shown: Vec<Panel>,
+    pub left_width: f32,
+    pub right_width: f32,
+    /// Part of the height given to the panel at the bottom.
+    pub bottom_share: f32,
     pub branches_width: f32,
     pub details_width: f32,
-    /// Part of the height given to the history while the viewer is open.
-    pub history_share: f32,
     pub has_branches: bool,
     pub is_files_flat: bool,
     pub is_changes_flat: bool,
     pub is_details_flat: bool,
+    pub project_switcher: ProjectSwitcher,
+    pub actions_place: ActionsPlace,
 }
 
 impl Default for Layout {
     fn default() -> Self {
         Self {
-            order: Panel::ALL.to_vec(),
-            open: vec![Panel::Changes, Panel::History],
-            files_width: 280.,
-            changes_width: 350.,
+            placement: vec![
+                (Panel::Files, Zone::LeftTop),
+                (Panel::Changes, Zone::LeftTop),
+                (Panel::History, Zone::LeftBottom),
+            ],
+            shown: vec![Panel::Changes, Panel::History],
+            left_width: 350.,
+            right_width: 350.,
+            bottom_share: 0.45,
             branches_width: 210.,
             details_width: 290.,
-            history_share: 0.5,
             has_branches: true,
             is_files_flat: false,
             is_changes_flat: false,
             is_details_flat: false,
+            project_switcher: ProjectSwitcher::default(),
+            actions_place: ActionsPlace::default(),
         }
     }
 }
 
 impl Layout {
     pub fn is_open(&self, panel: Panel) -> bool {
-        self.open.contains(&panel)
+        self.shown.contains(&panel)
     }
 
+    pub fn zone_of(&self, panel: Panel) -> Zone {
+        self.placement.iter().find(|(other, _)| *other == panel).map_or(Zone::LeftTop, |(_, zone)| *zone)
+    }
+
+    /// Panels with their button in a zone.
+    pub fn panels_in(&self, zone: Zone) -> impl Iterator<Item = Panel> + '_ {
+        self.placement.iter().filter(move |(_, other)| *other == zone).map(|(panel, _)| *panel)
+    }
+
+    pub fn shown_in(&self, zone: Zone) -> Option<Panel> {
+        self.panels_in(zone).find(|&panel| self.is_open(panel))
+    }
+
+    /// Opening a panel closes the one that has its place.
     pub fn set_open(&mut self, panel: Panel, is_open: bool) {
-        self.open.retain(|open| *open != panel);
-        if is_open {
-            self.open.push(panel);
-        }
+        self.shown.retain(|open| *open != panel);
+        if !is_open { return; }
+        let replaced: Option<Panel> = self.shown_in(self.zone_of(panel));
+        self.shown.retain(|open| Some(*open) != replaced);
+        self.shown.push(panel);
     }
 
-    /// Puts a panel where another one is, pushing that one aside.
-    pub fn move_panel(&mut self, moved: Panel, target: Panel) {
-        let positions = [moved, target].map(|panel| self.order.iter().position(|other| *other == panel));
-        if let [Some(from), Some(to)] = positions {
-            let panel: Panel = self.order.remove(from);
-            self.order.insert(to, panel);
-        }
+    /// Whether dropping a panel on another one puts it after, rather than before.
+    pub fn goes_after(&self, moved: Panel, target: Panel) -> bool {
+        let position = |panel: Panel| self.placement.iter().position(|(other, _)| *other == panel);
+        self.zone_of(moved) == self.zone_of(target) && position(moved) < position(target)
     }
 
-    /// Repairs an arrangement read from disk. No file is open yet, so neither is the viewer.
+    /// Moves a panel to a zone, next to another one or at the end. It stays open if it was.
+    pub fn move_panel(&mut self, moved: Panel, zone: Zone, target: Option<Panel>) {
+        if target == Some(moved) { return; }
+        let is_open: bool = self.is_open(moved);
+        let is_after: bool = target.is_none_or(|target| self.goes_after(moved, target));
+        self.placement.retain(|(panel, _)| *panel != moved);
+        let position: usize = target
+            .and_then(|target| self.placement.iter().position(|(panel, _)| *panel == target))
+            .map_or(self.placement.len(), |position| position + usize::from(is_after));
+        self.placement.insert(position, (moved, zone));
+        self.set_open(moved, is_open);
+    }
+
+    /// Repairs an arrangement read from disk.
     fn restored(mut self) -> Self {
-        let mut order: Vec<Panel> = Vec::with_capacity(Panel::ALL.len());
-        for panel in self.order.iter().copied().chain(Panel::ALL) {
-            if !order.contains(&panel) {
-                order.push(panel);
+        let mut placement: Vec<(Panel, Zone)> = Vec::with_capacity(Panel::ALL.len());
+        for (panel, zone) in self.placement.drain(..).chain(Self::default().placement) {
+            if !placement.iter().any(|(other, _)| *other == panel) {
+                placement.push((panel, zone));
             }
         }
-        self.order = order;
-        self.set_open(Panel::Viewer, false);
+        self.placement = placement;
+        for panel in std::mem::take(&mut self.shown) {
+            self.set_open(panel, true);
+        }
         self
     }
 }
@@ -143,20 +202,43 @@ mod tests {
     use super::*;
 
     #[test]
-    fn panels_take_the_place_of_the_one_they_are_dropped_on() {
+    fn a_zone_shows_one_panel_at_a_time() {
         let mut layout: Layout = Layout::default();
-        layout.move_panel(Panel::Files, Panel::History);
-        assert_eq!(layout.order, [Panel::Changes, Panel::History, Panel::Files, Panel::Viewer]);
-        layout.move_panel(Panel::Viewer, Panel::Changes);
-        assert_eq!(layout.order, [Panel::Viewer, Panel::Changes, Panel::History, Panel::Files]);
+        layout.set_open(Panel::Files, true);
+        assert_eq!(layout.shown, [Panel::History, Panel::Files]);
+        layout.move_panel(Panel::Files, Zone::LeftBottom, None);
+        assert_eq!((layout.shown_in(Zone::LeftTop), layout.shown_in(Zone::LeftBottom)), (None, Some(Panel::Files)));
+        layout.move_panel(Panel::Changes, Zone::LeftBottom, None);
+        assert_eq!(layout.shown, [Panel::Files]);
+    }
+
+    #[test]
+    fn buttons_go_where_they_are_dropped() {
+        let mut layout: Layout = Layout::default();
+        layout.move_panel(Panel::Files, Zone::LeftTop, Some(Panel::Changes));
+        assert_eq!(layout.panels_in(Zone::LeftTop).collect::<Vec<Panel>>(), [Panel::Changes, Panel::Files]);
+        layout.move_panel(Panel::Files, Zone::LeftTop, Some(Panel::Changes));
+        assert_eq!(layout.panels_in(Zone::LeftTop).collect::<Vec<Panel>>(), [Panel::Files, Panel::Changes]);
+        layout.move_panel(Panel::History, Zone::LeftTop, Some(Panel::Changes));
+        assert_eq!(layout.panels_in(Zone::LeftTop).collect::<Vec<Panel>>(), [Panel::Files, Panel::History, Panel::Changes]);
+        assert_eq!(layout.shown, [Panel::History]);
     }
 
     #[test]
     fn a_saved_layout_gets_its_missing_panels_back() -> Result<()> {
-        let layout: Layout = serde_json::from_str(r#"{"order":["History","History"],"open":["Viewer","Files"]}"#)?;
-        let layout: Layout = layout.restored();
-        assert_eq!(layout.order, [Panel::History, Panel::Files, Panel::Changes, Panel::Viewer]);
-        assert_eq!(layout.open, [Panel::Files]);
+        let json: &str = r#"{"placement":[["History","RightTop"]],"shown":["Files","Changes","History"]}"#;
+        let layout: Layout = serde_json::from_str::<Layout>(json)?.restored();
+        assert_eq!(layout.zone_of(Panel::History), Zone::RightTop);
+        assert_eq!(layout.zone_of(Panel::Files), Zone::LeftTop);
+        assert_eq!(layout.shown, [Panel::Changes, Panel::History]);
+        Ok(())
+    }
+
+    #[test]
+    fn settings_of_the_previous_version_are_still_read() -> Result<()> {
+        let json: &str = r#"{"recent":["a"],"layout":{"order":["Viewer"],"open":["Viewer"],"files_width":1.0}}"#;
+        let settings: Settings = serde_json::from_str(json)?;
+        assert_eq!((settings.recent.len(), settings.layout), (1, Layout::default()));
         Ok(())
     }
 }

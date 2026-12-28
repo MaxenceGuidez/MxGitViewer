@@ -25,7 +25,8 @@ Speed is the main feature: judge every change by its cost at startup, on refresh
 - `src/ui/`: panels; `model.rs` holds the state of a repository and runs every background job
   - `widgets.rs`: shared buttons, fields and checkboxes; `CONTROL_HEIGHT` in `theme.rs` gives them all the same height
   - `repo_view.rs`: arranges the panels from `Layout`; `layout.rs` shares it between repositories and moves borders
-  - `viewer_panel.rs`: tabs of files and diffs, each one a `DiffPanel`
+  - `viewer_panel.rs`: background of the window, tabs of files and diffs, each one a `DiffPanel`
+  - `workspace.rs`: title bar and open projects; `branch_picker.rs`: its list of branches
   - `settings_dialog.rs`: pages of the settings; add one to `Page`
   - `inclusion.rs`: part of a file that goes into the next commit
 - `examples/bench_log.rs`: engine benchmark
@@ -38,6 +39,7 @@ Speed is the main feature: judge every change by its cost at startup, on refresh
 - Never write to a repository to read from it: `GIT_OPTIONAL_LOCKS=0` is set on reads
 - Build buttons and fields with the helpers of `widgets.rs`, never with sizes of their own
 - The arrangement of the interface belongs to `Layout`, never to a repository
+- The `Zone` of a panel's button decides where it opens; a zone shows one panel at a time
 - A hidden panel or tab does no work: it catches up when it is shown
 - Ask for confirmation before any action that loses work
 
@@ -53,6 +55,8 @@ Speed is the main feature: judge every change by its cost at startup, on refresh
 - `workspace.rs` replaces only the bytes of the lists: the rest of the file belongs to the IDE
 - A running IDE keeps its lists in memory and overwrites the file. While the project is open there, edits wait in
   `.git/mx-git-viewer/pending-changelists.json` and are applied once it closes
+- Lines picked for a commit stay in the memory of the IDE: only blocks assigned to different changelists are saved, in
+  the component `LineStatusTrackerManager`, which this application does not read
 - Repositories without `.idea` use `.git/mx-git-viewer/changelists.xml`
 
 ## Commands

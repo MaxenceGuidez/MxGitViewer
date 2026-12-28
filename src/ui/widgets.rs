@@ -1,12 +1,14 @@
 use super::theme::*;
 use gpui::{
-    AnyElement, Context, Div, ElementId, Entity, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
+    AnyElement, ClipboardItem, Context, Div, ElementId, Entity, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
     Render, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Svg, Window, div, prelude::FluentBuilder as _, px, rgb, svg,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Input, InputState};
+use gpui_component::menu::{PopupMenu, PopupMenuItem};
 use gpui_component::tooltip::Tooltip;
 use mx_git_viewer::git::status::{ChangeKind, FileChange};
+use std::path::{MAIN_SEPARATOR_STR, Path, PathBuf};
 
 pub fn icon(name: &str, size: impl Into<Pixels>, color: impl Into<Hsla>) -> Svg {
     svg().path(format!("icons/{name}.svg")).size(size.into()).flex_none().text_color(color.into())
@@ -197,7 +199,61 @@ pub fn file_label(change: &FileChange) -> Div {
         .child(change.file_name().to_owned())
 }
 
-pub fn open_in_explorer(path: &std::path::Path) {
+/// "Open In" and "Copy" submenus of files, given by their path in the repository. The first one is opened.
+pub fn path_menus(
+    menu: PopupMenu,
+    workdir: PathBuf,
+    paths: Vec<String>,
+    window: &mut Window,
+    cx: &mut Context<PopupMenu>,
+) -> PopupMenu {
+    let absolute = move |path: &String| workdir.join(path.trim_end_matches('/').replace('/', MAIN_SEPARATOR_STR));
+    let files: Vec<PathBuf> = paths.iter().map(absolute).collect();
+    let Some(first) = files.first().cloned() else { return menu };
+    let join = |lines: Vec<String>| lines.join("\n");
+    let names: String =
+        join(files.iter().filter_map(|file| Some(file.file_name()?.to_string_lossy().into_owned())).collect());
+    let absolutes: String = join(files.iter().map(|file| file.to_string_lossy().into_owned()).collect());
+    let relatives: String = join(paths.iter().map(|path| path.trim_end_matches('/').to_owned()).collect());
+    menu.submenu("Open In", window, cx, move |menu, _, _| {
+        let (shown, entered): (PathBuf, PathBuf) = (first.clone(), first.clone());
+        menu.item(PopupMenuItem::new("Explorer").on_click(move |_, _, _| open_in_explorer(&shown)))
+            .item(PopupMenuItem::new("Terminal").on_click(move |_, _, _| open_in_terminal(&entered)))
+    })
+    .submenu("Copy", window, cx, move |menu, _, _| {
+        let copy = |label: &'static str, text: &String| {
+            let text: String = text.clone();
+            PopupMenuItem::new(label)
+                .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(text.clone())))
+        };
+        menu.item(copy("File Name", &names))
+            .item(copy("Absolute Path", &absolutes))
+            .item(copy("Path in Project", &relatives))
+    })
+}
+
+/// Opens a terminal in a directory, or in the one of a file.
+fn open_in_terminal(path: &Path) {
+    // a deleted file can have lost its directory too
+    let Some(directory) = path.ancestors().find(|path| path.is_dir()) else { return };
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt as _;
+        const CREATE_NEW_CONSOLE: u32 = 0x10;
+        let is_open: bool =
+            std::process::Command::new("wt.exe").args(["-d", "."]).current_dir(directory).spawn().is_ok();
+        if !is_open {
+            let mut shell: std::process::Command = std::process::Command::new("powershell.exe");
+            let _ = shell.arg("-NoLogo").current_dir(directory).creation_flags(CREATE_NEW_CONSOLE).spawn();
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = std::process::Command::new("open").args(["-a", "Terminal"]).arg(directory).spawn();
+    }
+}
+
+fn open_in_explorer(path: &Path) {
     #[cfg(windows)]
     {
         let _ = std::process::Command::new("explorer.exe").arg("/select,").arg(path).spawn();

@@ -6,13 +6,13 @@ use super::prompt::{self, Prompt};
 use super::theme::*;
 use super::tree::{Node, TreeRow, flatten};
 use super::widgets::{
-    button, checkbox, chevron, dragged_label, empty_state, file_icon, file_label, icon, icon_button, menu_button, open_in_explorer, panel_header,
+    button, checkbox, chevron, dragged_label, empty_state, file_icon, file_label, icon, icon_button, menu_button, panel_header, path_menus,
     separator, toggle_button, toolbar,
 };
 use anyhow::Result;
 use gpui::{
-    AnyElement, App, AppContext as _, ClickEvent, ClipboardItem, Context, Div, Entity, InteractiveElement as _, IntoElement, MouseButton,
-    MouseDownEvent,     ParentElement as _, Render, Stateful, StatefulInteractiveElement as _, Styled as _, Subscription, Task,
+    AnyElement, App, AppContext as _, ClickEvent, Context, Div, Entity, InteractiveElement as _, IntoElement, MouseButton,
+    MouseDownEvent, ParentElement as _, Render, Stateful, StatefulInteractiveElement as _, Styled as _, Subscription, Task,
     UniformListScrollHandle, Window, div, prelude::FluentBuilder as _, px, relative, rgb, uniform_list,
 };
 use gpui_component::button::ButtonVariants as _;
@@ -24,6 +24,7 @@ use mx_git_viewer::changelists::{self, Changelist, Edit, ListedChange, Source};
 use mx_git_viewer::git::command::{self, CommitRequest, Side};
 use mx_git_viewer::git::diff::DiffSource;
 use mx_git_viewer::git::status::{ChangeKind, FileChange, Operation};
+use mx_git_viewer::settings::{Panel, Zone};
 use rustc_hash::FxHashSet;
 use std::ops::Range;
 use std::path::Path;
@@ -607,8 +608,7 @@ fn files_menu(
     let model: Entity<RepoModel> = panel.read(cx).model.clone();
     let paths: Vec<String> = changes.iter().map(|change| change.path.clone()).collect();
     let untracked: Vec<String> = untracked(changes.iter());
-    let file: std::path::PathBuf = model.read(cx).workdir.join(&first.path);
-    let copied: String = paths.join("\n");
+    let workdir: std::path::PathBuf = model.read(cx).workdir.clone();
 
     let show: PopupMenuItem = {
         let panel: Entity<CommitPanel> = panel.clone();
@@ -657,11 +657,7 @@ fn files_menu(
             });
         }));
     }
-    menu.separator()
-        .item(PopupMenuItem::new("Copy Path").on_click(move |_, _, cx| {
-            cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()));
-        }))
-        .item(PopupMenuItem::new("Show in Explorer").on_click(move |_, _, _| open_in_explorer(&file)))
+    path_menus(menu.separator(), workdir, paths, window, cx)
 }
 
 /// Entries shared by files and by whole changelists. `current` is left out of the places to move to.
@@ -687,15 +683,9 @@ fn changes_actions(
         .filter(|list| current != Some(list.id.as_str()))
         .cloned()
         .collect();
-    let adding: Entity<CommitPanel> = panel.clone();
     let rolling_back: Entity<CommitPanel> = panel.clone();
     let panel: Entity<CommitPanel> = panel.clone();
-    menu.when(!untracked.is_empty(), |menu| {
-        menu.item(PopupMenuItem::new("Add to VCS").on_click(move |_, _, cx| {
-            adding.update(cx, |panel, cx| panel.add(untracked.clone(), cx).detach());
-        }))
-    })
-    .when(has_tracked, |menu| {
+    menu.when(has_tracked, |menu| {
         menu.item(PopupMenuItem::new("Rollback…").on_click(move |_, window, cx| {
             rolling_back.update(cx, |panel, cx| panel.rollback(changes.clone(), window, cx));
         }))
@@ -798,11 +788,14 @@ impl Render for CommitPanel {
         let history: Entity<TextareaState> = self.message.clone();
         let count: usize = self.rows.len();
         let panel: Entity<Self> = cx.entity();
-        div()
+        // a panel at the bottom is short: the message goes beside the files
+        let is_wide: bool = layout(cx).zone_of(Panel::Changes) == Zone::LeftBottom;
+        let files: Div = div()
             .flex()
             .flex_col()
-            .size_full()
-            .child(panel_header("Changes"))
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
             .child(
                 toolbar()
                     .child(icon_button("refresh-changes", "refresh-cw", "Refresh", true).on_click(cx.listener(
@@ -890,87 +883,95 @@ impl Render for CommitPanel {
                         .child(icon("link", px(12.), rgb(if pending > 0 { YELLOW } else { TEXT_FAINT })))
                         .child(div().flex_1().min_w_0().child(text)),
                 )
+            });
+        let form: Div = div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .map(|form| match is_wide {
+                true => form.w(relative(0.38)).h_full().border_l_1(),
+                false => form.w_full().h(relative(0.36)).min_h(px(180.)).border_t_1(),
             })
+            .border_color(rgb(BORDER))
+            .px(px(14.))
+            .py(px(10.))
+            .gap(px(10.))
             .child(
                 div()
                     .flex()
-                    .flex_col()
                     .flex_none()
-                    .h(relative(0.34))
-                    .min_h(px(180.))
-                    .border_t_1()
-                    .border_color(rgb(BORDER))
-                    .px(px(14.))
-                    .py(px(10.))
-                    .gap(px(10.))
+                    .items_center()
+                    .gap(px(8.))
                     .child(
                         div()
+                            .id("amend")
                             .flex()
-                            .flex_none()
                             .items_center()
                             .gap(px(8.))
-                            .child(
-                                div()
-                                    .id("amend")
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(8.))
-                                    .child(checkbox("amend-box", self.is_amend, false))
-                                    .child("Amend")
-                                    .on_click(cx.listener(|this, _, window, cx| this.toggle_amend(window, cx))),
-                            )
-                            .child(div().flex_1())
-                            .child(
-                                menu_button("message-history", icon("clock", px(15.), rgb(TEXT)))
-                                    .tooltip("Recent commit messages")
-                                    .dropdown_menu(move |menu, _, _| {
-                                        subjects.iter().fold(menu.max_w(px(460.)), |menu, subject| {
-                                            let history: Entity<TextareaState> = history.clone();
-                                            let text: String = subject.clone();
-                                            menu.item(PopupMenuItem::new(subject.clone()).on_click(move |_, window, cx| {
-                                                let text: String = text.clone();
-                                                history.update(cx, |message, cx| message.set_value(text, window, cx));
-                                            }))
-                                        })
-                                    }),
-                            ),
+                            .child(checkbox("amend-box", self.is_amend, false))
+                            .child("Amend")
+                            .on_click(cx.listener(|this, _, window, cx| this.toggle_amend(window, cx))),
                     )
+                    .child(div().flex_1())
                     .child(
-                        div()
-                            .flex_1()
-                            .min_h_0()
-                            .font_family(MONO_FONT)
-                            .capture_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
-                                if event.keystroke.key == "enter" && event.keystroke.modifiers.secondary(cx) {
-                                    cx.stop_propagation();
-                                    this.commit(false, window, cx);
-                                }
-                            }))
-                            .child(Textarea::new(&self.message).h(relative(1.)).text_size(FONT_SIZE)),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_none()
-                            .items_center()
-                            .gap(px(8.))
-                            .child(
-                                button("commit", if self.is_amend { "Amend Commit" } else { "Commit" })
-                                    .primary()
-                                    .disabled(!can_commit)
-                                    .on_click(cx.listener(|this, _, window, cx| this.commit(false, window, cx))),
-                            )
-                            .child(
-                                button("commit-push", "Commit and Push")
-                                    .outline()
-                                    .disabled(!can_commit)
-                                    .on_click(cx.listener(|this, _, window, cx| this.commit(true, window, cx))),
-                            )
-                            .child(div().flex_1())
-                            .when(included > 0, |bar| {
-                                bar.child(div().text_color(rgb(TEXT_FAINT)).child(count_label(included)))
+                        menu_button("message-history", icon("clock", px(15.), rgb(TEXT)))
+                            .tooltip("Recent commit messages")
+                            .dropdown_menu(move |menu, _, _| {
+                                subjects.iter().fold(menu.max_w(px(460.)), |menu, subject| {
+                                    let history: Entity<TextareaState> = history.clone();
+                                    let text: String = subject.clone();
+                                    menu.item(PopupMenuItem::new(subject.clone()).on_click(move |_, window, cx| {
+                                        let text: String = text.clone();
+                                        history.update(cx, |message, cx| message.set_value(text, window, cx));
+                                    }))
+                                })
                             }),
                     ),
             )
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .font_family(MONO_FONT)
+                    .capture_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
+                        if event.keystroke.key == "enter" && event.keystroke.modifiers.secondary(cx) {
+                            cx.stop_propagation();
+                            this.commit(false, window, cx);
+                        }
+                    }))
+                    .child(Textarea::new(&self.message).h(relative(1.)).text_size(FONT_SIZE)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(
+                        button("commit", if self.is_amend { "Amend Commit" } else { "Commit" })
+                            .primary()
+                            .disabled(!can_commit)
+                            .on_click(cx.listener(|this, _, window, cx| this.commit(false, window, cx))),
+                    )
+                    .child(
+                        button("commit-push", "Commit and Push")
+                            .outline()
+                            .disabled(!can_commit)
+                            .on_click(cx.listener(|this, _, window, cx| this.commit(true, window, cx))),
+                    )
+                    .child(div().flex_1())
+                    .when(included > 0, |bar| {
+                        bar.child(div().text_color(rgb(TEXT_FAINT)).child(count_label(included)))
+                    }),
+            );
+        div().flex().flex_col().size_full().child(panel_header("Changes")).child(
+            div()
+                .flex()
+                .flex_1()
+                .min_h_0()
+                .when(!is_wide, |body| body.flex_col())
+                .child(files)
+                .child(form),
+        )
     }
 }

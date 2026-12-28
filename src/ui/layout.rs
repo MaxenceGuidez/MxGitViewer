@@ -3,13 +3,15 @@ use gpui::{
     App, AppContext as _, BorrowAppContext as _, Context, Div, Global, InteractiveElement as _, IntoElement, MouseButton,
     MouseDownEvent, Pixels, Point, Render, Stateful, StatefulInteractiveElement as _, Styled as _, Window, div, px, rgb,
 };
-use mx_git_viewer::settings::{Layout, Panel};
+use mx_git_viewer::settings::{Layout, Zone};
 
 /// Space between two panels, which is also what moves their border.
 pub const GAP: f32 = 6.;
-/// Kept free for the history or the viewer when columns are wide.
-const MAIN_MIN_WIDTH: f32 = 420.;
+/// Kept free for the open files when columns are wide.
+const VIEWER_MIN_WIDTH: f32 = 320.;
 const LOG_MIN_WIDTH: f32 = 340.;
+/// Under this, the details of a commit go below the log and branches are left out.
+const HISTORY_MIN_WIDTH: f32 = 620.;
 
 /// Layout shared by every repository, so that switching between them moves nothing.
 pub struct SharedLayout(pub Layout);
@@ -27,31 +29,23 @@ pub fn update_layout(cx: &mut App, update: impl FnOnce(&mut Layout)) {
 /// Border that can be dragged.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Divider {
-    /// Width of a column, on one side or the other of the border.
-    Column { panel: Panel, is_after: bool },
+    /// Between a panel and the open files.
+    Zone(Zone),
     Branches,
     Details,
-    /// Between the history and the viewer.
-    Stack { is_history_first: bool },
 }
 
 impl Divider {
     /// Moves the border by a distance, starting from the size it had when the drag began.
     fn apply(self, layout: &mut Layout, start: f32, distance: Point<f32>, height: f32) {
         match self {
-            Self::Column { panel, is_after } => {
-                let width: f32 = (start + if is_after { -distance.x } else { distance.x }).clamp(200., 900.);
-                match panel {
-                    Panel::Files => layout.files_width = width,
-                    _ => layout.changes_width = width,
-                }
+            Self::Zone(Zone::LeftTop) => layout.left_width = (start + distance.x).clamp(200., 1200.),
+            Self::Zone(Zone::RightTop) => layout.right_width = (start - distance.x).clamp(200., 1200.),
+            Self::Zone(Zone::LeftBottom) => {
+                layout.bottom_share = (start - distance.y / height.max(1.)).clamp(0.15, 0.85);
             }
             Self::Branches => layout.branches_width = (start + distance.x).clamp(130., 500.),
             Self::Details => layout.details_width = (start - distance.x).clamp(180., 700.),
-            Self::Stack { is_history_first } => {
-                let share: f32 = distance.y / height.max(1.);
-                layout.history_share = (start + if is_history_first { share } else { -share }).clamp(0.15, 0.85);
-            }
         }
     }
 }
@@ -95,49 +89,52 @@ pub fn divider<T: 'static>(
         .on_drag(DraggedDivider, |_, _, _, cx| cx.new(|_| DraggedDivider))
         .hover(|style| style.bg(rgb(CONTROL_BORDER)));
     match divider {
-        Divider::Stack { .. } => handle.h(px(GAP)).w_full().cursor_row_resize(),
+        Divider::Zone(Zone::LeftBottom) => handle.h(px(GAP)).w_full().cursor_row_resize(),
         _ => handle.w(px(GAP)).h_full().cursor_col_resize(),
     }
 }
 
-/// Widths of the open columns, reduced together when the window is too narrow for them.
-pub fn column_widths(layout: &Layout, available: f32) -> impl Fn(Panel) -> f32 + use<> {
-    let (files, changes): (f32, f32) = (layout.files_width, layout.changes_width);
-    let wanted = move |panel: Panel| if panel == Panel::Files { files } else { changes };
-    let total: f32 = layout.open.iter().filter(|panel| panel.is_column()).map(|&panel| wanted(panel)).sum();
-    let factor: f32 = ((available - MAIN_MIN_WIDTH).max(0.) / total.max(1.)).min(1.);
-    move |panel| (wanted(panel) * factor).round()
+/// Widths of the left and right columns, reduced together when the window is too narrow for them.
+pub fn column_widths(layout: &Layout, available: f32) -> (f32, f32) {
+    let width = |zone: Zone, width: f32| if layout.shown_in(zone).is_some() { width } else { 0. };
+    let (left, right): (f32, f32) =
+        (width(Zone::LeftTop, layout.left_width), width(Zone::RightTop, layout.right_width));
+    let factor: f32 = ((available - VIEWER_MIN_WIDTH).max(0.) / (left + right).max(1.)).min(1.);
+    ((left * factor).round(), (right * factor).round())
 }
 
-/// Widths of the branches and of the commit details in a history that wide.
-pub fn history_widths(layout: &Layout, available: f32) -> (f32, f32) {
+/// Widths of the branches and of the commit details in a history that wide. None when it is a narrow column.
+pub fn history_widths(layout: &Layout, available: f32) -> Option<(f32, f32)> {
+    if available < HISTORY_MIN_WIDTH { return None; }
     let branches: f32 = if layout.has_branches { layout.branches_width } else { 0. };
-    let factor: f32 = ((available - LOG_MIN_WIDTH).max(0.) / (branches + layout.details_width)).min(1.);
-    ((branches * factor).round(), (layout.details_width * factor).round())
+    let factor: f32 = ((available - LOG_MIN_WIDTH) / (branches + layout.details_width)).min(1.);
+    Some(((branches * factor).round(), (layout.details_width * factor).round()))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use mx_git_viewer::settings::Panel;
 
     #[test]
-    fn columns_shrink_to_leave_room_for_the_history() {
-        let layout: Layout = Layout { open: Panel::ALL.to_vec(), ..Layout::default() };
-        let wide = column_widths(&layout, 1500.);
-        assert_eq!((wide(Panel::Files), wide(Panel::Changes)), (280., 350.));
-        let narrow = column_widths(&layout, 735.);
-        assert_eq!((narrow(Panel::Files), narrow(Panel::Changes)), (140., 175.));
-        assert_eq!(history_widths(&layout, 1000.), (210., 290.));
-        assert_eq!(history_widths(&layout, 590.), (105., 145.));
+    fn columns_shrink_to_leave_room_for_the_open_files() {
+        let mut layout: Layout = Layout::default();
+        assert_eq!(column_widths(&layout, 1500.), (350., 0.));
+        layout.move_panel(Panel::History, Zone::RightTop, None);
+        assert_eq!(column_widths(&layout, 1500.), (350., 350.));
+        assert_eq!(column_widths(&layout, 670.), (175., 175.));
+        assert_eq!(history_widths(&layout, 1000.), Some((210., 290.)));
+        assert_eq!(history_widths(&layout, 640.), Some((126., 174.)));
+        assert_eq!(history_widths(&layout, 350.), None);
     }
 
     #[test]
-    fn borders_follow_the_mouse_on_both_sides() {
+    fn borders_follow_the_mouse_on_every_side() {
         let mut layout: Layout = Layout::default();
-        let right: Point<f32> = Point { x: 30., y: 90. };
-        Divider::Column { panel: Panel::Files, is_after: false }.apply(&mut layout, 280., right, 900.);
-        Divider::Column { panel: Panel::Changes, is_after: true }.apply(&mut layout, 350., right, 900.);
-        Divider::Stack { is_history_first: true }.apply(&mut layout, 0.5, right, 900.);
-        assert_eq!((layout.files_width, layout.changes_width, layout.history_share), (310., 320., 0.6));
+        let moved: Point<f32> = Point { x: 30., y: 90. };
+        Divider::Zone(Zone::LeftTop).apply(&mut layout, 350., moved, 900.);
+        Divider::Zone(Zone::RightTop).apply(&mut layout, 350., moved, 900.);
+        Divider::Zone(Zone::LeftBottom).apply(&mut layout, 0.5, moved, 900.);
+        assert_eq!((layout.left_width, layout.right_width, layout.bottom_share), (380., 320., 0.4));
     }
 }

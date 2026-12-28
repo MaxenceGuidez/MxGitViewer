@@ -12,7 +12,7 @@ use gpui_component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
 use gpui_component::scroll::Scrollbar;
 use mx_git_viewer::git::ObjectId;
 use mx_git_viewer::git::log::{Scope, Snapshot};
-use mx_git_viewer::git::refs::RefKind;
+use mx_git_viewer::git::refs::{RefKind, Refs};
 use rustc_hash::FxHashSet;
 use std::ops::Range;
 
@@ -250,6 +250,17 @@ pub fn ask_new_branch(model: &Entity<RepoModel>, title: String, start: String, w
     prompt::open(prompt, window, cx, creating(&["checkout", "--no-track", "-b"]));
 }
 
+/// Git arguments that switch to a reference. A remote branch goes through its local one.
+pub fn checkout_args(refs: &Refs, kind: RefKind, name: &str) -> Vec<String> {
+    let args: &[&str] = match (kind, name.split_once('/')) {
+        (RefKind::Remote, Some((_, local))) if refs.find(RefKind::Local, local).is_some() => &["checkout", local],
+        (RefKind::Remote, _) => &["checkout", "--track", name],
+        (RefKind::Tag, _) => &["checkout", "--detach", name],
+        _ => &["checkout", name],
+    };
+    args.iter().map(|arg| (*arg).to_owned()).collect()
+}
+
 fn reference_menu(menu: PopupMenu, model: &Entity<RepoModel>, kind: RefKind, name: &str, cx: &App) -> PopupMenu {
     let state: &RepoModel = model.read(cx);
     let current: Option<String> = state.snapshot.refs.current_branch().map(str::to_owned);
@@ -278,14 +289,7 @@ fn reference_menu(menu: PopupMenu, model: &Entity<RepoModel>, kind: RefKind, nam
         })
     };
 
-    let checkout: Vec<String> = match (kind, name.split_once('/')) {
-        (RefKind::Remote, Some((_, local))) if state.snapshot.refs.find(RefKind::Local, local).is_some() => {
-            words(&["checkout", local])
-        }
-        (RefKind::Remote, _) => words(&["checkout", "--track", name]),
-        (RefKind::Tag, _) => words(&["checkout", "--detach", name]),
-        _ => words(&["checkout", name]),
-    };
+    let checkout: Vec<String> = checkout_args(&state.snapshot.refs, kind, name);
     let mut menu: PopupMenu = menu;
     if !is_current {
         menu = menu.item(git("Checkout".into(), "Checking out…", checkout));

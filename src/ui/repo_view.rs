@@ -7,16 +7,17 @@ use super::log_panel::LogPanel;
 use super::model::{ModelEvent, RepoModel};
 use super::theme::*;
 use super::viewer_panel::ViewerPanel;
-use super::widgets::{dragged_label, empty_state, icon, panel_header};
+use super::widgets::{dragged_label, icon, panel_header};
 use gpui::{
     AnyElement, App, AppContext as _, Context, Div, DragMoveEvent, Entity, FocusHandle, Focusable, InteractiveElement as _,
-    IntoElement, KeyDownEvent, ParentElement as _, Pixels, Render, Size, StatefulInteractiveElement as _, Styled as _,
-    Subscription, Window, div, prelude::FluentBuilder as _, px, relative, rgb,
+    IntoElement, KeyDownEvent, MouseButton, ParentElement as _, Pixels, Render, Size, StatefulInteractiveElement as _, Styled as _,
+    Subscription, Window, div, prelude::FluentBuilder as _, px, relative, rgb, rgba,
 };
 use gpui_component::WindowExt as _;
+use gpui_component::menu::{ContextMenuExt as _, PopupMenuItem};
 use gpui_component::notification::Notification;
 use gpui_component::tooltip::Tooltip;
-use mx_git_viewer::settings::{Layout, Panel};
+use mx_git_viewer::settings::{Panel, Zone};
 
 const RAIL_WIDTH: f32 = 44.;
 const TITLE_BAR_HEIGHT: f32 = 40.;
@@ -33,6 +34,10 @@ pub struct RepoView {
     files: Entity<FilesPanel>,
     viewer: Entity<ViewerPanel>,
     resize: Option<Resize>,
+    /// A button of a panel is being dragged.
+    is_moving: bool,
+    /// Button whose tooltip would cover its menu, until the mouse leaves it.
+    quiet: Option<Panel>,
     focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
@@ -43,7 +48,6 @@ impl RepoView {
             cx.subscribe_in(&model, window, |this, _, event, window, cx| match event {
                 ModelEvent::Open(document) => {
                     this.viewer.update(cx, |viewer, cx| viewer.open(document.clone(), cx));
-                    update_layout(cx, |layout| layout.set_open(Panel::Viewer, true));
                 }
                 ModelEvent::Reveal => update_layout(cx, |layout| layout.set_open(Panel::History, true)),
                 ModelEvent::Notice { message, is_error } => {
@@ -67,6 +71,8 @@ impl RepoView {
             viewer: cx.new(|_| ViewerPanel::new(model.clone())),
             model,
             resize: None,
+            is_moving: false,
+            quiet: None,
             focus: cx.focus_handle(),
             _subscriptions: subscriptions,
         };
@@ -75,10 +81,8 @@ impl RepoView {
     }
 
     fn follow_layout(&mut self, cx: &mut Context<Self>) {
-        let (has_files, has_viewer): (bool, bool) =
-            (layout(cx).is_open(Panel::Files), layout(cx).is_open(Panel::Viewer));
+        let has_files: bool = layout(cx).is_open(Panel::Files);
         self.files.update(cx, |files, cx| files.set_visible(has_files, cx));
-        self.viewer.update(cx, |viewer, cx| viewer.set_visible(has_viewer, cx));
         cx.notify();
     }
 
@@ -94,7 +98,6 @@ impl RepoView {
             "w" if is_secondary => self.viewer.update(cx, |viewer, cx| viewer.close_active(cx)),
             // digits need shift on an AZERTY keyboard
             "1" | "&" if is_alt => toggle(Panel::Files, cx),
-            "2" | "é" if is_alt => toggle(Panel::Viewer, cx),
             "0" | "à" if is_alt => toggle(Panel::Changes, cx),
             "9" | "ç" if is_alt => toggle(Panel::History, cx),
             "f5" => self.model.update(cx, |model, cx| model.refresh(cx)),
@@ -104,31 +107,122 @@ impl RepoView {
         cx.notify();
     }
 
-    fn rail_button(&self, panel: Panel, is_on: bool) -> impl IntoElement + use<> {
+    fn rail_button(&self, panel: Panel, cx: &mut Context<Self>) -> AnyElement {
+        let is_on: bool = layout(cx).is_open(panel);
         let (glyph, name, tooltip): (&str, &'static str, &'static str) = match panel {
             Panel::Files => ("folder", "Files", "Files (Alt+1)"),
             Panel::Changes => ("git-commit-horizontal", "Changes", "Changes (Alt+0)"),
             Panel::History => ("git-graph", "History", "History (Alt+9)"),
-            Panel::Viewer => ("file-code", "Viewer", "Viewer (Alt+2)"),
         };
+        let view: Entity<Self> = cx.entity();
         div()
             .id(name)
+            .relative()
             .flex()
+            .flex_none()
             .size(px(32.))
             .items_center()
             .justify_center()
             .rounded(px(7.))
             .when(is_on, |button| button.bg(rgb(ACCENT)))
             .when(!is_on, |button| button.hover(|style| style.bg(rgb(CONTROL_HOVER))))
-            .tooltip(move |window, cx| Tooltip::new(tooltip).build(window, cx))
+            .when(self.quiet != Some(panel), |button| {
+                button.tooltip(move |window, cx| Tooltip::new(tooltip).build(window, cx))
+            })
+            .on_hover(cx.listener(|this, is_hovered: &bool, _, cx| {
+                if !is_hovered && this.quiet.take().is_some() {
+                    cx.notify();
+                }
+            }))
+            .on_mouse_down(MouseButton::Right, cx.listener(move |this, _, _, cx| {
+                this.quiet = Some(panel);
+                cx.notify();
+            }))
             .child(icon(glyph, px(18.), rgb(if is_on { 0xffffff } else { TEXT })))
             .on_click(move |_, _, cx| toggle(panel, cx))
-            .on_drag(DraggedPanel(panel), move |_, _, _, cx| cx.new(|_| dragged_label(name)))
-            .drag_over::<DraggedPanel>(|style, _, _, _| style.bg(rgb(SELECTION)))
+            .on_drag(DraggedPanel(panel), move |_, _, _, cx| {
+                view.update(cx, |view, _| view.is_moving = true);
+                cx.new(|_| dragged_label(name))
+            })
+            // the line tells on which side the button lands
+            .drag_over::<DraggedPanel>(move |style, moved, _, cx| match moved.0 {
+                moved if moved == panel => style,
+                moved if layout(cx).goes_after(moved, panel) => style.border_b_2().border_color(rgb(ACCENT_HOVER)),
+                _ => style.border_t_2().border_color(rgb(ACCENT_HOVER)),
+            })
             .on_drop(move |moved: &DraggedPanel, _, cx| {
                 let moved: Panel = moved.0;
-                update_layout(cx, |layout| layout.move_panel(moved, panel));
+                update_layout(cx, |layout| layout.move_panel(moved, layout.zone_of(panel), Some(panel)));
             })
+            .context_menu(move |menu, window, cx| {
+                let current: Zone = layout(cx).zone_of(panel);
+                menu.submenu("Move to", window, cx, move |menu, _, _| {
+                    Zone::ALL.into_iter().fold(menu, |menu, zone| {
+                        let label: &'static str = match zone {
+                            Zone::LeftTop => "Left Top",
+                            Zone::LeftBottom => "Left Bottom",
+                            Zone::RightTop => "Right Top",
+                        };
+                        menu.item(PopupMenuItem::new(label).checked(zone == current).on_click(move |_, _, cx| {
+                            if zone != current {
+                                update_layout(cx, |layout| layout.move_panel(panel, zone, None));
+                            }
+                        }))
+                    })
+                })
+            })
+            .into_any_element()
+    }
+
+    /// Buttons of a zone, in an area that takes the ones dropped on it.
+    fn render_zone(&self, zone: Zone, cx: &mut Context<Self>) -> AnyElement {
+        let panels: Vec<Panel> = layout(cx).panels_in(zone).collect();
+        let buttons: Vec<AnyElement> = panels.into_iter().map(|panel| self.rail_button(panel, cx)).collect();
+        div()
+            .id(gpui::SharedString::from(format!("{zone:?}")))
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .items_center()
+            .when(zone == Zone::LeftBottom, |area| area.justify_end())
+            .py(px(4.))
+            .gap(px(8.))
+            .rounded(px(7.))
+            .when(self.is_moving, |area| area.bg(rgba(0x3871e11a)))
+            .drag_over::<DraggedPanel>(|style, _, _, _| style.bg(rgba(0x3871e140)))
+            .on_drop(move |moved: &DraggedPanel, _, cx| {
+                let moved: Panel = moved.0;
+                update_layout(cx, |layout| layout.move_panel(moved, zone, None));
+            })
+            .children(buttons)
+            .into_any_element()
+    }
+
+    /// Bar of buttons. Without any it takes no room, and only shows up over the content during a drag.
+    fn render_rail(&self, zones: &[Zone], cx: &mut Context<Self>) -> Option<AnyElement> {
+        let is_empty: bool = !has_buttons(zones, cx);
+        if is_empty && !self.is_moving { return None; }
+        let areas: Vec<AnyElement> = zones.iter().map(|&zone| self.render_zone(zone, cx)).collect();
+        let is_right: bool = zones.contains(&Zone::RightTop);
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .flex_none()
+                .w(px(RAIL_WIDTH))
+                .h_full()
+                .px(px(3.))
+                .pb(px(GAP))
+                .gap(px(GAP))
+                .when(is_empty, |rail| {
+                    let rail: Div = rail.absolute().top_0().bg(rgb(WINDOW)).occlude();
+                    if is_right { rail.right_0() } else { rail.left_0() }
+                })
+                .children(areas)
+                .into_any_element(),
+        )
     }
 
     fn begin_resize(&mut self, resize: Resize) {
@@ -136,7 +230,16 @@ impl RepoView {
     }
 
     fn render_history(&self, width: f32, cx: &mut Context<Self>) -> AnyElement {
-        let (branches, details): (f32, f32) = layout::history_widths(layout(cx), width);
+        let Some((branches, details)) = layout::history_widths(layout(cx), width) else {
+            return div()
+                .flex()
+                .flex_col()
+                .size_full()
+                .child(panel_header("History"))
+                .child(div().flex_1().min_h_0().child(self.log.clone()))
+                .child(div().flex_none().h(relative(0.4)).border_t_1().border_color(rgb(BORDER)).child(self.details.clone()))
+                .into_any_element();
+        };
         let column = |width: f32| div().flex_none().h_full().w(px(width)).overflow_hidden();
         // borders are one pixel wide, what moves them lies over the content
         let handle = |left: f32, handle: gpui::Stateful<Div>| {
@@ -159,68 +262,46 @@ impl RepoView {
         div().flex().flex_col().size_full().child(panel_header("History")).child(content).into_any_element()
     }
 
-    /// History and viewer, one above the other when both are open.
-    fn render_main(&self, panels: &[Panel], width: f32, cx: &mut Context<Self>) -> AnyElement {
-        let share: f32 = layout(cx).history_share;
-        let is_history_first: bool = panels.first() == Some(&Panel::History);
-        let mut stack: Div = div().flex().flex_col().size_full();
-        for (index, panel) in panels.iter().enumerate() {
-            let content: AnyElement = match panel {
-                Panel::History => self.render_history(width, cx),
-                _ => self.viewer.clone().into_any_element(),
-            };
-            if index > 0 {
-                let divider: Divider = Divider::Stack { is_history_first };
-                stack = stack.child(layout::divider(divider, share, cx, Self::begin_resize).flex_none());
-            }
-            let is_sized: bool = index == 0 && panels.len() > 1;
-            let first: f32 = if is_history_first { share } else { 1. - share };
-            stack = stack.child(
-                island()
-                    .when(is_sized, |island| island.flex_none().h(relative(first)))
-                    .when(!is_sized, |island| island.flex_1().min_h_0())
-                    .child(content),
-            );
+    fn render_panel(&self, panel: Panel, width: f32, cx: &mut Context<Self>) -> Div {
+        island().child(match panel {
+            Panel::Files => self.files.clone().into_any_element(),
+            Panel::Changes => self.commit.clone().into_any_element(),
+            Panel::History => self.render_history(width, cx),
+        })
+    }
+
+    /// Open files in the middle, columns on their sides, and a panel under all of them.
+    fn render_panels(&self, available: f32, cx: &mut Context<Self>) -> AnyElement {
+        let [left, bottom, right] = Zone::ALL.map(|zone| layout(cx).shown_in(zone));
+        let (left_width, right_width): (f32, f32) = layout::column_widths(layout(cx), available);
+        let share: f32 = layout(cx).bottom_share;
+        let mut row: Div = div().flex().flex_1().min_h_0().w_full();
+        if let Some(panel) = left {
+            let divider: Divider = Divider::Zone(Zone::LeftTop);
+            row = row
+                .child(div().flex_none().h_full().w(px(left_width)).child(self.render_panel(panel, left_width, cx)))
+                .child(layout::divider(divider, left_width, cx, Self::begin_resize).flex_none());
+        }
+        row = row.child(div().flex_1().min_w_0().h_full().child(island().child(self.viewer.clone())));
+        if let Some(panel) = right {
+            let divider: Divider = Divider::Zone(Zone::RightTop);
+            row = row
+                .child(layout::divider(divider, right_width, cx, Self::begin_resize).flex_none())
+                .child(div().flex_none().h_full().w(px(right_width)).child(self.render_panel(panel, right_width, cx)));
+        }
+        let mut stack: Div = div().flex().flex_col().size_full().child(row);
+        if let Some(panel) = bottom {
+            let divider: Divider = Divider::Zone(Zone::LeftBottom);
+            stack = stack
+                .child(layout::divider(divider, share, cx, Self::begin_resize).flex_none())
+                .child(div().flex_none().w_full().h(relative(share)).child(self.render_panel(panel, available, cx)));
         }
         stack.into_any_element()
     }
+}
 
-    fn render_panels(&self, available: f32, cx: &mut Context<Self>) -> AnyElement {
-        let shared: Layout = layout(cx).clone();
-        let open: Vec<Panel> = shared.order.iter().copied().filter(|&panel| shared.is_open(panel)).collect();
-        let main: Vec<Panel> = open.iter().copied().filter(|panel| !panel.is_column()).collect();
-        // the history and the viewer stand where the first of them is
-        let slots: Vec<Panel> =
-            open.iter().copied().filter(|panel| panel.is_column() || main.first() == Some(panel)).collect();
-        let Some(last) = slots.last().copied() else {
-            return island().child(empty_state("Open a panel from the bar on the left")).into_any_element();
-        };
-        let width = layout::column_widths(&shared, available);
-        let flexible: Panel = main.first().copied().unwrap_or(last);
-        let columns: f32 = slots.iter().filter(|&&panel| panel != flexible).map(|&panel| width(panel) + GAP).sum();
-        let mut row: Div = div().flex().size_full();
-        let mut is_after: bool = false;
-        for (index, &panel) in slots.iter().enumerate() {
-            if index > 0 {
-                let resized: Panel = if is_after { panel } else { slots[index - 1] };
-                let divider: Divider = Divider::Column { panel: resized, is_after };
-                row = row.child(layout::divider(divider, width(resized), cx, Self::begin_resize).flex_none());
-            }
-            let content: AnyElement = match panel {
-                Panel::Files => island().child(self.files.clone()).into_any_element(),
-                Panel::Changes => island().child(self.commit.clone()).into_any_element(),
-                _ => self.render_main(&main, available - columns, cx),
-            };
-            let slot: Div = div().h_full().child(content);
-            row = row.child(if panel == flexible {
-                is_after = true;
-                slot.flex_1().min_w_0()
-            } else {
-                slot.flex_none().w(px(width(panel)))
-            });
-        }
-        row.into_any_element()
-    }
+fn has_buttons(zones: &[Zone], cx: &App) -> bool {
+    zones.iter().any(|&zone| layout(cx).panels_in(zone).next().is_some())
 }
 
 fn toggle(panel: Panel, cx: &mut App) {
@@ -239,15 +320,21 @@ impl Focusable for RepoView {
 
 impl Render for RepoView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // a drag can end anywhere
+        self.is_moving &= cx.has_active_drag();
         let viewport: Size<Pixels> = window.viewport_size();
-        let available: f32 = f32::from(viewport.width) - RAIL_WIDTH - GAP;
+        const LEFT: [Zone; 2] = [Zone::LeftTop, Zone::LeftBottom];
+        const RIGHT: [Zone; 1] = [Zone::RightTop];
+        let (has_left, has_right): (bool, bool) = (has_buttons(&LEFT, cx), has_buttons(&RIGHT, cx));
+        let side = |has_buttons: bool| if has_buttons { RAIL_WIDTH } else { GAP };
+        let (left_side, right_side): (f32, f32) = (side(has_left), side(has_right));
+        let available: f32 = f32::from(viewport.width) - left_side - right_side;
         let height: f32 = f32::from(viewport.height) - TITLE_BAR_HEIGHT - GAP;
-        let buttons: Vec<AnyElement> = layout(cx)
-            .order
-            .iter()
-            .map(|&panel| self.rail_button(panel, layout(cx).is_open(panel)).into_any_element())
-            .collect();
+        let rail: Option<AnyElement> = self.render_rail(&LEFT, cx);
+        let (rail, floating): (Option<AnyElement>, Option<AnyElement>) =
+            if has_left { (rail, None) } else { (None, rail) };
         div()
+            .relative()
             .flex()
             .size_full()
             .track_focus(&self.focus)
@@ -257,11 +344,11 @@ impl Render for RepoView {
                     resize.follow(event.event.position, height, cx);
                 }
             }))
-            .child(
-                div().flex().flex_col().flex_none().items_center().w(px(RAIL_WIDTH)).pt(px(4.)).gap(px(8.)).children(buttons),
-            )
-            .child(
-                div().flex_1().min_w_0().h_full().pb(px(GAP)).pr(px(GAP)).child(self.render_panels(available, cx)),
-            )
+            .when(!has_left, |view| view.pl(px(GAP)))
+            .when(!has_right, |view| view.pr(px(GAP)))
+            .children(rail)
+            .child(div().flex_1().min_w_0().h_full().pb(px(GAP)).child(self.render_panels(available, cx)))
+            .children(floating)
+            .children(self.render_rail(&RIGHT, cx))
     }
 }

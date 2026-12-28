@@ -1,29 +1,34 @@
 use super::git_updates::GitUpdates;
+use super::layout::{SharedLayout, layout, update_layout};
 use super::theme::*;
 use super::widgets::{empty_state, icon, search_field};
 use gpui::{
-    AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Render,
+    AnyElement, App, AppContext as _, Context, Div, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Render, Stateful,
     StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, prelude::FluentBuilder as _, px, rgb,
 };
 use gpui_component::WindowExt as _;
 use gpui_component::input::InputState;
+use mx_git_viewer::settings::{ActionsPlace, ProjectSwitcher};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Page {
+    Appearance,
     Git,
 }
 
 impl Page {
-    const ALL: [Self; 1] = [Self::Git];
+    const ALL: [Self; 2] = [Self::Appearance, Self::Git];
 
     fn name(self) -> &'static str {
         match self {
+            Self::Appearance => "Appearance",
             Self::Git => "Git",
         }
     }
 
     fn icon(self) -> &'static str {
         match self {
+            Self::Appearance => "palette",
             Self::Git => "git-branch",
         }
     }
@@ -31,6 +36,7 @@ impl Page {
     /// What the search finds the page by, in lowercase.
     fn keywords(self) -> &'static str {
         match self {
+            Self::Appearance => "appearance design layout projects tabs menu dropdown git actions right center",
             Self::Git => "git version update release installer download",
         }
     }
@@ -54,8 +60,14 @@ impl SettingsDialog {
         let dialog: Entity<Self> = cx.new(|cx| {
             let search: Entity<InputState> = cx.new(|cx| InputState::new(window, cx).placeholder("Search settings"));
             let subscriptions: Vec<Subscription> =
-                vec![cx.observe(&search, |_, _, cx| cx.notify()), cx.observe(&updates, |_, _, cx| cx.notify())];
-            Self { search, page: Page::Git, updates, _subscriptions: subscriptions }
+                vec![
+                cx.observe(&search, |_, _, cx| cx.notify()),
+                cx.observe(&updates, |_, _, cx| cx.notify()),
+                cx.observe_global::<SharedLayout>(|_, cx| cx.notify()),
+            ];
+            // a notice leads to its page
+            let page: Page = if updates.read(cx).needs_attention() { Page::Git } else { Page::Appearance };
+            Self { search, page, updates, _subscriptions: subscriptions }
         });
         window.open_dialog(cx, move |view, _, _| {
             view.title(div().text_size(px(14.)).font_weight(gpui::FontWeight::SEMIBOLD).child("Settings"))
@@ -71,6 +83,7 @@ impl SettingsDialog {
     fn render_entry(&self, page: Page, cx: &mut Context<Self>) -> AnyElement {
         let is_shown: bool = page == self.page;
         let has_notice: bool = match page {
+            Page::Appearance => false,
             Page::Git => self.updates.read(cx).needs_attention(),
         };
         div()
@@ -95,6 +108,80 @@ impl SettingsDialog {
     }
 }
 
+fn render_appearance(cx: &App) -> AnyElement {
+    let (switcher, place): (ProjectSwitcher, ActionsPlace) = (layout(cx).project_switcher, layout(cx).actions_place);
+    let block = |width: f32, color: u32| div().flex_none().h(px(8.)).w(px(width)).rounded(px(3.)).bg(rgb(color));
+    let bar = || div().flex().items_center().size_full().px(px(10.)).gap(px(5.));
+    let actions = || div().flex().gap(px(5.)).children([ACCENT; 3].map(|color| block(22., color)));
+    let section = |title: &'static str, choices: [AnyElement; 2]| {
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(title))
+            .child(div().flex().gap(px(14.)).children(choices))
+    };
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(26.))
+        .child(section("Projects", [
+            choice("Tabs", switcher == ProjectSwitcher::Tabs, |cx| {
+                update_layout(cx, |layout| layout.project_switcher = ProjectSwitcher::Tabs);
+            })
+            .child(preview(bar().child(block(44., ACCENT)).children([block(44., TEXT_FAINT), block(44., TEXT_FAINT)])))
+            .into_any_element(),
+            choice("Dropdown", switcher == ProjectSwitcher::Menu, |cx| {
+                update_layout(cx, |layout| layout.project_switcher = ProjectSwitcher::Menu);
+            })
+            .child(preview(bar().child(block(60., ACCENT)).child(icon("chevron-down", px(12.), rgb(TEXT_DIM)))))
+            .into_any_element(),
+        ]))
+        .child(section("Git actions", [
+            choice("Right", place == ActionsPlace::Right, |cx| {
+                update_layout(cx, |layout| layout.actions_place = ActionsPlace::Right);
+            })
+            .child(preview(bar().justify_end().child(actions())))
+            .into_any_element(),
+            choice("Center", place == ActionsPlace::Center, |cx| {
+                update_layout(cx, |layout| layout.actions_place = ActionsPlace::Center);
+            })
+            .child(preview(bar().justify_center().child(actions())))
+            .into_any_element(),
+        ]))
+        .into_any_element()
+}
+
+/// Title bar in miniature.
+fn preview(bar: Div) -> Div {
+    div().h(px(30.)).w_full().rounded(px(5.)).bg(rgb(WINDOW)).child(bar)
+}
+
+/// Option of a setting, shown as a card with its preview.
+fn choice(label: &'static str, is_on: bool, pick: fn(&mut App)) -> Stateful<Div> {
+    div()
+        .id(label)
+        .flex()
+        .flex_col()
+        .w(px(250.))
+        .p(px(10.))
+        .gap(px(10.))
+        .rounded(px(8.))
+        .border_1()
+        .border_color(rgb(if is_on { ACCENT } else { CONTROL_BORDER }))
+        .when(!is_on, |card| card.hover(|style| style.bg(rgb(CONTROL_HOVER))))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .h(px(16.))
+                .child(label)
+                .when(is_on, |row| row.child(icon("check", px(14.), rgb(LINK)))),
+        )
+        .on_click(move |_, _, cx| pick(cx))
+}
+
 /// Mark of something new to see.
 pub fn notice_dot() -> gpui::Div {
     div().flex_none().size(px(8.)).rounded_full().bg(rgb(ACCENT))
@@ -110,6 +197,7 @@ impl Render for SettingsDialog {
         }
         let content: AnyElement = match self.page {
             _ if found.is_empty() => empty_state("Nothing found").into_any_element(),
+            Page::Appearance => render_appearance(cx),
             Page::Git => self.updates.clone().into_any_element(),
         };
         let entries: Vec<AnyElement> = found.iter().map(|&page| self.render_entry(page, cx)).collect();
@@ -143,5 +231,6 @@ mod tests {
         assert!(Page::Git.matches(""));
         assert!(Page::Git.matches("Git upd"));
         assert!(!Page::Git.matches("git theme"));
+        assert!(Page::Appearance.matches("projects drop"));
     }
 }

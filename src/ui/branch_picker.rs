@@ -1,0 +1,233 @@
+use super::branches_panel::{ask_new_branch, checkout_args};
+use super::model::RepoModel;
+use super::theme::*;
+use super::widgets::{empty_state, icon, search_field};
+use gpui::{
+    AnyElement, App, AppContext as _, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render, ScrollStrategy, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, UniformListScrollHandle, Window, div,
+    prelude::FluentBuilder as _, px, rgb, uniform_list,
+};
+use gpui_component::input::{InputEvent, InputState, MoveDown, MoveUp};
+use gpui_component::scroll::Scrollbar;
+use mx_git_viewer::git::refs::{RefKind, Refs};
+use std::ops::Range;
+
+const MAX_VISIBLE_ROWS: usize = 16;
+
+#[derive(Clone, Debug, PartialEq)]
+enum Row {
+    NewBranch,
+    Title(&'static str),
+    Branch { kind: RefKind, name: SharedString, upstream: Option<SharedString>, is_current: bool },
+}
+
+impl Row {
+    fn can_be_picked(&self) -> bool {
+        !matches!(self, Self::Title(_))
+    }
+}
+
+/// Searchable list of branches: picking one checks it out.
+pub struct BranchPicker {
+    model: Entity<RepoModel>,
+    search: Entity<InputState>,
+    rows: Vec<Row>,
+    selected: usize,
+    scroll: UniformListScrollHandle,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl EventEmitter<DismissEvent> for BranchPicker {}
+
+impl BranchPicker {
+    pub fn new(model: Entity<RepoModel>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let search: Entity<InputState> = cx.new(|cx| InputState::new(window, cx).placeholder("Search for branches"));
+        let subscriptions: Vec<Subscription> = vec![
+            cx.subscribe_in(&search, window, |this, _, event, window, cx| match event {
+                InputEvent::Change => this.rebuild(cx),
+                InputEvent::PressEnter { .. } => this.pick(this.selected, window, cx),
+                _ => {}
+            }),
+            cx.observe(&model, |this, _, cx| this.rebuild(cx)),
+        ];
+        let mut picker: Self = Self {
+            model,
+            search,
+            rows: Vec::new(),
+            selected: 0,
+            scroll: UniformListScrollHandle::new(),
+            _subscriptions: subscriptions,
+        };
+        picker.rebuild(cx);
+        picker
+    }
+
+    fn rebuild(&mut self, cx: &mut Context<Self>) {
+        let query: String = self.search.read(cx).value().trim().to_lowercase();
+        let rows: Vec<Row> = rows(&self.model.read(cx).snapshot.refs, &query);
+        if rows == self.rows { return; }
+        self.rows = rows;
+        // enter goes to the first match, but creates nothing by surprise
+        let first: Option<usize> = self.rows.iter().position(|row| matches!(row, Row::Branch { is_current: false, .. }));
+        self.selected = first.unwrap_or(0);
+        self.scroll.scroll_to_item(0, ScrollStrategy::Top);
+        cx.notify();
+    }
+
+    fn step(&mut self, is_down: bool, cx: &mut Context<Self>) {
+        let can_be_picked = |index: &usize| self.rows[*index].can_be_picked();
+        let next: Option<usize> = if is_down {
+            (self.selected + 1..self.rows.len()).find(can_be_picked)
+        } else {
+            (0..self.selected.min(self.rows.len())).rev().find(can_be_picked)
+        };
+        let Some(next) = next else { return };
+        self.selected = next;
+        self.scroll.scroll_to_item(next, ScrollStrategy::Nearest);
+        cx.notify();
+    }
+
+    fn pick(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(row) = self.rows.get(index) else { return };
+        match row {
+            Row::Title(_) => return,
+            Row::NewBranch => ask_new_branch(&self.model, "New branch".into(), "HEAD".into(), window, cx),
+            Row::Branch { is_current: true, .. } => {}
+            Row::Branch { kind, name, .. } => {
+                let args: Vec<String> = checkout_args(&self.model.read(cx).snapshot.refs, *kind, name);
+                let args: Vec<&str> = args.iter().map(String::as_str).collect();
+                self.model.update(cx, |model, cx| model.git("Checking out…", &args, cx));
+            }
+        }
+        cx.emit(DismissEvent);
+    }
+
+    fn render_rows(&mut self, range: Range<usize>, _window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        range.filter_map(|index| Some((index, self.rows.get(index)?.clone()))).map(|(index, row)| self.render_row(index, row, cx)).collect()
+    }
+
+    fn render_row(&self, index: usize, row: Row, cx: &mut Context<Self>) -> AnyElement {
+        let line = || div().flex().items_center().h(ROW_HEIGHT).w_full().px(px(8.)).gap(px(7.));
+        let is_selected: bool = index == self.selected;
+        let (glyph, color, label, upstream): (&str, u32, SharedString, Option<SharedString>) = match row {
+            Row::Title(title) => {
+                return line().text_size(SMALL_FONT_SIZE).text_color(rgb(TEXT_FAINT)).child(title).into_any_element();
+            }
+            Row::NewBranch => ("plus", TEXT_DIM, "New Branch…".into(), None),
+            Row::Branch { name, is_current: true, upstream, .. } => ("tag", YELLOW, name, upstream),
+            Row::Branch { name, upstream, .. } => ("git-branch", TEXT_DIM, name, upstream),
+        };
+        line()
+            .id(("branch", index))
+            .rounded(px(5.))
+            .when(is_selected, |row| row.bg(rgb(SELECTION)))
+            .when(!is_selected, |row| row.hover(|style| style.bg(rgb(CONTROL_HOVER))))
+            .child(icon(glyph, px(14.), rgb(color)))
+            .child(div().flex_1().min_w_0().truncate().child(label))
+            .children(upstream.map(|upstream| {
+                div().max_w(px(140.)).truncate().text_size(SMALL_FONT_SIZE).text_color(rgb(TEXT_FAINT)).child(upstream)
+            }))
+            .on_click(cx.listener(move |this, _, window, cx| this.pick(index, window, cx)))
+            .into_any_element()
+    }
+}
+
+fn rows(refs: &Refs, query: &str) -> Vec<Row> {
+    let mut rows: Vec<Row> = if query.is_empty() { vec![Row::NewBranch] } else { Vec::new() };
+    let current: Option<&str> = refs.current_branch();
+    for (title, kind) in [("Local", RefKind::Local), ("Remote", RefKind::Remote)] {
+        let mut branches: Vec<Row> = refs
+            .of_kind(kind)
+            .filter(|reference| reference.name.to_lowercase().contains(query))
+            .map(|reference| Row::Branch {
+                kind,
+                name: reference.name.clone().into(),
+                upstream: refs.upstreams.get(&reference.name).filter(|_| kind == RefKind::Local).cloned().map(Into::into),
+                is_current: kind == RefKind::Local && current == Some(reference.name.as_str()),
+            })
+            .collect();
+        if branches.is_empty() { continue; }
+        branches.sort_by_key(|row| !matches!(row, Row::Branch { is_current: true, .. }));
+        rows.push(Row::Title(title));
+        rows.append(&mut branches);
+    }
+    rows
+}
+
+impl Focusable for BranchPicker {
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        self.search.focus_handle(cx)
+    }
+}
+
+impl Render for BranchPicker {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let count: usize = self.rows.len();
+        div()
+            .flex()
+            .flex_col()
+            .w(px(360.))
+            .gap(px(6.))
+            .capture_action(cx.listener(|this, _: &MoveDown, _, cx| {
+                cx.stop_propagation();
+                this.step(true, cx);
+            }))
+            .capture_action(cx.listener(|this, _: &MoveUp, _, cx| {
+                cx.stop_propagation();
+                this.step(false, cx);
+            }))
+            .child(search_field(&self.search))
+            .child(
+                div()
+                    .relative()
+                    .h(ROW_HEIGHT * count.clamp(1, MAX_VISIBLE_ROWS) as f32)
+                    .when(count == 0, |list| list.child(empty_state("No matching branch")))
+                    .child(
+                        uniform_list("branch-rows", count, cx.processor(Self::render_rows))
+                            .size_full()
+                            .track_scroll(&self.scroll),
+                    )
+                    .child(Scrollbar::vertical(&self.scroll)),
+            )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gix::ObjectId;
+    use mx_git_viewer::git::refs::{Head, Reference};
+
+    #[test]
+    fn the_current_branch_comes_first_and_searches_keep_only_matches() {
+        let reference = |kind: RefKind, name: &str| Reference {
+            kind,
+            name: name.to_owned(),
+            target: ObjectId::null(gix::hash::Kind::Sha1),
+        };
+        let refs: Refs = Refs {
+            all: vec![
+                reference(RefKind::Local, "feature/Gear"),
+                reference(RefKind::Local, "main"),
+                reference(RefKind::Remote, "origin/main"),
+                reference(RefKind::Tag, "v1"),
+            ],
+            head: Head::Branch("main".into()),
+            ..Refs::default()
+        };
+        let names = |query: &str| -> Vec<String> {
+            rows(&refs, query)
+                .iter()
+                .map(|row| match row {
+                    Row::NewBranch => "+".to_owned(),
+                    Row::Title(title) => (*title).to_owned(),
+                    Row::Branch { name, .. } => name.to_string(),
+                })
+                .collect()
+        };
+        assert_eq!(names(""), ["+", "Local", "main", "feature/Gear", "Remote", "origin/main"]);
+        assert_eq!(names("gear"), ["Local", "feature/Gear"]);
+        assert!(names("v1").is_empty());
+    }
+}
