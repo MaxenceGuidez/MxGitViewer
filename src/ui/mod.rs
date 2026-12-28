@@ -10,6 +10,7 @@ mod files_panel;
 mod git_updates;
 mod graph_view;
 mod highlight;
+mod image_view;
 mod inclusion;
 mod layout;
 mod log_panel;

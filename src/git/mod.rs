@@ -1,6 +1,7 @@
 mod cache;
 pub mod clone;
 pub mod command;
+pub mod contents;
 pub mod details;
 pub mod diff;
 pub mod files;

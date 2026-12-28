@@ -18,8 +18,10 @@ Speed is the main feature: judge every change by its cost at startup, on refresh
   - `command.rs`: every call to the `git` executable
   - `clone.rs`: `git clone` with its progress
   - `diff.rs`: side-by-side rows, and the content of a file with only some of its rows applied
+  - `contents.rs`: where each version of a file is, and its bytes, for what is not text
   - `files.rs`: directories and ignored paths of the working tree
   - `releases.rs`: versions of Git for Windows, read with `curl` and cached for a day
+- `src/images/`: decodes pictures, no interface code; `EXTENSIONS` tells which files are some
 - `src/changelists/`: JetBrains changelists; `live.rs` talks to the plugin of a running IDE
 - `jetbrains-plugin/`: that plugin, in Java, built by `build.ps1` against an installed IDE
 - `src/settings.rs`: what is saved for the user. `Layout` is the panels and their sizes, `Appearance` the choices of the
@@ -29,6 +31,7 @@ Speed is the main feature: judge every change by its cost at startup, on refresh
   - `repo_view.rs`: arranges the panels from `Layout`; `layout.rs` holds the current one and moves borders
   - `status_bar.rs`: path of the file on screen, and what is running
   - `viewer_panel.rs`: background of the window, tabs of files and diffs, each one a `DiffPanel`
+  - `image_view.rs`: draws pictures, in place of the text of a `DiffPanel`
   - `workspace.rs`: title bar and open projects; `branch_picker.rs`: its list of branches
   - `settings_dialog.rs`: pages of the settings; add one to `Page`
   - `file_picker.rs`: dialog to select files, for anything that needs some; `tree.rs` gives rows to every tree
@@ -56,6 +59,8 @@ Speed is the main feature: judge every change by its cost at startup, on refresh
   what is running, "Pulling…", never the name of a button or of an entry that opens a dialog
 - `is_simple` in `layout.rs` tells whether the interface is the simple one, made for people who are not developers. Hide
   there any new option that they can do without; an option already on stays visible, so that it can be turned off
+- Content that Git LFS keeps apart is read from the repository when it is there, never downloaded
+- Give back pictures with `image_view::release`: the graphics card keeps them otherwise
 - `layout` gives the arrangement on screen, `chosen_layout` the one to save: the simple interface hides options without
   losing them
 - Say "repository" in the interface, never "project", except for the projects of JetBrains IDEs

@@ -83,6 +83,8 @@ pub struct Layout {
     pub information_share: f32,
     pub has_branches: bool,
     pub has_hidden_files: bool,
+    /// Same choice for the simple interface.
+    pub has_hidden_files_when_simple: bool,
     pub is_files_flat: bool,
     pub is_changes_flat: bool,
     pub is_details_flat: bool,
@@ -110,6 +112,7 @@ impl Default for Layout {
             information_share: 0.38,
             has_branches: true,
             has_hidden_files: true,
+            has_hidden_files_when_simple: false,
             is_files_flat: false,
             is_changes_flat: false,
             is_details_flat: false,
@@ -164,11 +167,11 @@ impl Layout {
         self.set_open(moved, is_open);
     }
 
-    /// What the simple interface shows of it: panels keep their place and size, and lose their options.
+    /// What the simple interface shows of it: panels keep their place and size, and lose most of their options.
     pub fn simplified(&self) -> Self {
         Self {
             has_branches: false,
-            has_hidden_files: false,
+            has_hidden_files: self.has_hidden_files_when_simple,
             is_files_flat: false,
             is_changes_flat: false,
             is_details_flat: false,
@@ -353,6 +356,8 @@ mod tests {
         let expected: Layout =
             Layout { left_width: 300., has_branches: false, has_hidden_files: false, ..Layout::default() };
         assert_eq!(chosen.simplified(), expected);
+        let chosen: Layout = Layout { has_hidden_files: false, has_hidden_files_when_simple: true, ..chosen };
+        assert!(chosen.simplified().has_hidden_files);
     }
 
     #[test]

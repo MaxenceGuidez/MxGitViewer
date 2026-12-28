@@ -7,17 +7,23 @@ description = "Ultra-fast native Git client"
 
 [dependencies]
 anyhow = "1.0.105"
+avif-parse = "2.1.0"
 futures = "0.3.34"
 gix = { version = "0.91.0", default-features = false, features = ["sha1", "revision", "blob-diff", "max-performance"] }
 gpui = "=0.3.0"
 gpui-component = "=1.2.0"
 gpui-kit-assets = "=1.2.0"
 gpui_platform = "=0.3.0"
+image = { version = "0.25.10", default-features = false, features = ["bmp", "exr", "ff", "gif", "hdr", "ico", "jpeg", "png", "pnm", "qoi", "rayon", "tga", "tiff", "webp"] }
+image_dds = { version = "0.7.2", default-features = false, features = ["ddsfile", "image"] }
 jiff = "1.1.1"
+jxl-oxide = { version = "0.12.6", features = ["image"] }
 memchr = "2.8.4"
 mimalloc = "3.7.3"
 notify = "9.0.1"
 quick-xml = "0.43.0"
+# its assembly needs nasm to build
+re_rav1d = { version = "0.1.3", default-features = false, features = ["bitdepth_8", "bitdepth_16"] }
 regex = "1.13.2"
 rustc-hash = "2.1.5"
 serde = { version = "1.0.230", features = ["derive"] }
@@ -42,6 +48,7 @@ panic = "unwind"
 strip = true
 
 [target."cfg(windows)".dependencies]
+windows = { version = "0.62.2", features = ["Win32_Graphics_Imaging", "Win32_System_Com"] }
 windows-sys = { version = "0.101.0", features = ["Win32_System_Diagnostics_ToolHelp", "Win32_Foundation"] }
 
 [build-dependencies]

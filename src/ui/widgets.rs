@@ -1,6 +1,6 @@
 use super::theme::*;
 use gpui::{
-    AnyElement, App, ClipboardItem, Context, DispatchPhase, Div, ElementId, Entity, Hsla, InteractiveElement as _, IntoElement,
+    AnyElement, App, ClickEvent, ClipboardItem, Context, DispatchPhase, Div, ElementId, Entity, Hsla, InteractiveElement as _, IntoElement,
     MouseDownEvent, MouseExitEvent, MouseMoveEvent, ParentElement as _, Pixels, Render, SharedString, Stateful,
     StatefulInteractiveElement as _, Styled, Svg, WeakEntity, Window, canvas, div, prelude::FluentBuilder as _, px, rgb, svg,
 };
@@ -11,6 +11,7 @@ use gpui_component::notification::Notification;
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{IconName, WindowExt as _};
 use mx_git_viewer::git::status::{ChangeKind, FileChange};
+use mx_git_viewer::images;
 use std::path::{MAIN_SEPARATOR_STR, Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -139,21 +140,36 @@ pub fn closes_from_title_bar() -> impl IntoElement {
 /// Message at the corner of the window, with a cross as large as the one of dialogs.
 pub fn notify(message: impl Into<SharedString>, is_error: bool, window: &mut Window, cx: &mut App) {
     let message: SharedString = message.into();
-    let notification: Notification = if is_error { Notification::error(message) } else { Notification::info(message) };
-    let notification: Notification = notification
+    let (glyph, color): (&str, u32) = if is_error { ("circle-x", RED) } else { ("info", LINK) };
+    // drawn as a whole here, so that a middle click closes it from anywhere
+    let notification: Notification = Notification::new()
         .closable(false)
-        .action(|_, _, cx| {
-            Button::new("close-notice")
-                .icon(IconName::Close)
-                .accessibility_label("Close")
-                .ghost()
-                .on_click(cx.listener(|notice, _, window, cx| {
-                    cx.stop_propagation();
-                    notice.dismiss(window, cx);
-                }))
-        })
         .autohide(!is_error)
-        .pr(px(0.));
+        .p(px(0.))
+        .content(move |_, _, cx| {
+            div()
+                .id("notice")
+                .flex()
+                .gap(px(12.))
+                .py(px(8.))
+                .pl(px(16.))
+                .pr(px(8.))
+                .on_aux_click(cx.listener(|notice, event: &ClickEvent, window, cx| {
+                    if event.is_middle_click() {
+                        notice.dismiss(window, cx);
+                    }
+                }))
+                .child(div().py(px(8.)).child(icon(glyph, px(16.), rgb(color))))
+                .child(div().flex_1().min_w_0().py(px(6.)).line_height(px(20.)).child(message.clone()))
+                .child(
+                    Button::new("close-notice")
+                        .icon(IconName::Close)
+                        .accessibility_label("Close")
+                        .ghost()
+                        .on_click(cx.listener(|notice, _, window, cx| notice.dismiss(window, cx))),
+                )
+                .into_any_element()
+        });
     window.push_notification(notification, cx);
 }
 
@@ -238,7 +254,15 @@ pub fn chevron(is_open: bool) -> Svg {
 }
 
 pub fn empty_state(message: impl Into<SharedString>) -> Div {
-    div().flex().size_full().items_center().justify_center().text_color(rgb(TEXT_FAINT)).child(message.into())
+    div()
+        .flex()
+        .size_full()
+        .items_center()
+        .justify_center()
+        .p(px(16.))
+        .text_center()
+        .text_color(rgb(TEXT_FAINT))
+        .child(div().min_w_0().child(message.into()))
 }
 
 fn badge(label: &'static str, background: u32, color: u32) -> AnyElement {
@@ -278,12 +302,12 @@ pub fn file_icon(name: &str) -> AnyElement {
         "css" | "scss" | "less" => glyph("palette", 0x5aa9e6),
         "json" | "yml" | "yaml" | "toml" | "xml" | "ini" | "env" | "lock" => glyph("braces", 0xc9a75a),
         "md" | "txt" | "rst" => glyph("file-text", 0x9aa0a8),
-        "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" | "ico" | "psd" | "tga" => glyph("image", 0x73bd79),
-        "mp3" | "wav" | "ogg" => glyph("music", 0xb086e8),
+                "mp3" | "wav" | "ogg" => glyph("music", 0xb086e8),
         "ttf" | "otf" | "woff" | "woff2" => glyph("type", 0x9aa0a8),
         "sh" | "ps1" | "bat" | "cmd" => glyph("terminal", 0x73bd79),
         "sql" | "db" => glyph("database", 0xc9a75a),
         "unity" | "prefab" | "asset" | "mat" | "meta" => glyph("box", 0x9aa0a8),
+        _ if images::is_image(name) => glyph("image", 0x73bd79),
         _ => glyph("file", 0x9aa0a8),
     }
 }

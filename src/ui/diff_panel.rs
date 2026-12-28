@@ -1,18 +1,21 @@
 use super::highlight::{Highlighter, Spans, Syntax};
+use super::image_view::{self, Picture, Pictures};
 use super::inclusion::Inclusion;
 use super::layout::is_simple;
 use super::model::{Document, ModelEvent, RepoModel};
 use super::theme::*;
 use super::widgets::{checkbox, empty_state, icon, icon_button, separator, toolbar};
-use anyhow::Result;
+use anyhow::{Context as _, Result};
 use gpui::{
     AnyElement, App, ClickEvent, Context, Div, Entity, FocusHandle, Focusable, HighlightStyle, InteractiveElement as _, IntoElement,
     ParentElement as _, Pixels, Render, ScrollStrategy, StatefulInteractiveElement as _, Styled as _, StyledText, Subscription,
     Task, UniformListScrollHandle, Window, combine_highlights, div, prelude::FluentBuilder as _, px, rgb, uniform_list,
 };
 use gpui_component::scroll::Scrollbar;
+use mx_git_viewer::git::contents::{self, Version};
 use mx_git_viewer::git::diff::{self, DiffRow, DiffSource, FileDiff, Line, RowKey, RowKind};
 use mx_git_viewer::git::status::{ChangeKind, FileChange};
+use mx_git_viewer::images;
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -33,11 +36,21 @@ struct Loaded {
     right: Vec<Spans>,
 }
 
+/// What a document is read as.
+enum Content {
+    Text(Loaded),
+    Images(Pictures),
+}
+
 /// Tab of the viewer: a side-by-side diff, or a file of the working tree.
 pub struct DiffPanel {
     model: Entity<RepoModel>,
     pub document: Document,
     loaded: Option<Arc<Loaded>>,
+    /// In place of `loaded` for images.
+    pictures: Option<Pictures>,
+    /// Shows the text that a vector image is made of.
+    is_source: bool,
     error: Option<String>,
     horizontal: Pixels,
     block: usize,
@@ -61,11 +74,18 @@ impl DiffPanel {
                 }
             }),
             cx.observe(&model, |_, _, cx| cx.notify()),
+            cx.on_release(|this, cx| {
+                if let Some(pictures) = this.pictures.take() {
+                    image_view::release(&pictures, None, cx);
+                }
+            }),
         ];
         let mut panel: Self = Self {
             model,
             document,
             loaded: None,
+            pictures: None,
+            is_source: false,
             error: None,
             horizontal: px(0.),
             block: 0,
@@ -111,21 +131,31 @@ impl DiffPanel {
         let workdir: std::path::PathBuf = model.workdir.clone();
         let has_head: bool = model.has_head();
         let document: Document = self.document.clone();
-        let read: Task<Result<Loaded>> =
-            cx.background_executor().spawn(async move { read(&workdir, &document, has_head) });
+        let known: Vec<Arc<Picture>> = self.pictures.iter().flat_map(Pictures::all).cloned().collect();
+        let is_image: bool = images::is_image(document.path()) && !self.is_source;
+        let svg: gpui::SvgRenderer = cx.svg_renderer();
+        let read: Task<Result<Content>> = cx.background_executor().spawn(async move {
+            match is_image {
+                true => read_images(&workdir, &document, &known, &svg).map(Content::Images),
+                false => read(&workdir, &document, has_head).map(Content::Text),
+            }
+        });
         self.task = Some(cx.spawn(async move |this, cx| {
-            let result: Result<Loaded> = read.await;
+            let result: Result<Content> = read.await;
             let _ = this.update(cx, |this, cx| {
+                let old: Option<Pictures> = this.pictures.take();
+                this.loaded = None;
+                this.error = None;
                 match result {
-                    Ok(loaded) => {
+                    Ok(Content::Text(loaded)) => {
                         this.loaded = Some(Arc::new(loaded));
-                        this.error = None;
                         this.drop_missing_rows(cx);
                     }
-                    Err(error) => {
-                        this.loaded = None;
-                        this.error = Some(format!("{error:#}"));
-                    }
+                    Ok(Content::Images(pictures)) => this.pictures = Some(pictures),
+                    Err(error) => this.error = Some(format!("{error:#}")),
+                }
+                if let Some(old) = old {
+                    image_view::release(&old, this.pictures.as_ref(), cx);
                 }
                 if is_new_file {
                     this.block = 0;
@@ -138,7 +168,7 @@ impl DiffPanel {
     }
 
     pub fn is_loading(&self) -> bool {
-        self.loaded.is_none() && self.error.is_none()
+        self.loaded.is_none() && self.pictures.is_none() && self.error.is_none()
     }
 
     /// Changed file whose rows can be picked for the next commit.
@@ -296,11 +326,22 @@ impl DiffPanel {
             }
             _ => None,
         };
+        let is_source: bool = self.is_source;
         div()
             .flex()
             .flex_none()
             .items_center()
             .gap(px(4.))
+            .when(images::is_vector(self.document.path()), |bar| {
+                let (glyph, tooltip): (&str, &str) =
+                    if is_source { ("image", "Show image") } else { ("code-xml", "Show source") };
+                bar.child(icon_button("image-source", glyph, tooltip.to_owned(), true).on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        this.is_source = !is_source;
+                        this.load(true, cx);
+                    },
+                )))
+            })
             .when(!is_simple(cx), |bar| {
                 bar.child(icon("lock", px(13.), rgb(TEXT_DIM)))
                     .child(div().flex_none().pr(px(8.)).text_color(rgb(TEXT_DIM)).child("Read-only"))
@@ -374,6 +415,22 @@ impl DiffPanel {
     }
 }
 
+fn read_images(
+    workdir: &std::path::Path,
+    document: &Document,
+    known: &[Arc<Picture>],
+    svg: &gpui::SvgRenderer,
+) -> Result<Pictures> {
+    let (versions, is_change): ([Option<Version>; 2], bool) = match document {
+        Document::Diff { source, change } => (contents::versions(workdir, source, change)?, true),
+        Document::File { path } => {
+            let version: Version = Version::on_disk(workdir, path).context("This file is not there anymore")?;
+            ([None, Some(version)], false)
+        }
+    };
+    Ok(Pictures::read(workdir, document.path(), versions, is_change, known, svg))
+}
+
 fn read(workdir: &std::path::Path, document: &Document, has_head: bool) -> Result<Loaded> {
     let diff: FileDiff = match document {
         Document::Diff { source, change } => diff::read(workdir, source, change, has_head)?,
@@ -440,6 +497,9 @@ impl Focusable for DiffPanel {
 
 impl Render for DiffPanel {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(pictures) = &self.pictures {
+            return div().size_full().track_focus(&self.focus).child(pictures.render());
+        }
         let count: usize = self.loaded.as_ref().map_or(0, |loaded| loaded.diff.rows.len());
         let notice: Option<String> = match (&self.error, &self.loaded) {
             (Some(error), _) => Some(error.clone()),

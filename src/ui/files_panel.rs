@@ -363,14 +363,22 @@ impl Render for FilesPanel {
                     .child(icon_button("find-files", "search", "Find files (Ctrl+P)", true).on_click(cx.listener(
                         |this, _, window, cx| find_files(&this.model, window, cx),
                     )))
+                    .child(separator())
+                    .child(toggle_button("hidden-files", "eye", "Show hidden files", self.had_hidden).on_click(
+                        move |_, _, cx| {
+                            update_layout(cx, |layout| {
+                                let choice: &mut bool = match is_simple {
+                                    true => &mut layout.has_hidden_files_when_simple,
+                                    false => &mut layout.has_hidden_files,
+                                };
+                                *choice = !*choice;
+                            });
+                        },
+                    ))
                     .when(!is_simple, |bar| {
-                        bar.child(separator())
-                            .child(toggle_button("hidden-files", "eye", "Show hidden files", self.had_hidden).on_click(
-                                |_, _, cx| update_layout(cx, |layout| layout.has_hidden_files = !layout.has_hidden_files),
-                            ))
-                            .child(toggle_button("group-files", "folder-tree", "Group by directory", !self.was_flat).on_click(
-                                |_, _, cx| update_layout(cx, |layout| layout.is_files_flat = !layout.is_files_flat),
-                            ))
+                        bar.child(toggle_button("group-files", "folder-tree", "Group by directory", !self.was_flat).on_click(
+                            |_, _, cx| update_layout(cx, |layout| layout.is_files_flat = !layout.is_files_flat),
+                        ))
                     })
                     .when(!is_simple && !self.was_flat, |bar| {
                         bar.child(

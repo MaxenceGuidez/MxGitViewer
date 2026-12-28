@@ -9,6 +9,8 @@ windows, without opening a project in an IDE.
 - Complete history of a file, followed through its renames: right-click its tab or its row, then **Show history**
 - Commit details with changed files, as a tree or a flat list
 - Side-by-side diff with syntax highlighting and word-level changes
+- Images of about any format, in files and before and after a change: PNG, JPEG, GIF, WebP, AVIF, JPEG XL, SVG, TIFF, PSD,
+  DDS, EXR and more, animated ones included. HEIC and the raw files of cameras use the codecs installed in Windows
 - Commit of whole files, blocks of changes or single lines
 - Changelists that can be dragged in any order, commit and push, rollback and stash
 - Files of the working directory, as a tree or a flat list, colored by Git status, with or without the hidden ones
@@ -50,8 +52,9 @@ windows, without opening a project in an IDE.
 ## Simple interface
 
 **Settings > Appearance** or `Ctrl+Shift+M` leaves on screen only what it takes to look at changes, commit, pull, push,
-roll back and switch branches. Everything else comes back as it was with the complete interface. A filter of the history
-that was on stays visible, so that it can be cleared.
+roll back and switch branches. Everything else comes back as it was with the complete interface. Hidden files are not
+listed until asked for with the eye of the **Files** panel. A filter of the history that was on stays visible, so that it
+can be cleared.
 
 ## Commit a part of a file
 
