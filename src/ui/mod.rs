@@ -4,6 +4,7 @@ mod branches_panel;
 mod clone_dialog;
 mod commit_panel;
 mod details_panel;
+mod diff_lines;
 mod diff_panel;
 mod file_editor;
 mod file_menu;
@@ -33,17 +34,23 @@ mod workspace;
 
 use gpui::{App, AppContext as _, Bounds, Entity, WindowBounds, WindowOptions, point, px, size};
 use gpui_component::{Root, TitleBar};
+use model::Early;
 use mx_git_viewer::settings::Settings;
 use std::path::PathBuf;
 use workspace::Workspace;
 
 pub fn run(requested: Option<PathBuf>) {
     let settings: Settings = Settings::load();
+    let first: Option<PathBuf> = requested.clone().or_else(|| settings.first_open().cloned());
+    let early: Option<Early> = first.map(Early::open);
     gpui_platform::application().with_assets(assets::Assets).run(move |cx: &mut App| {
         if let Err(error) = theme::install(cx) {
             eprintln!("Cannot load fonts: {error:#}");
         }
         cx.set_global(layout::SharedLayout::new(settings.layout.clone(), settings.appearance));
+        if let Some(early) = early {
+            cx.set_global(early);
+        }
         let bounds: Bounds<gpui::Pixels> = match settings.window {
             Some([x, y, width, height]) => Bounds::new(point(px(x), px(y)), size(px(width), px(height))),
             None => Bounds::centered(None, size(px(1500.), px(900.)), cx),

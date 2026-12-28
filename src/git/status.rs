@@ -74,13 +74,21 @@ pub struct Status {
     pub ahead: u32,
     pub behind: u32,
     pub operation: Option<Operation>,
+    /// Some files are in the index only: they are not listed, yet Git can match them with others.
+    pub(super) is_ambiguous: bool,
 }
 
 pub fn read(workdir: &Path, git_dir: &Path) -> Result<Status> {
-    let output: Vec<u8> = command::read(
-        workdir,
-        &["status", "--porcelain=v2", "-z", "--branch", "--untracked-files=all", "--find-renames"],
-    )?;
+    read_paths(workdir, git_dir, &[])
+}
+
+/// Same as [`read`], for these paths and what is under them. Without any, reads everything.
+pub(super) fn read_paths(workdir: &Path, git_dir: &Path, paths: &[&str]) -> Result<Status> {
+    let mut args: Vec<&str> =
+        vec!["status", "--porcelain=v2", "-z", "--branch", "--untracked-files=all", "--find-renames", "--"];
+    let paths: Vec<String> = paths.iter().map(|path| format!(":(icase,literal){path}")).collect();
+    args.extend(paths.iter().map(String::as_str));
+    let output: Vec<u8> = command::read(workdir, &args)?;
     let mut status: Status = parse(&output);
     status.operation = Operation::detect(git_dir);
     Ok(status)
@@ -103,7 +111,10 @@ fn parse(output: &[u8]) -> Status {
                 let mut fields = rest.splitn(8, ' ');
                 let codes: &str = fields.next().unwrap_or("..");
                 let Some(path) = fields.nth(6) else { continue };
-                let Some(kind) = combine(codes) else { continue };
+                let Some(kind) = combine(codes) else {
+                    status.is_ambiguous = true;
+                    continue;
+                };
                 status.changes.push(FileChange { path: path.to_owned(), old_path: None, kind });
             }
             "2" => {

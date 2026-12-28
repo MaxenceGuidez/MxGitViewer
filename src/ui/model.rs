@@ -1,8 +1,9 @@
 use super::inclusion::Inclusion;
+use crate::memory;
 use anyhow::{Context as _, Result, ensure};
 use futures::StreamExt as _;
 use futures::channel::mpsc;
-use gpui::{App, AppContext as _, Context, Entity, EventEmitter, SharedString, Task};
+use gpui::{App, AppContext as _, Context, Entity, EventEmitter, Global, SharedString, Task};
 use mx_git_viewer::changelists::live::{FileLines, Link, PickedLines, Request, fingerprint};
 use mx_git_viewer::changelists::{Changelist, Changelists, Edit, Source, Store};
 use mx_git_viewer::filesystem::shell::{self, Copied};
@@ -12,6 +13,7 @@ use mx_git_viewer::git::diff::{self, DiffSource, FileDiff, LineNumbers, RowKey, 
 use mx_git_viewer::git::log::{Filter, LogLoader, Scope, Snapshot};
 use mx_git_viewer::git::refs::RefKind;
 use mx_git_viewer::git::status::{self, ChangeKind, FileChange, Status};
+use mx_git_viewer::git::touched::{self, Touched};
 use mx_git_viewer::git::{ObjectId, command, init};
 use notify::event::ModifyKind;
 use notify::{EventKind, Watcher as _};
@@ -21,6 +23,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 const WATCH_DELAY: Duration = Duration::from_millis(120);
+/// How long the status can go without a complete read while files change.
+const STATUS_TRUST: Duration = Duration::from_secs(60);
 /// Lines picked in a row reach the IDE together.
 const SEND_DELAY: Duration = Duration::from_millis(100);
 /// How often remotes are looked at while the repository is on screen.
@@ -107,12 +111,20 @@ impl Repository {
     }
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Default)]
 struct Dirty {
     log: bool,
-    status: bool,
+    status: Touched,
     /// Lists and lines of a linked IDE, read without running git.
     ide: bool,
+}
+
+impl Dirty {
+    fn merge(&mut self, other: Self) {
+        self.log |= other.log;
+        self.status.merge(other.status);
+        self.ide |= other.ide;
+    }
 }
 
 /// Commits that changed the filtered paths.
@@ -125,6 +137,15 @@ struct PathHistory {
 
 /// Rows left by a filter, and what was read about its paths.
 type Filtered = (Vec<u32>, Option<Arc<PathHistory>>);
+
+/// What a refresh of the changes brings.
+struct StatusRead {
+    status: Status,
+    /// Everything was read, not only what changed on disk.
+    is_complete: bool,
+    changelists: Changelists,
+    stashes: Vec<Stash>,
+}
 
 #[derive(Clone, Debug)]
 pub struct Stash {
@@ -144,6 +165,8 @@ pub struct RepoModel {
     pub scope: Scope,
     pub status: Status,
     pub has_status: bool,
+    /// Start of the last complete read of the status. `None` when what is known cannot be relied on.
+    status_read_at: Option<Instant>,
     pub changelists: Changelists,
     /// List of every change, in the order of `status.changes`.
     pub list_of_change: Vec<usize>,
@@ -193,11 +216,18 @@ pub struct RepoModel {
     _watcher: Option<notify::RecommendedWatcher>,
 }
 
-impl EventEmitter<ModelEvent> for RepoModel {}
+/// What it takes to show a repository.
+struct Opened {
+    repository: Option<Repository>,
+    workdir: PathBuf,
+    changelists: Changelists,
+    events: mpsc::UnboundedReceiver<Dirty>,
+    watcher: Option<notify::RecommendedWatcher>,
+}
 
-impl RepoModel {
-    /// Opens the repository containing `path`, or the folder itself when there is none.
-    pub fn create(path: &Path, cx: &mut App) -> Result<Entity<Self>> {
+impl Opened {
+    /// Reads the repository containing `path`, or the folder itself when there is none.
+    fn read(path: &Path) -> Result<Self> {
         ensure!(path.is_dir(), "{} is not a folder", path.display());
         let git: Option<gix::Repository> = match gix::discover(path) {
             Ok(git) => Some(git),
@@ -215,13 +245,51 @@ impl RepoModel {
             Some(repository) => repository.store.read()?,
             None => Changelists { lists: vec![Changelist::default_list()], source: Source::Own, pending: 0, live: None },
         };
-        let (sender, receiver) = mpsc::unbounded();
+        let (sender, events) = mpsc::unbounded();
         let watcher: Option<notify::RecommendedWatcher> = match (&repository, &common_dir) {
             (Some(repository), Some(common_dir)) => {
                 watch(&workdir, &[&repository.git_dir, common_dir], repository.store.file(), sender)
             }
             _ => watch(&workdir, &[], Path::new(""), sender),
         };
+        Ok(Self { repository, workdir, changelists, events, watcher })
+    }
+}
+
+/// Repository opened while the system prepares the first window, which takes far longer.
+pub struct Early {
+    path: PathBuf,
+    thread: std::thread::JoinHandle<Result<Opened>>,
+}
+
+impl Global for Early {}
+
+impl Early {
+    pub fn open(path: PathBuf) -> Self {
+        let target: PathBuf = path.clone();
+        let read = move || {
+            let opened: Result<Opened> = Opened::read(&target);
+            memory::give_back();
+            opened
+        };
+        Self { path, thread: std::thread::spawn(read) }
+    }
+
+    fn take(path: &Path, cx: &mut App) -> Option<Result<Opened>> {
+        if !cx.has_global::<Self>() { return None; }
+        let early: Self = cx.remove_global::<Self>();
+        if early.path != path { return None; }
+        early.thread.join().ok()
+    }
+}
+
+impl EventEmitter<ModelEvent> for RepoModel {}
+
+impl RepoModel {
+    /// Opens the repository containing `path`, or the folder itself when there is none.
+    pub fn create(path: &Path, cx: &mut App) -> Result<Entity<Self>> {
+        let early: Option<Result<Opened>> = Early::take(path, cx);
+        let Opened { repository, workdir, changelists, events, watcher } = early.unwrap_or_else(|| Opened::read(path))?;
         let model: Entity<Self> = cx.new(|cx| Self {
             name: workdir.file_name().map_or_else(|| "repository".into(), |name| name.to_string_lossy().into_owned().into()),
             workdir,
@@ -232,6 +300,7 @@ impl RepoModel {
             scope: Scope::default(),
             status: Status::default(),
             has_status: false,
+            status_read_at: None,
             changelists,
             list_of_change: Vec::new(),
             inclusions: FxHashMap::default(),
@@ -265,7 +334,7 @@ impl RepoModel {
             send_task: None,
             fetch_timer: None,
             fetch_task: None,
-            _watch_task: Self::listen(receiver, cx),
+            _watch_task: Self::listen(events, cx),
             _watcher: watcher,
         });
         model.update(cx, |model, cx| model.refresh(cx));
@@ -281,9 +350,7 @@ impl RepoModel {
             while let Some(mut dirty) = events.next().await {
                 cx.background_executor().timer(WATCH_DELAY).await;
                 while let Ok(more) = events.try_recv() {
-                    dirty.log |= more.log;
-                    dirty.status |= more.status;
-                    dirty.ide |= more.ide;
+                    dirty.merge(more);
                 }
                 let started: Instant = Instant::now();
                 let Ok((task, rest)) = this.update(cx, |this, cx| {
@@ -301,9 +368,7 @@ impl RepoModel {
     }
 
     fn mark_dirty(&mut self, dirty: Dirty, cx: &mut Context<Self>) -> Option<Task<()>> {
-        self.dirty.log |= dirty.log;
-        self.dirty.status |= dirty.status;
-        self.dirty.ide |= dirty.ide;
+        self.dirty.merge(dirty);
         if !self.is_visible { return None; }
         self.flush(cx);
         Some(cx.background_executor().timer(WATCH_DELAY))
@@ -314,8 +379,10 @@ impl RepoModel {
         if dirty.log {
             self.load_log(cx);
         }
-        if dirty.status || dirty.log {
+        if dirty.log {
             self.load_status(cx);
+        } else if !dirty.status.is_empty() {
+            self.load_touched_status(dirty.status, cx);
         } else if dirty.ide {
             self.load_changelists(cx);
         }
@@ -624,28 +691,37 @@ impl RepoModel {
     }
 
     fn load_status(&mut self, cx: &mut Context<Self>) {
+        self.load_touched_status(Touched::everything(), cx);
+    }
+
+    /// Reads only what changed on disk when that is enough to know the status.
+    fn load_touched_status(&mut self, touched: Touched, cx: &mut Context<Self>) {
         let Some(repository) = &self.repository else {
             self.check_folder(cx);
             return;
         };
         if self.is_loading_status {
-            self.dirty.status = true;
+            self.dirty.status.merge(touched);
             return;
         }
         let (git_dir, store): (PathBuf, Store) = (repository.git_dir.clone(), repository.store.clone());
+        let started: Instant = Instant::now();
+        let known: Option<Status> = self.status_read_at.filter(|_| !touched.is_everything()).map(|_| self.status.clone());
         self.is_loading_status = true;
         cx.emit(ModelEvent::Activity);
         let workdir: PathBuf = self.workdir.clone();
-        type Changes = (Status, Changelists, Vec<Stash>);
-        let read: Task<Result<Option<Changes>>> = cx.background_executor().spawn(async move {
+        let read: Task<Result<Option<StatusRead>>> = cx.background_executor().spawn(async move {
             // before anything else: there can be another repository above this folder
             if is_repository_gone(&workdir, &git_dir) { return Ok(None); }
-            let status: Status = status::read(&workdir, &git_dir)?;
+            let partial: Option<Status> = known.and_then(|known| touched::read(&workdir, &git_dir, &known, &touched));
+            let is_complete: bool = partial.is_none();
+            let status: Status = partial.map_or_else(|| status::read(&workdir, &git_dir), Ok)?;
             store.prune(&status.changes)?;
-            Ok(Some((status, store.read()?, read_stashes(&workdir, &git_dir))))
+            let (changelists, stashes): (Changelists, Vec<Stash>) = (store.read()?, read_stashes(&workdir, &git_dir));
+            Ok(Some(StatusRead { status, is_complete, changelists, stashes }))
         });
         self.status_task = Some(cx.spawn(async move |this, cx| {
-            let result: Result<Option<Changes>> = read.await;
+            let result: Result<Option<StatusRead>> = read.await;
             let _ = this.update(cx, |this, cx| {
                 this.is_loading_status = false;
                 cx.emit(ModelEvent::Activity);
@@ -654,19 +730,27 @@ impl RepoModel {
                         cx.emit(ModelEvent::RepositoryChanged);
                         return;
                     }
-                    Ok(Some((status, changelists, stashes))) => {
+                    Ok(Some(StatusRead { status, is_complete, changelists, stashes })) => {
                         this.status = status;
                         this.has_status = true;
+                        if is_complete {
+                            this.status_read_at = Some(started);
+                        } else if this.status_read_at.is_none_or(|at| at.elapsed() > STATUS_TRUST) {
+                            this.dirty.status = Touched::everything();
+                        }
                         this.changelists = changelists;
                         this.stashes = stashes;
                         this.sort_changes();
                         this.follow_ide(cx);
                     }
-                    Err(error) => this.notice(format!("{error:#}"), true, cx),
+                    Err(error) => {
+                        this.status_read_at = None;
+                        this.notice(format!("{error:#}"), true, cx);
+                    }
                 }
                 cx.emit(ModelEvent::StatusChanged);
                 cx.notify();
-                if this.dirty.status {
+                if !this.dirty.status.is_empty() {
                     this.flush(cx);
                 }
             });
@@ -1292,12 +1376,19 @@ fn watch(
         .map(|path| path.canonicalize().map_or_else(|_| path.to_path_buf(), without_verbatim_prefix))
         .collect();
     let changelists: PathBuf = changelists.to_owned();
+    let root: PathBuf = workdir.to_owned();
     let mut watched: Vec<PathBuf> = vec![workdir.to_owned()];
     watched.extend(git_dirs.iter().filter(|path| !path.starts_with(workdir)).cloned());
     let handler = move |event: notify::Result<notify::Event>| {
         let Ok(event) = event else { return };
         if event.kind.is_access() { return; }
         let mut dirty: Dirty = Dirty::default();
+        if event.need_rescan() {
+            // too much happened at once for the system to tell what
+            dirty = Dirty { log: true, status: Touched::everything(), ide: true };
+        }
+        let is_edit: bool =
+            event.kind.is_modify() && !matches!(event.kind, EventKind::Modify(ModifyKind::Name(_)));
         for path in &event.paths {
             let inside: Option<&Path> = git_dirs.iter().find_map(|git_dir| path.strip_prefix(git_dir).ok());
             match inside {
@@ -1308,21 +1399,24 @@ fn watch(
                     match first.as_str() {
                         "mx-git-viewer" => dirty.ide |= is_link_event(inside, event.kind),
                         // the directory itself, which can be deleted
-                        "" => dirty.status |= event.kind.is_remove() || matches!(event.kind, EventKind::Modify(ModifyKind::Name(_))),
+                        "" if !is_edit => dirty.status = Touched::everything(),
                         "refs" | "packed-refs" | "HEAD" | "config" => dirty.log = true,
-                        "index" | "MERGE_HEAD" | "CHERRY_PICK_HEAD" | "REVERT_HEAD" | "rebase-merge" | "rebase-apply" => {
-                            dirty.status = true;
-                        }
+                        "index" | "MERGE_HEAD" | "CHERRY_PICK_HEAD" | "REVERT_HEAD" | "rebase-merge" | "rebase-apply"
+                        | "info" => dirty.status = Touched::everything(),
                         _ => {}
                     }
                 }
                 None => {
                     let is_ide_noise: bool = path.components().any(|part| part.as_os_str() == ".idea") && *path != changelists;
-                    dirty.status |= !is_ide_noise;
+                    if is_ide_noise { continue; }
+                    match path.strip_prefix(&root) {
+                        Ok(path) => dirty.status.add(path, is_edit),
+                        Err(_) => dirty.status = Touched::everything(),
+                    }
                 }
             }
         }
-        if dirty.log || dirty.status || dirty.ide {
+        if dirty.log || !dirty.status.is_empty() || dirty.ide {
             let _ = sender.unbounded_send(dirty);
         }
     };

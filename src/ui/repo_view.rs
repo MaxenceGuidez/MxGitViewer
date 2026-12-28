@@ -11,8 +11,8 @@ use super::viewer_panel::ViewerPanel;
 use super::widgets::{Presence, dragged_label, icon, icon_button, notify, panel_header};
 use gpui::{
     AnyElement, App, AppContext as _, Context, Div, DragMoveEvent, Entity, FocusHandle, Focusable, InteractiveElement as _,
-    IntoElement, KeyDownEvent, MouseButton, ParentElement as _, Pixels, Render, Size, StatefulInteractiveElement as _, Styled as _,
-    Subscription, Window, div, prelude::FluentBuilder as _, px, relative, rgb, rgba, size,
+    IntoElement, KeyDownEvent, MouseButton, ParentElement as _, Pixels, Render, Size, StatefulInteractiveElement as _,
+    StyleRefinement, Styled as _, Subscription, Window, div, prelude::FluentBuilder as _, px, relative, rgb, rgba, size,
 };
 use gpui_component::menu::{ContextMenuExt as _, PopupMenuItem};
 use gpui_component::tooltip::Tooltip;
@@ -63,6 +63,7 @@ impl RepoView {
                 ModelEvent::Notice { message, is_error } => notify(message.clone(), *is_error, window, cx),
                 _ => {}
             }),
+            cx.observe(&model, |this, _, cx| this.refresh_panels(cx)),
             cx.observe_global::<SharedLayout>(Self::follow_layout),
         ];
         let files: Entity<FilesPanel> = cx.new(|cx| FilesPanel::new(model.clone(), cx));
@@ -91,6 +92,7 @@ impl RepoView {
     fn follow_layout(&mut self, cx: &mut Context<Self>) {
         let has_files: bool = self.arrangement(cx).is_open(Panel::Files);
         self.files.update(cx, |files, cx| files.set_visible(has_files, cx));
+        self.refresh_panels(cx);
         cx.notify();
     }
 
@@ -132,6 +134,14 @@ impl RepoView {
 
     fn toggle(&mut self, panel: Panel, cx: &mut Context<Self>) {
         self.set_open(panel, !self.arrangement(cx).is_open(panel), cx);
+    }
+
+    /// Panels are drawn again only when told to, see `kept`. They depend on the model and on the layout.
+    fn refresh_panels(&self, cx: &mut Context<Self>) {
+        self.log.update(cx, |_, cx| cx.notify());
+        self.branches.update(cx, |_, cx| cx.notify());
+        self.commit.update(cx, |_, cx| cx.notify());
+        self.files.update(cx, |_, cx| cx.notify());
     }
 
     fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -295,8 +305,8 @@ impl RepoView {
             .flex_col()
             .flex_1()
             .min_h_0()
-            .when_some(branches, |column, share| column.child(row(share).border_b_1().child(self.branches.clone())))
-            .child(div().flex_1().min_h_0().w_full().child(self.log.clone()))
+            .when_some(branches, |column, share| column.child(row(share).border_b_1().child(kept(&self.branches))))
+            .child(div().flex_1().min_h_0().w_full().child(kept(&self.log)))
             .child(row(details).border_t_1().child(self.details.clone()));
         if let Some(share) = branches {
             let divider = layout::divider(Divider::BranchesAbove, share, height, cx, Self::begin_resize);
@@ -325,9 +335,9 @@ impl RepoView {
             .flex_1()
             .min_h_0()
             .when(branches > 0., |row| {
-                row.child(column(branches).border_r_1().border_color(rgb(BORDER)).child(self.branches.clone()))
+                row.child(column(branches).border_r_1().border_color(rgb(BORDER)).child(kept(&self.branches)))
             })
-            .child(div().flex_1().min_w_0().h_full().child(self.log.clone()))
+            .child(div().flex_1().min_w_0().h_full().child(kept(&self.log)))
             .child(column(details).border_l_1().border_color(rgb(BORDER)).child(self.details.clone()));
         if branches > 0. {
             content = content.child(handle(branches, layout::divider(Divider::Branches, branches, 1., cx, Self::begin_resize)));
@@ -352,8 +362,8 @@ impl RepoView {
         island()
             .relative()
             .child(match panel {
-                Panel::Files => self.files.clone().into_any_element(),
-                Panel::Changes => self.commit.clone().into_any_element(),
+                Panel::Files => kept(&self.files),
+                Panel::Changes => kept(&self.commit),
                 Panel::History => self.render_history(width, height, cx),
             })
             .children(presence.reveal(hide, window))
@@ -390,6 +400,11 @@ impl RepoView {
         }
         stack.into_any_element()
     }
+}
+
+/// Panel that keeps what it drew while the others change, until something notifies it or its size changes.
+fn kept<V: Render>(panel: &Entity<V>) -> AnyElement {
+    panel.clone().cached(StyleRefinement::default().size_full()).into_any_element()
 }
 
 fn island() -> Div {

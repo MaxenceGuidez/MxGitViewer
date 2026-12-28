@@ -18,12 +18,21 @@ pub enum RowKind {
     Removed,
 }
 
+/// Line of one side. Its text is a part of the text of the diff.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Line {
     pub number: u32,
-    pub text: String,
+    start: u32,
+    end: u32,
     /// Bytes that differ from the facing line.
-    pub emphasis: Option<Range<usize>>,
+    emphasis: Option<Range<u32>>,
+}
+
+impl Line {
+    /// Bytes that differ from the facing line.
+    pub fn emphasis(&self) -> Option<Range<usize>> {
+        self.emphasis.as_ref().map(|range| range.start as usize..range.end as usize)
+    }
 }
 
 /// Identifies a changed row by its content, so that it survives edits made elsewhere in the file.
@@ -49,6 +58,8 @@ pub struct DiffRow {
 
 #[derive(Clone, Debug, Default)]
 pub struct FileDiff {
+    /// Text of every line, one allocation for the whole file. Both sides of an unchanged row share theirs.
+    text: String,
     pub rows: Vec<DiffRow>,
     /// Rows of every change block.
     pub blocks: Vec<Range<usize>>,
@@ -108,6 +119,10 @@ pub struct LineNumbers {
 }
 
 impl FileDiff {
+    pub fn text(&self, line: &Line) -> &str {
+        &self.text[line.start as usize..line.end as usize]
+    }
+
     /// Lines of the changed rows that are not selected.
     pub fn lines_without(&self, selection: &RowSelection) -> LineNumbers {
         let left_out = || self.rows.iter().filter(|row| row.key.is_some_and(|key| !selection.contains(&key)));
@@ -148,7 +163,7 @@ impl FileDiff {
                 found.insert(index);
                 continue;
             }
-            let text = |index: usize| side(&self.rows[index]).map(|line| &line.text);
+            let text = |index: usize| side(&self.rows[index]).map(|line| self.text(line));
             let closest: Option<usize> = (0..self.rows.len())
                 .filter(|other| changed(other) && !found.contains(other) && text(*other) == text(index))
                 .min_by_key(|other| other.abs_diff(index));
@@ -352,14 +367,17 @@ fn display(rows: Result<Vec<RawRow<'_>>, &'static str>) -> FileDiff {
         Ok(rows) => rows,
         Err(notice) => return FileDiff { notice: Some(notice), ..FileDiff::default() },
     };
-    let mut diff: FileDiff = FileDiff::default();
+    let mut diff: FileDiff = FileDiff { rows: Vec::with_capacity(rows.len()), ..FileDiff::default() };
     for (index, (row, key)) in rows.iter().zip(row_keys(&rows)).enumerate() {
-        let mut left: Option<Line> = row.left.map(display_line);
-        let mut right: Option<Line> = row.right.map(display_line);
+        let mut left: Option<Line> = row.left.map(|line| display_line(line, &mut diff.text));
+        let mut right: Option<Line> = match (&left, row.right) {
+            (Some(left), Some(right)) if row.kind == RowKind::Context => Some(Line { number: right.number, ..left.clone() }),
+            (_, right) => right.map(|line| display_line(line, &mut diff.text)),
+        };
         if row.kind == RowKind::Changed
             && let (Some(left), Some(right)) = (&mut left, &mut right)
         {
-            emphasize(left, right);
+            emphasize(left, right, &diff.text);
         }
         if row.kind != RowKind::Context {
             match diff.blocks.last_mut() {
@@ -369,12 +387,21 @@ fn display(rows: Result<Vec<RawRow<'_>>, &'static str>) -> FileDiff {
         }
         diff.rows.push(DiffRow { kind: row.kind, left, right, key });
     }
+    diff.text.shrink_to_fit();
+    diff.blocks.shrink_to_fit();
     diff
 }
 
-fn display_line(line: RawLine<'_>) -> Line {
-    // tabs have no width in the text renderer
-    Line { number: line.number, text: String::from_utf8_lossy(line.text()).replace('\t', "    "), emphasis: None }
+fn display_line(line: RawLine<'_>, text: &mut String) -> Line {
+    let start: u32 = text.len() as u32;
+    for (index, part) in String::from_utf8_lossy(line.text()).split('\t').enumerate() {
+        // tabs have no width in the text renderer
+        if index > 0 {
+            text.push_str("    ");
+        }
+        text.push_str(part);
+    }
+    Line { number: line.number, start, end: text.len() as u32, emphasis: None }
 }
 
 fn hunk_start(line: &[u8]) -> Option<(u32, u32)> {
@@ -387,29 +414,30 @@ fn hunk_start(line: &[u8]) -> Option<(u32, u32)> {
     Some((old, new))
 }
 
-fn emphasize(left: &mut Line, right: &mut Line) {
-    let prefix: usize = left
-        .text
+fn emphasize(left: &mut Line, right: &mut Line, text: &str) {
+    let of = |line: &Line| -> &str { &text[line.start as usize..line.end as usize] };
+    let (old, new): (&str, &str) = (of(left), of(right));
+    let prefix: usize = old
         .chars()
-        .zip(right.text.chars())
-        .take_while(|(left, right)| left == right)
+        .zip(new.chars())
+        .take_while(|(old, new)| old == new)
         .map(|(character, _)| character.len_utf8())
         .sum();
-    let suffix: usize = left.text[prefix..]
+    let suffix: usize = old[prefix..]
         .chars()
         .rev()
-        .zip(right.text[prefix..].chars().rev())
-        .take_while(|(left, right)| left == right)
+        .zip(new[prefix..].chars().rev())
+        .take_while(|(old, new)| old == new)
         .map(|(character, _)| character.len_utf8())
         .sum();
     // a pair with nothing in common is a rewrite, marking it all adds noise
-    if left.text[..prefix].trim().is_empty() && suffix == 0 { return; }
-    let range = |line: &Line| -> Option<Range<usize>> {
-        let range: Range<usize> = prefix..line.text.len() - suffix;
+    if old[..prefix].trim().is_empty() && suffix == 0 { return; }
+    let range = |text: &str| -> Option<Range<u32>> {
+        let range: Range<u32> = prefix as u32..(text.len() - suffix) as u32;
         (!range.is_empty()).then_some(range)
     };
-    left.emphasis = range(left);
-    right.emphasis = range(right);
+    left.emphasis = range(old);
+    right.emphasis = range(new);
 }
 
 #[cfg(test)]
@@ -426,7 +454,7 @@ mod tests {
             [RowKind::Context, RowKind::Changed, RowKind::Removed, RowKind::Context, RowKind::Added]
         );
         assert_eq!(diff.blocks, [1..3, 4..5]);
-        assert_eq!(diff.rows[1].left.as_ref().unwrap().emphasis, Some(8..9));
+        assert_eq!(diff.rows[1].left.as_ref().unwrap().emphasis(), Some(8..9));
         assert_eq!(diff.rows[4].right.as_ref().unwrap().number, 4);
     }
 
@@ -435,8 +463,8 @@ mod tests {
         let output: &str = "diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -1 +1 @@\n--- old\n+++ new\n\\ No newline at end of file\n";
         let diff: FileDiff = display(split_rows(output.as_bytes()));
         assert_eq!(diff.rows.len(), 1);
-        assert_eq!(diff.rows[0].left.as_ref().unwrap().text, "-- old");
-        assert_eq!(diff.rows[0].right.as_ref().unwrap().text, "++ new");
+        assert_eq!(diff.text(diff.rows[0].left.as_ref().unwrap()), "-- old");
+        assert_eq!(diff.text(diff.rows[0].right.as_ref().unwrap()), "++ new");
     }
 
     #[test]
@@ -469,6 +497,15 @@ mod tests {
         assert_eq!(diff.lines_without(&kept), numbers(&[1], &[1, 3]));
         // the other brace is the new one for a tool that aligns the file differently
         assert_eq!(diff.lines_without(&diff.rows_without(&numbers(&[], &[2]))), numbers(&[], &[4]));
+    }
+
+    #[test]
+    fn unchanged_rows_share_their_text() {
+        let diff: FileDiff = display(split_rows(b"diff --git a/f b/f\n@@ -1,2 +1,3 @@\n+new\n \tsame\r\n end\n"));
+        let (left, right): (&Line, &Line) = (diff.rows[1].left.as_ref().unwrap(), diff.rows[1].right.as_ref().unwrap());
+        assert_eq!((left.number, right.number), (1, 2));
+        assert_eq!((diff.text(left), diff.text(right)), ("    same", "    same"));
+        assert_eq!(diff.text, "new    sameend");
     }
 
     #[test]

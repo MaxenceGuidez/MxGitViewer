@@ -72,6 +72,7 @@ fn is_keyword(word: &str) -> bool {
 pub type Spans = Vec<(Range<usize>, HighlightStyle)>;
 
 /// Keeps block comments open from one line to the next.
+#[derive(Clone, Copy)]
 pub struct Highlighter {
     syntax: Syntax,
     in_block: bool,
@@ -82,8 +83,8 @@ impl Highlighter {
         Self { syntax, in_block: false }
     }
 
-    /// Starts on a line that is already in a block comment, or not.
-    pub fn inside(syntax: Syntax, in_block: bool) -> Self {
+    /// Starts in the middle of a file, where a block comment can already be open.
+    pub fn resume(syntax: Syntax, in_block: bool) -> Self {
         Self { syntax, in_block }
     }
 
@@ -93,11 +94,20 @@ impl Highlighter {
 
     pub fn line(&mut self, text: &str) -> Spans {
         let mut spans: Spans = Vec::new();
+        self.scan(text, |range, color| spans.push((range, rgb(color).into())));
+        spans
+    }
+
+    /// Goes over a line that is not displayed.
+    pub fn skip(&mut self, text: &str) {
+        self.scan(text, |_, _| {});
+    }
+
+    fn scan(&mut self, text: &str, mut push: impl FnMut(Range<usize>, u32)) {
         // minified lines cost a lot and nobody reads them
-        if self.syntax == Syntax::Plain || text.len() > 2_000 { return spans; }
+        if self.syntax == Syntax::Plain || text.len() > 2_000 { return; }
         let (open, close): (&str, &str) = if self.syntax == Syntax::Markup { ("<!--", "-->") } else { ("/*", "*/") };
         let bytes: &[u8] = text.as_bytes();
-        let mut push = |range: Range<usize>, color: u32| spans.push((range, rgb(color).into()));
         let mut position: usize = 0;
         while position < bytes.len() {
             let rest: &str = &text[position..];
@@ -159,7 +169,6 @@ impl Highlighter {
                 _ => position += rest.chars().next().map_or(1, char::len_utf8),
             }
         }
-        spans
     }
 }
 

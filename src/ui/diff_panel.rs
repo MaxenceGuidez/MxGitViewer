@@ -1,5 +1,6 @@
+use super::diff_lines::{BlockBox, BoxKind, Boxes, Comments, LINE_HEIGHT, LineRow, Middle, RowLook, Shaper};
 use super::file_editor::{FileEditor, FileEditorEvent, strip};
-use super::highlight::{Highlighter, Spans, Syntax};
+use super::highlight::Syntax;
 use super::image_view::{self, Picture, Pictures};
 use super::inclusion::Inclusion;
 use super::layout::is_simple;
@@ -7,12 +8,13 @@ use super::markdown_view::{Pages, Source, is_markdown};
 use super::model::{Document, ModelEvent, RepoModel};
 use super::theme::*;
 use super::widgets::{checkbox, empty_state, icon, icon_button, separator, toolbar};
+use crate::memory;
 use anyhow::{Context as _, Result};
 use gpui::{
     AnyElement, AnyWindowHandle, App, AppContext as _, ClickEvent, Context, Div, Entity, FocusHandle, Focusable,
-    HighlightStyle, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, ScrollStrategy,
-    SharedString, StatefulInteractiveElement as _, Styled as _, StyledText, Subscription, Task,
-    UniformListScrollHandle, Window, combine_highlights, div, prelude::FluentBuilder as _, px, rgb, rgba, uniform_list,
+    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Point, Render, ScrollStrategy, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Task, UniformListScrollHandle, Window, div,
+    prelude::FluentBuilder as _, px, rgb, uniform_list,
 };
 use gpui_component::resizable::{h_resizable, resizable_panel};
 use gpui_component::scroll::Scrollbar;
@@ -20,7 +22,7 @@ use gpui_component::tooltip::Tooltip;
 use mx_git_viewer::filesystem::text::{self, NotEditable, TextFile};
 use mx_git_viewer::git::ObjectId;
 use mx_git_viewer::git::contents::{self, Version};
-use mx_git_viewer::git::diff::{self, DiffRow, DiffSource, FileDiff, Line, RowKey, RowKind};
+use mx_git_viewer::git::diff::{self, DiffRow, DiffSource, FileDiff, RowKey, RowKind};
 use mx_git_viewer::git::line_changes::Committed;
 use mx_git_viewer::git::status::{ChangeKind, FileChange};
 use mx_git_viewer::images;
@@ -28,8 +30,6 @@ use std::ops::Range;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
-
-pub const LINE_HEIGHT: Pixels = px(20.);
 
 /// Advance of a character of the mono font at the interface size.
 const CHARACTER_WIDTH: f32 = 7.8;
@@ -40,7 +40,6 @@ pub const END_GAP_ROWS: usize = 5;
 /// Kept free at the end of a bar, under the choice of the view.
 const SELECTOR_ROOM: Pixels = px(96.);
 const MIN_SIDE_WIDTH: Pixels = px(160.);
-const SELECTED_ROW: u32 = 0x5b8ff94d;
 
 /// Pause in the typing after which the page beside is drawn again.
 const PAGE_DELAY: Duration = Duration::from_millis(150);
@@ -59,8 +58,8 @@ struct Loaded {
     /// Changed rows, in order.
     keys: Vec<RowKey>,
     widest: usize,
-    left: Vec<Spans>,
-    right: Vec<Spans>,
+    /// What the colors of a line depend on, besides its text.
+    comments: Comments,
 }
 
 /// Text of a document.
@@ -107,6 +106,7 @@ pub struct DiffPanel {
     wanted: Option<usize>,
     /// Row that stands out, after `wanted`.
     selected: Option<usize>,
+    shaper: Shaper,
     scroll: UniformListScrollHandle,
     focus: FocusHandle,
     /// Editors are made once their file is read, away from any window.
@@ -135,6 +135,7 @@ impl DiffPanel {
                 if let Some(pages) = this.pages.take() {
                     pages.release(cx);
                 }
+                give_back(this.loaded.take(), cx);
             }),
         ];
         let view: View = match (&document, images::is_image(document.path())) {
@@ -160,6 +161,7 @@ impl DiffPanel {
             anchor: None,
             wanted: None,
             selected: None,
+            shaper: Shaper::default(),
             scroll: UniformListScrollHandle::new(),
             focus: cx.focus_handle(),
             window: window.window_handle(),
@@ -175,6 +177,9 @@ impl DiffPanel {
 
     pub fn set_visible(&mut self, is_visible: bool, cx: &mut Context<Self>) {
         self.is_visible = is_visible;
+        if !is_visible {
+            self.shaper.clear();
+        }
         if is_visible && self.is_stale {
             self.follow_worktree(cx);
         }
@@ -256,7 +261,7 @@ impl DiffPanel {
                     let change: Option<&FileChange> = change.as_ref();
                     Some(read_file(&workdir, &document, has_head, is_repository.then_some((change, committed)))?)
                 }
-                (true, false) => Some(Body::Rows(read(&workdir, &document, has_head)?, None)),
+                (true, false) => Some(Body::Rows(memory::on_own_thread(|| read(&workdir, &document, has_head))?, None)),
             };
             let visual: Option<Result<Visual>> = (view != View::Source).then(|| {
                 if images::is_image(document.path()) {
@@ -287,7 +292,8 @@ impl DiffPanel {
         let old: Option<Pictures> = self.pictures.take();
         let mut old_pages: Option<Pages> = self.pages.take();
         self.drawn = view;
-        self.loaded = None;
+        give_back(self.loaded.take(), cx);
+        self.shaper.clear();
         self.not_editable = None;
         self.error = None;
         self.visual_error = None;
@@ -485,97 +491,65 @@ impl DiffPanel {
         cx.notify();
     }
 
-    fn render_rows(&mut self, range: Range<usize>, _window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn render_rows(&mut self, range: Range<usize>, window: &mut Window, cx: &mut Context<Self>) -> Vec<LineRow> {
         let Some(loaded) = self.loaded.clone() else { return Vec::new() };
-        let horizontal: Pixels = self.horizontal;
         let is_file: bool = matches!(self.document, Document::File { .. });
-        let inclusion: Option<Inclusion> =
-            self.pickable(cx).map(|(change, _)| self.model.read(cx).inclusion(&change.path).clone());
-        range
-            .filter_map(|index| Some((index, loaded.diff.rows.get(index)?)))
-            .map(|(index, row)| {
-                let mark: Option<Div> =
-                    (self.selected == Some(index)).then(|| div().absolute().inset_0().bg(rgba(SELECTED_ROW)));
-                let line: Div = div().relative().flex().w_full().h(LINE_HEIGHT);
-                if is_file {
-                    return line.child(half(row.right.as_ref(), &loaded.right[index], None, 0, horizontal)).into_any_element();
+        let mut shaper: Shaper = std::mem::take(&mut self.shaper);
+        shaper.keep_around(&range);
+        let mut rows: Vec<LineRow> = Vec::with_capacity(range.len());
+        for index in range {
+            let Some(row) = loaded.diff.rows.get(index) else { break };
+            let model: &RepoModel = self.model.read(cx);
+            let inclusion: Option<&Inclusion> = self.pickable(cx).map(|(change, _)| model.inclusion(&change.path));
+            let is_included: Option<bool> = inclusion.zip(row.key.as_ref()).map(|(inclusion, key)| inclusion.contains(key));
+            let look: RowLook = if is_file { RowLook::File } else { RowLook::of(row.kind, is_included == Some(false)) };
+            let halves = shaper.shape(index, &loaded.diff, &loaded.comments, look, window);
+            let middle: Middle = match (is_file, inclusion, is_included) {
+                (true, ..) => Middle::Nothing,
+                (false, None, _) => Middle::Line,
+                (false, Some(_), None) => Middle::Column(None),
+                (false, Some(inclusion), Some(is_included)) => {
+                    let block: Option<BlockBox> = loaded.block_at(index).map(|rows| loaded.block_box(rows, inclusion));
+                    Middle::Column(Some(Boxes { is_included, block }))
                 }
-                let is_one_sided: bool = matches!(row.kind, RowKind::Added | RowKind::Removed);
-                let (background, word): (Option<u32>, u32) = match row.kind {
-                    RowKind::Context => (None, 0),
-                    RowKind::Changed => (Some(DIFF_CHANGED), DIFF_CHANGED_WORD),
-                    RowKind::Added => (Some(DIFF_ADDED), DIFF_ADDED_WORD),
-                    RowKind::Removed => (Some(DIFF_REMOVED), DIFF_REMOVED_WORD),
-                };
-                let is_left_out: bool = match (&inclusion, &row.key) {
-                    (Some(inclusion), Some(key)) => !inclusion.contains(key),
-                    _ => false,
-                };
-                let side = |line: &Option<Line>, spans: &Spans| {
-                    let background: Option<u32> =
-                        if line.is_none() && is_one_sided { Some(DIFF_EMPTY) } else { background };
-                    half(line.as_ref(), spans, background, word, horizontal).when(is_left_out, |half| half.opacity(0.5))
-                };
-                line.child(side(&row.left, &loaded.left[index]))
-                    .child(match &inclusion {
-                        Some(inclusion) => self.render_picker(index, row, inclusion, &loaded, cx),
-                        None => div().flex_none().w(px(1.)).h_full().bg(rgb(BORDER)).into_any_element(),
-                    })
-                    .child(side(&row.right, &loaded.right[index]))
-                    .children(mark)
-                    .into_any_element()
-            })
-            .collect()
+            };
+            rows.push(LineRow::new(halves, look, middle, self.horizontal).selected(self.selected == Some(index)));
+        }
+        self.shaper = shaper;
+        rows
     }
 
-    /// Middle column: a box for the block on its first row, then a box per line.
-    fn render_picker(
-        &self,
-        index: usize,
-        row: &DiffRow,
-        inclusion: &Inclusion,
-        loaded: &Loaded,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let column: Div = div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .w(px(46.))
-            .h_full()
-            .px(px(6.))
-            .gap(px(5.))
-            .border_x_1()
-            .border_color(rgb(BORDER));
-        let Some(key) = &row.key else { return column.into_any_element() };
-        let is_included: bool = inclusion.contains(key);
-        let blocks: &[Range<usize>] = &loaded.diff.blocks;
-        let block: Option<Range<usize>> = blocks
-            .binary_search_by_key(&index, |block| block.start)
-            .ok()
-            .map(|position| blocks[position].clone())
-            .filter(|block| block.len() > 1);
-        let block_box: AnyElement = match block {
-            Some(block) => {
-                let mut rows = loaded.diff.rows[block.clone()].iter().filter_map(|row| row.key.as_ref());
-                let is_all: bool = rows.clone().all(|key| inclusion.contains(key));
-                let is_any: bool = rows.any(|key| inclusion.contains(key));
-                checkbox(("block", index), is_any, !is_all)
-                    .on_click(cx.listener(move |this, _, _, cx| this.include_rows(block.clone(), !is_all, cx)))
-                    .into_any_element()
+    /// Row and box under the mouse.
+    fn box_at(&self, position: Point<Pixels>) -> Option<(usize, BoxKind)> {
+        let list: &gpui::ScrollHandle = &self.scroll.0.borrow().base_handle;
+        let position: Point<Pixels> = position - list.bounds().origin;
+        let top: Pixels = position.y - list.offset().y;
+        if top < px(0.) { return None; }
+        let index: usize = (top / LINE_HEIGHT) as usize;
+        let kind: BoxKind = BoxKind::at(gpui::point(position.x, top - index as f32 * LINE_HEIGHT), list.bounds().size.width)?;
+        Some((index, kind))
+    }
+
+    fn on_click(&mut self, event: &ClickEvent, cx: &mut Context<Self>) {
+        let ClickEvent::Mouse(click) = event else { return };
+        let Some((index, kind)) = self.box_at(click.up.position) else { return };
+        if self.box_at(click.down.position) != Some((index, kind)) { return; }
+        let Some((change, loaded)) = self.pickable(cx) else { return };
+        let Some(key) = loaded.diff.rows.get(index).and_then(|row| row.key) else { return };
+        let inclusion: &Inclusion = self.model.read(cx).inclusion(&change.path);
+        match kind {
+            BoxKind::Block => {
+                let Some(rows) = loaded.block_at(index) else { return };
+                let is_all: bool = loaded.block_box(rows.clone(), inclusion).is_all;
+                self.include_rows(rows, !is_all, cx);
             }
-            None => div().flex_none().size(px(15.)).into_any_element(),
-        };
-        column
-            .child(block_box)
-            .child(checkbox(("line", index), is_included, false).size(px(13.)).on_click(cx.listener(
-                move |this, event: &ClickEvent, _, cx| {
-                    let anchor: usize = this.anchor.filter(|_| event.modifiers().shift).unwrap_or(index);
-                    this.anchor = Some(index);
-                    this.include_rows(anchor.min(index)..anchor.max(index) + 1, !is_included, cx);
-                },
-            )))
-            .into_any_element()
+            BoxKind::Line => {
+                let is_included: bool = inclusion.contains(&key);
+                let anchor: usize = self.anchor.filter(|_| event.modifiers().shift).unwrap_or(index);
+                self.anchor = Some(index);
+                self.include_rows(anchor.min(index)..anchor.max(index) + 1, !is_included, cx);
+            }
+        }
     }
 
     /// End of the bar of tabs: how to see the document another way.
@@ -673,7 +647,12 @@ impl DiffPanel {
         let model: &RepoModel = self.model.read(cx);
         let picked: Option<(usize, usize)> = self.pickable(cx).map(|(change, loaded)| {
             let inclusion: &Inclusion = model.inclusion(&change.path);
-            (loaded.keys.iter().filter(|key| inclusion.contains(key)).count(), loaded.keys.len())
+            let included: usize = match inclusion {
+                Inclusion::None => 0,
+                Inclusion::Rows(_) => loaded.keys.iter().filter(|key| inclusion.contains(key)).count(),
+                Inclusion::All => loaded.keys.len(),
+            };
+            (included, loaded.keys.len())
         });
         toolbar()
             .overflow_hidden()
@@ -740,11 +719,13 @@ impl DiffPanel {
             .children(reason.filter(|_| notice.is_none()))
             .child(
                 div()
+                    .id("diff-body")
                     .relative()
                     .flex_1()
                     .min_h_0()
                     .font_family(MONO_FONT)
                     .text_size(FONT_SIZE)
+                    .on_click(cx.listener(|this, event: &ClickEvent, _, cx| this.on_click(event, cx)))
                     .on_scroll(cx.listener(|this, event: &gpui::ScrollEvent, _, cx| {
                         let delta: gpui::Point<Pixels> = event.delta.pixel_delta(LINE_HEIGHT);
                         let amount: Pixels = if event.modifiers.shift && delta.x == px(0.) { delta.y } else { delta.x };
@@ -779,6 +760,15 @@ impl DiffPanel {
         };
         div().size_full().children(self.pages.as_ref().map(|pages| pages.render(set_width, cx))).into_any_element()
     }
+}
+
+fn give_back(loaded: Option<Arc<Loaded>>, cx: &App) {
+    let Some(loaded) = loaded else { return };
+    let work = async move {
+        drop(loaded);
+        memory::give_back();
+    };
+    cx.background_executor().spawn(work).detach();
 }
 
 fn read_images(
@@ -824,7 +814,7 @@ fn read_file(
     let content: Vec<u8> = std::fs::read(workdir.join(document.path())).context("This file is not there anymore")?;
     let file: TextFile = match text::parse(&content) {
         Ok(file) => file,
-        Err(reason) => return Ok(Body::Rows(read(workdir, document, has_head)?, Some(reason))),
+        Err(reason) => return Ok(Body::Rows(memory::on_own_thread(|| read(workdir, document, has_head))?, Some(reason))),
     };
     let committed: Option<Arc<Committed>> = match repository {
         // the file can still be edited without its marks
@@ -839,57 +829,36 @@ fn read(workdir: &Path, document: &Document, has_head: bool) -> Result<Loaded> {
         Document::Diff { source, change } => diff::read(workdir, source, change, has_head)?,
         Document::File { path } => diff::read_file(workdir, path)?,
     };
-    let syntax: Syntax = Syntax::of(document.path());
-    let side = |line: fn(&DiffRow) -> Option<&Line>| -> Vec<Spans> {
-        let mut highlighter: Highlighter = Highlighter::new(syntax);
-        diff.rows.iter().map(|row| line(row).map_or_else(Vec::new, |line| highlighter.line(&line.text))).collect()
-    };
-    let left: Vec<Spans> = side(|row| row.left.as_ref());
-    let right: Vec<Spans> = side(|row| row.right.as_ref());
+    let comments: Comments = Comments::read(&diff, Syntax::of(document.path()));
     let widest: usize = diff
         .rows
         .iter()
         .flat_map(|row| row.left.iter().chain(&row.right))
-        .map(|line| line.text.chars().count())
+        .map(|line| diff.text(line).chars().count())
         .max()
         .unwrap_or_default();
     let keys: Vec<RowKey> = diff.rows.iter().filter_map(|row| row.key).collect();
-    Ok(Loaded { diff, keys, widest, left, right })
+    Ok(Loaded { diff, keys, widest, comments })
 }
 
-fn half(line: Option<&Line>, spans: &Spans, background: Option<u32>, word: u32, horizontal: Pixels) -> Div {
-    let number: String = line.map(|line| line.number.to_string()).unwrap_or_default();
-    let text: Option<StyledText> = line.map(|line| {
-        let emphasis = line.emphasis.clone().map(|range| {
-            (range, HighlightStyle { background_color: Some(rgb(word).into()), ..HighlightStyle::default() })
-        });
-        StyledText::new(line.text.clone()).with_highlights(combine_highlights(spans.iter().cloned(), emphasis))
-    });
-    div()
-        .flex()
-        .flex_1()
-        .min_w_0()
-        .h_full()
-        .items_center()
-        .when_some(background, |half, color| half.bg(rgb(color)))
-        .child(
-            div()
-                .flex()
-                .flex_none()
-                .justify_end()
-                .w(px(48.))
-                .pr(px(10.))
-                .text_color(rgb(0x5a5d63))
-                .child(number),
-        )
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .h_full()
-                .overflow_hidden()
-                .child(div().ml(-horizontal).whitespace_nowrap().line_height(LINE_HEIGHT).children(text)),
-        )
+impl Loaded {
+    /// Block of several rows that starts at this one.
+    fn block_at(&self, index: usize) -> Option<Range<usize>> {
+        let position: usize = self.diff.blocks.binary_search_by_key(&index, |block| block.start).ok()?;
+        Some(self.diff.blocks[position].clone()).filter(|block| block.len() > 1)
+    }
+
+    fn block_box(&self, rows: Range<usize>, inclusion: &Inclusion) -> BlockBox {
+        let mut keys = self.diff.rows[rows].iter().filter_map(|row| row.key.as_ref());
+        match inclusion {
+            Inclusion::None => BlockBox { is_any: false, is_all: false },
+            Inclusion::All => BlockBox { is_any: true, is_all: true },
+            Inclusion::Rows(_) => {
+                let is_all: bool = keys.clone().all(|key| inclusion.contains(key));
+                BlockBox { is_any: keys.any(|key| inclusion.contains(key)), is_all }
+            }
+        }
+    }
 }
 
 impl Focusable for DiffPanel {

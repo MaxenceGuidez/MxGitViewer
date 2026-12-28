@@ -12,6 +12,7 @@ pub mod log;
 pub mod refs;
 pub mod releases;
 pub mod status;
+pub mod touched;
 
 pub use gix::ObjectId;
 

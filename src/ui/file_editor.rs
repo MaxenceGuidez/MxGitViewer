@@ -1,6 +1,7 @@
 //! Edits a file of the working tree, saved by itself. Bars beside the line numbers show what changed since the last commit.
 
-use super::diff_panel::{END_GAP_ROWS, LINE_HEIGHT};
+use super::diff_lines::LINE_HEIGHT;
+use super::diff_panel::END_GAP_ROWS;
 use super::highlight::{Highlighter, Spans, Syntax};
 use super::model::{Document, ModelEvent, RepoModel};
 use super::theme::*;
@@ -841,7 +842,7 @@ impl EditorHighlighter {
         let mut starts = self.starts.borrow_mut();
         while starts.len() <= row {
             let above: usize = starts.len() - 1;
-            let mut highlighter: Highlighter = Highlighter::inside(self.syntax, starts[above]);
+            let mut highlighter: Highlighter = Highlighter::resume(self.syntax, starts[above]);
             highlighter.line(&self.text.slice_line(above).to_string());
             starts.push(highlighter.is_in_block());
         }
@@ -866,7 +867,7 @@ impl InputHighlighter for EditorHighlighter {
         let mut row: usize = self.text.offset_to_point(range.start.min(end)).row;
         while done < end && row < self.text.lines_len() {
             let start: usize = self.text.line_start_offset(row);
-            let mut highlighter: Highlighter = Highlighter::inside(self.syntax, self.starts_in_comment(row));
+            let mut highlighter: Highlighter = Highlighter::resume(self.syntax, self.starts_in_comment(row));
             for (span, style) in highlighter.line(&self.text.slice_line(row).to_string()) {
                 let span: Range<usize> = (start + span.start).max(done)..(start + span.end).min(end);
                 if span.is_empty() { continue; }

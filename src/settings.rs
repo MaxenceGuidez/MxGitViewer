@@ -245,6 +245,12 @@ impl Settings {
         Ok(Self { layout: settings.layout.restored(), layouts, ..settings })
     }
 
+    /// Repository on screen when the application starts without being asked for one.
+    pub fn first_open(&self) -> Option<&PathBuf> {
+        let open: Vec<&PathBuf> = self.open.iter().filter(|path| path.exists()).collect();
+        open.get(self.active.min(open.len().saturating_sub(1))).copied()
+    }
+
     /// Arrangement a repository opens with.
     pub fn layout_of(&self, repository: &Path) -> Layout {
         match self.appearance.has_own_layouts {

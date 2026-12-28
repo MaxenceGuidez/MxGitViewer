@@ -17,7 +17,9 @@ Speed is the main feature: judge every change by its cost at startup, on refresh
   - `cache.rs`: on-disk log cache, `.git/mx-git-viewer/log.cache`
   - `command.rs`: every call to the `git` executable
   - `clone.rs`: `git clone` with its progress
-  - `diff.rs`: side-by-side rows, and the content of a file with only some of its rows applied
+  - `diff.rs`: side-by-side rows, with their text in one arena, and the content of a file with only some of its rows
+    applied
+  - `status.rs`: complete read of the status; `touched.rs` reads it again only where files changed
   - `contents.rs`: where each version of a file is, and its bytes, for what is not text
   - `files.rs`: directories and ignored paths of the working tree
   - `init.rs`: turns a folder into a repository, and suggests its `.gitignore`
@@ -29,6 +31,7 @@ Speed is the main feature: judge every change by its cost at startup, on refresh
 - `src/images/`: decodes pictures, no interface code; `EXTENSIONS` tells which files are some
 - `src/changelists/`: JetBrains changelists; `live.rs` talks to the plugin of a running IDE
 - `jetbrains-plugin/`: that plugin, in Java, built by `build.ps1` against an installed IDE
+- `src/memory.rs`: gives the memory of large documents back to the system
 - `src/settings.rs`: what is saved for the user. `Layout` is the panels and their sizes, `Appearance` the choices of the
   settings; `known` repositories are never displayed, they only tell `erase` where to look
 - `src/ui/`: panels; `model.rs` holds the state of a repository and runs every background job
@@ -36,6 +39,7 @@ Speed is the main feature: judge every change by its cost at startup, on refresh
   - `repo_view.rs`: arranges the panels from `Layout`; `layout.rs` holds the current one and moves borders
   - `status_bar.rs`: path of the file on screen, and what is running
   - `viewer_panel.rs`: background of the window, tabs of files and diffs, each one a `DiffPanel`
+  - `diff_lines.rs`: paints the lines of a `DiffPanel` and their boxes straight to the window
   - `file_editor.rs`: text of a file, with its marks, its saves and its conflicts, inside a `DiffPanel`
   - `file_menu.rs`: right-click menu of a file, the same in the files and on the tabs
   - `image_view.rs`: draws pictures, in place of the text of a `DiffPanel`
@@ -66,6 +70,12 @@ Speed is the main feature: judge every change by its cost at startup, on refresh
 - Copy to the clipboard with `widgets::copy`, which tells the user
 - The `Zone` of a panel's button decides where it opens; a zone shows one panel at a time
 - A hidden panel or tab does no work: it catches up when it is shown
+- `RepoView` keeps what panels drew (`kept`) until they are notified, by the model, the layout or themselves: a panel
+  that shows anything else must notify itself when that changes
+- `touched.rs` must never differ from a complete read: whatever it is not sure about returns `None`. `tests/touched.rs`
+  compares both
+- Read what can be large with `memory::on_own_thread`, and call `memory::give_back` once it is dropped: the allocator
+  keeps the pages otherwise
 - Ask for confirmation before any action that loses work
 
 - Texts of the interface are in sentence case, "Commit and push". "…" ends the name of a submenu, "Open in…", and of
