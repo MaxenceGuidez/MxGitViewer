@@ -1,0 +1,205 @@
+use super::command;
+use anyhow::Result;
+use std::path::Path;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum ChangeKind {
+    Modified,
+    Added,
+    Deleted,
+    Renamed,
+    Conflicted,
+    Untracked,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FileChange {
+    /// Repository-relative path with forward slashes.
+    pub path: String,
+    pub old_path: Option<String>,
+    pub kind: ChangeKind,
+}
+
+impl FileChange {
+    pub fn file_name(&self) -> &str {
+        self.path.rsplit('/').next().unwrap_or(&self.path)
+    }
+
+    pub fn directory(&self) -> &str {
+        self.path.rsplit_once('/').map_or("", |(directory, _)| directory)
+    }
+
+    pub fn all_paths(&self) -> impl Iterator<Item = &String> {
+        self.old_path.iter().chain(std::iter::once(&self.path))
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Operation {
+    Merge,
+    Rebase,
+    CherryPick,
+    Revert,
+}
+
+impl Operation {
+    pub fn command(self) -> &'static str {
+        match self {
+            Self::Merge => "merge",
+            Self::Rebase => "rebase",
+            Self::CherryPick => "cherry-pick",
+            Self::Revert => "revert",
+        }
+    }
+
+    fn detect(git_dir: &Path) -> Option<Self> {
+        if git_dir.join("rebase-merge").exists() || git_dir.join("rebase-apply").exists() {
+            Some(Self::Rebase)
+        } else if git_dir.join("MERGE_HEAD").exists() {
+            Some(Self::Merge)
+        } else if git_dir.join("CHERRY_PICK_HEAD").exists() {
+            Some(Self::CherryPick)
+        } else if git_dir.join("REVERT_HEAD").exists() {
+            Some(Self::Revert)
+        } else {
+            None
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Status {
+    pub changes: Vec<FileChange>,
+    pub upstream: Option<String>,
+    pub ahead: u32,
+    pub behind: u32,
+    pub operation: Option<Operation>,
+}
+
+pub fn read(workdir: &Path, git_dir: &Path) -> Result<Status> {
+    let output: Vec<u8> = command::read(
+        workdir,
+        &["status", "--porcelain=v2", "-z", "--branch", "--untracked-files=all", "--find-renames"],
+    )?;
+    let mut status: Status = parse(&output);
+    status.operation = Operation::detect(git_dir);
+    Ok(status)
+}
+
+fn parse(output: &[u8]) -> Status {
+    let text: std::borrow::Cow<'_, str> = String::from_utf8_lossy(output);
+    let mut status: Status = Status::default();
+    let mut records = text.split('\0');
+    while let Some(record) = records.next() {
+        let Some((tag, rest)) = record.split_once(' ') else { continue };
+        match tag {
+            "#" => parse_header(rest, &mut status),
+            "?" => status.changes.push(FileChange {
+                path: rest.to_owned(),
+                old_path: None,
+                kind: ChangeKind::Untracked,
+            }),
+            "1" => {
+                let mut fields = rest.splitn(8, ' ');
+                let codes: &str = fields.next().unwrap_or("..");
+                let Some(path) = fields.nth(6) else { continue };
+                let Some(kind) = combine(codes) else { continue };
+                status.changes.push(FileChange { path: path.to_owned(), old_path: None, kind });
+            }
+            "2" => {
+                let mut fields = rest.splitn(9, ' ');
+                let codes: &str = fields.next().unwrap_or("..");
+                let score: &str = fields.nth(6).unwrap_or("");
+                let Some(path) = fields.next() else { continue };
+                let old_path: Option<&str> = records.next();
+                let is_copy: bool = score.starts_with('C');
+                let kind: ChangeKind = match (is_copy, codes.ends_with('D')) {
+                    (_, true) => ChangeKind::Deleted,
+                    (true, false) => ChangeKind::Added,
+                    (false, false) => ChangeKind::Renamed,
+                };
+                status.changes.push(FileChange {
+                    path: path.to_owned(),
+                    old_path: old_path.filter(|_| !is_copy).map(str::to_owned),
+                    kind,
+                });
+            }
+            "u" => {
+                let Some(path) = rest.splitn(10, ' ').nth(9) else { continue };
+                status.changes.push(FileChange {
+                    path: path.to_owned(),
+                    old_path: None,
+                    kind: ChangeKind::Conflicted,
+                });
+            }
+            _ => {}
+        }
+    }
+    status.changes.sort_by(|left, right| left.path.cmp(&right.path));
+    // removed from the index but still on disk: git reports it twice
+    status.changes.dedup_by(|second, first| {
+        let is_same: bool = first.path == second.path;
+        if is_same {
+            first.kind = ChangeKind::Modified;
+        }
+        is_same
+    });
+    status
+}
+
+fn parse_header(header: &str, status: &mut Status) {
+    if let Some(upstream) = header.strip_prefix("branch.upstream ") {
+        status.upstream = Some(upstream.to_owned());
+    } else if let Some(counts) = header.strip_prefix("branch.ab ") {
+        let mut counts = counts.split(' ').map(|count| count[1..].parse::<u32>().unwrap_or(0));
+        status.ahead = counts.next().unwrap_or(0);
+        status.behind = counts.next().unwrap_or(0);
+    }
+}
+
+/// Merges index and worktree codes into one change relative to HEAD.
+fn combine(codes: &str) -> Option<ChangeKind> {
+    let mut codes = codes.chars();
+    let (index, worktree) = (codes.next()?, codes.next()?);
+    match (index, worktree) {
+        ('A', 'D') => None,
+        ('A', _) | (_, 'A') => Some(ChangeKind::Added),
+        ('D', _) | (_, 'D') => Some(ChangeKind::Deleted),
+        _ => Some(ChangeKind::Modified),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_every_record_type() {
+        let output: &str = "# branch.oid abc\0# branch.head main\0# branch.upstream origin/main\0# branch.ab +2 -3\0\
+            1 .M N... 100644 100644 100644 aa bb src/my file.rs\0\
+            1 A. N... 000000 100644 100644 aa bb new.rs\0\
+            1 .D N... 100644 100644 000000 aa bb gone.rs\0\
+            2 R. N... 100644 100644 100644 aa bb R100 after.rs\0before.rs\0\
+            u UU N... 100644 100644 100644 100644 aa bb cc conflict.rs\0\
+            ? notes.txt\0";
+        let status: Status = parse(output.as_bytes());
+        assert_eq!((status.ahead, status.behind), (2, 3));
+        assert_eq!(status.upstream.as_deref(), Some("origin/main"));
+        let changes: Vec<(&str, Option<&str>, ChangeKind)> = status
+            .changes
+            .iter()
+            .map(|change| (change.path.as_str(), change.old_path.as_deref(), change.kind))
+            .collect();
+        assert_eq!(
+            changes,
+            [
+                ("after.rs", Some("before.rs"), ChangeKind::Renamed),
+                ("conflict.rs", None, ChangeKind::Conflicted),
+                ("gone.rs", None, ChangeKind::Deleted),
+                ("new.rs", None, ChangeKind::Added),
+                ("notes.txt", None, ChangeKind::Untracked),
+                ("src/my file.rs", None, ChangeKind::Modified),
+            ]
+        );
+    }
+}

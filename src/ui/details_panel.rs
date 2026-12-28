@@ -1,0 +1,325 @@
+use super::model::{ModelEvent, RepoModel};
+use super::theme::*;
+use super::time;
+use super::tree::{Node, TreeRow, flatten};
+use super::widgets::{chevron, empty_state, file_icon, file_label, icon, icon_button, open_in_explorer, toolbar};
+use gpui::{
+    AnyElement, ClipboardItem, Context, Entity, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
+    Render, ScrollHandle, StatefulInteractiveElement as _, Styled as _, Subscription, UniformListScrollHandle, Window,
+    div, prelude::FluentBuilder as _, px, relative, rgb, uniform_list,
+};
+use gpui_component::menu::{ContextMenuExt as _, PopupMenuItem};
+use gpui_component::scroll::Scrollbar;
+use mx_git_viewer::git::ObjectId;
+use mx_git_viewer::git::details::{CommitDetails, Person};
+use mx_git_viewer::git::diff::DiffSource;
+use mx_git_viewer::git::status::FileChange;
+use rustc_hash::FxHashSet;
+use std::ops::Range;
+use std::sync::Arc;
+
+pub struct DetailsPanel {
+    model: Entity<RepoModel>,
+    collapsed: FxHashSet<String>,
+    is_flat: bool,
+    rows: Vec<TreeRow>,
+    selected: Option<usize>,
+    shown: Option<ObjectId>,
+    scroll: UniformListScrollHandle,
+    message_scroll: ScrollHandle,
+    _subscription: Subscription,
+}
+
+impl DetailsPanel {
+    pub fn new(model: Entity<RepoModel>, cx: &mut Context<Self>) -> Self {
+        let subscription: Subscription = cx.subscribe(&model, |this, _, event, cx| {
+            if matches!(event, ModelEvent::DetailsChanged) {
+                this.rebuild(cx);
+            }
+        });
+        let mut panel: Self = Self {
+            model,
+            collapsed: FxHashSet::default(),
+            is_flat: false,
+            rows: Vec::new(),
+            selected: None,
+            shown: None,
+            scroll: UniformListScrollHandle::new(),
+            message_scroll: ScrollHandle::new(),
+            _subscription: subscription,
+        };
+        panel.rebuild(cx);
+        panel
+    }
+
+    fn rebuild(&mut self, cx: &mut Context<Self>) {
+        let details: Option<Arc<CommitDetails>> = self.model.read(cx).details.clone();
+        self.rows = details.as_ref().map_or_else(Vec::new, |details| {
+            let indexes: Vec<usize> = (0..details.changes.len()).collect();
+            flatten(&details.changes, &indexes, &self.collapsed, self.is_flat)
+        });
+        let id: Option<ObjectId> = details.map(|details| details.id);
+        if self.shown != id {
+            self.shown = id;
+            self.selected = None;
+            self.scroll.scroll_to_item(0, gpui::ScrollStrategy::Top);
+        }
+        cx.notify();
+    }
+
+    fn open_diff(&self, index: usize, cx: &mut Context<Self>) {
+        self.model.update(cx, |model, cx| {
+            let Some(details) = model.details.clone() else { return };
+            let Some(change) = details.changes.get(index) else { return };
+            let source: DiffSource = DiffSource::Commit { id: details.id, parent: details.parents.first().copied() };
+            cx.emit(ModelEvent::OpenDiff { source, change: change.clone() });
+        });
+    }
+
+    fn render_rows(&mut self, range: Range<usize>, _window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let Some(details) = self.model.read(cx).details.clone() else { return Vec::new() };
+        range
+            .filter_map(|index| Some((index, self.rows.get(index)?.clone())))
+            .map(|(index, row)| {
+                let base = div()
+                    .id(index)
+                    .flex()
+                    .items_center()
+                    .h(TREE_ROW_HEIGHT)
+                    .w_full()
+                    .pl(px(8. + 16. * row.depth as f32))
+                    .pr(px(8.))
+                    .gap(px(5.))
+                    .rounded(px(5.));
+                match row.node {
+                    Node::Directory { path, label, count } => {
+                        let is_open: bool = !self.collapsed.contains(&path);
+                        base.hover(|style| style.bg(rgb(HOVER)))
+                            .child(chevron(is_open))
+                            .child(icon("folder", px(14.), rgb(0xb4b8bf)))
+                            .child(div().truncate().child(label))
+                            .child(div().flex_none().text_color(rgb(TEXT_FAINT)).child(count_label(count)))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if !this.collapsed.remove(&path) {
+                                    this.collapsed.insert(path.clone());
+                                }
+                                this.rebuild(cx);
+                            }))
+                            .into_any_element()
+                    }
+                    Node::File { index: file } => {
+                        // the tree can be one refresh behind the details
+                        let Some(change) = details.changes.get(file) else { return base.into_any_element() };
+                        let is_selected: bool = self.selected == Some(file);
+                        base.when(is_selected, |row| row.bg(rgb(SELECTION)))
+                            .when(!is_selected, |row| row.hover(|style| style.bg(rgb(HOVER))))
+                            .child(div().flex_none().w(px(if self.is_flat { 0. } else { 14. })))
+                            .child(file_icon(change))
+                            .child(file_label(change))
+                            .child(secondary_label(change, self.is_flat))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.selected = Some(file);
+                                this.open_diff(file, cx);
+                                cx.notify();
+                            }))
+                            .on_mouse_down(MouseButton::Right, cx.listener(move |this, _, _, cx| {
+                                this.selected = Some(file);
+                                cx.notify();
+                            }))
+                            .into_any_element()
+                    }
+                }
+            })
+            .collect()
+    }
+
+    fn render_information(&self, details: &CommitDetails, cx: &mut Context<Self>) -> impl IntoElement {
+        let (subject, body) = details.message.split_once('\n').unwrap_or((&details.message, ""));
+        let hash: String = details.id.to_string();
+        let copied: String = hash.clone();
+        let is_same_person: bool =
+            details.author.name == details.committer.name && details.author.email == details.committer.email;
+        let parents: Vec<ObjectId> = details.parents.clone();
+        div()
+            .id("message")
+            .size_full()
+            .overflow_y_scroll()
+            .track_scroll(&self.message_scroll)
+            .p(px(14.))
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .child(div().font_family(MONO_FONT).font_weight(gpui::FontWeight::SEMIBOLD).child(subject.to_owned()))
+            .when(!body.trim().is_empty(), |panel| {
+                panel.child(div().font_family(MONO_FONT).text_size(SMALL_FONT_SIZE).child(body.trim().to_owned()))
+            })
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .child(div().text_color(rgb(TEXT_DIM)).child("Commit"))
+                    .child(
+                        div()
+                            .id("copy-hash")
+                            .font_family(MONO_FONT)
+                            .text_color(rgb(LINK))
+                            .cursor_pointer()
+                            .hover(|style| style.underline())
+                            .child(hash[..10].to_owned())
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()));
+                                this.model.update(cx, |model, cx| model.notice("Revision number copied", false, cx));
+                            })),
+                    ),
+            )
+            .child(person("Author", &details.author))
+            .when(!is_same_person, |panel| panel.child(person("Committer", &details.committer)))
+            .when(!parents.is_empty(), |panel| {
+                let title: &str = if parents.len() > 1 { "Parents" } else { "Parent" };
+                panel.child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap(px(6.))
+                        .child(div().text_color(rgb(TEXT_DIM)).child(title.to_owned()))
+                        .children(parents.into_iter().enumerate().map(|(index, parent)| {
+                            div()
+                                .id(("parent", index))
+                                .font_family(MONO_FONT)
+                                .text_color(rgb(LINK))
+                                .cursor_pointer()
+                                .hover(|style| style.underline())
+                                .child(parent.to_string()[..10].to_owned())
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.model.update(cx, |model, cx| model.reveal(parent, cx));
+                                }))
+                        })),
+                )
+            })
+    }
+}
+
+fn person(role: &'static str, person: &Person) -> impl IntoElement {
+    div()
+        .flex()
+        .flex_col()
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .gap(px(6.))
+                .child(div().text_color(rgb(TEXT_DIM)).child(role))
+                .child(person.name.clone())
+                .child(div().text_color(rgb(TEXT_DIM)).child(person.email.clone())),
+        )
+        .child(div().text_color(rgb(TEXT_DIM)).child(time::full(person.time, " at ")))
+}
+
+pub fn count_label(count: usize) -> String {
+    if count == 1 { "1 file".into() } else { format!("{count} files") }
+}
+
+/// Directory in flat lists, previous name of renamed files.
+pub fn secondary_label(change: &FileChange, is_flat: bool) -> impl IntoElement {
+    let text: String = match &change.old_path {
+        Some(old_path) => format!("from {old_path}"),
+        None if is_flat => change.directory().to_owned(),
+        None => String::new(),
+    };
+    div().flex_1().min_w_0().truncate().text_color(rgb(TEXT_FAINT)).child(text)
+}
+
+impl Render for DetailsPanel {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let model: &RepoModel = self.model.read(cx);
+        let Some(details) = model.details.clone() else {
+            return div().size_full().child(empty_state("Select a commit"));
+        };
+        let workdir: std::path::PathBuf = model.workdir.clone();
+        let panel: Entity<Self> = cx.entity();
+        let count: usize = self.rows.len();
+        div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .child(
+                toolbar()
+                    .child(div().pl(px(6.)).text_color(rgb(TEXT_DIM)).child(count_label(details.changes.len())))
+                    .child(div().flex_1())
+                    .child(
+                        icon_button("group", "folder-tree", "Group by directory", true)
+                            .when(!self.is_flat, |button| button.bg(rgb(SELECTION)))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.is_flat = !this.is_flat;
+                                this.rebuild(cx);
+                            })),
+                    )
+                    .child(icon_button("expand", "chevrons-up-down", "Expand all", true).on_click(cx.listener(
+                        |this, _, _, cx| {
+                            this.collapsed.clear();
+                            this.rebuild(cx);
+                        },
+                    )))
+                    .child(icon_button("collapse", "chevrons-down-up", "Collapse all", true).on_click(cx.listener(
+                        |this, _, _, cx| {
+                            let directories = this.rows.iter().filter_map(|row| match &row.node {
+                                Node::Directory { path, .. } => Some(path.clone()),
+                                Node::File { .. } => None,
+                            });
+                            this.collapsed.extend(directories.collect::<Vec<String>>());
+                            this.rebuild(cx);
+                        },
+                    ))),
+            )
+            .child(
+                div()
+                    .id("changes")
+                    .relative()
+                    .h(relative(0.62))
+                    .min_h_0()
+                    .p(px(4.))
+                    .when(count == 0, |list| list.child(empty_state("No changed files")))
+                    .child(
+                        uniform_list("changed-files", count, cx.processor(Self::render_rows))
+                            .size_full()
+                            .track_scroll(&self.scroll),
+                    )
+                    .child(Scrollbar::vertical(&self.scroll))
+                    .context_menu(move |menu, _, cx| {
+                        let state: &Self = panel.read(cx);
+                        let change: Option<FileChange> = state
+                            .selected
+                            .and_then(|index| state.model.read(cx).details.as_ref()?.changes.get(index).cloned());
+                        let Some(change) = change else { return menu.label("Select a file") };
+                        let model: Entity<RepoModel> = state.model.clone();
+                        let copied: String = change.path.clone();
+                        let filter_path: String = change.path.clone();
+                        let file: std::path::PathBuf = workdir.join(&change.path);
+                        menu.item(PopupMenuItem::new("Show File History").on_click(move |_, _, cx| {
+                            model.update(cx, |model, cx| {
+                                let filter = mx_git_viewer::git::log::Filter {
+                                    path: Some(filter_path.clone()),
+                                    ..model.filter.clone()
+                                };
+                                model.set_filter(filter, cx);
+                            });
+                        }))
+                        .item(PopupMenuItem::new("Copy Path").on_click(move |_, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()));
+                        }))
+                        .item(PopupMenuItem::new("Show in Explorer").on_click(move |_, _, _| open_in_explorer(&file)))
+                    }),
+            )
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .border_t_1()
+                    .border_color(rgb(BORDER))
+                    .child(self.render_information(&details, cx))
+                    .child(Scrollbar::vertical(&self.message_scroll)),
+            )
+    }
+}

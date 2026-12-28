@@ -1,0 +1,530 @@
+use anyhow::{Context as _, Result};
+use futures::StreamExt as _;
+use futures::channel::mpsc;
+use gpui::{App, AppContext as _, Context, Entity, EventEmitter, SharedString, Task};
+use mx_git_viewer::changelists::{Changelists, Edit, Source, Store};
+use mx_git_viewer::git::details::{self, CommitDetails, Renames};
+use mx_git_viewer::git::diff::DiffSource;
+use mx_git_viewer::git::log::{Filter, LogLoader, Scope, Snapshot};
+use mx_git_viewer::git::refs::RefKind;
+use mx_git_viewer::git::status::{self, FileChange, Status};
+use mx_git_viewer::git::{ObjectId, command};
+use notify::Watcher as _;
+use rustc_hash::FxHashSet;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+const WATCH_DELAY: Duration = Duration::from_millis(120);
+
+pub enum ModelEvent {
+    /// A new history or filter result is available.
+    LogChanged,
+    StatusChanged,
+    DetailsChanged,
+    /// Scroll the log to the selected commit.
+    Reveal,
+    OpenDiff { source: DiffSource, change: FileChange },
+    Notice { message: SharedString, is_error: bool },
+}
+
+#[derive(Clone, Copy, Default)]
+struct Dirty {
+    log: bool,
+    status: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct Stash {
+    pub reference: String,
+    pub message: String,
+}
+
+pub struct RepoModel {
+    pub workdir: PathBuf,
+    pub git_dir: PathBuf,
+    pub name: SharedString,
+    pub snapshot: Snapshot,
+    /// Rows left by the filter, `None` when it is empty.
+    pub rows: Option<Arc<Vec<u32>>>,
+    pub filter: Filter,
+    pub scope: Scope,
+    pub status: Status,
+    pub has_status: bool,
+    pub changelists: Changelists,
+    pub stashes: Vec<Stash>,
+    pub selected: Option<ObjectId>,
+    pub details: Option<Arc<CommitDetails>>,
+    pub busy: Option<SharedString>,
+    repo: gix::ThreadSafeRepository,
+    loader: Arc<Mutex<LogLoader>>,
+    store: Store,
+    is_visible: bool,
+    dirty: Dirty,
+    is_loading_log: bool,
+    is_loading_status: bool,
+    log_task: Option<Task<()>>,
+    status_task: Option<Task<()>>,
+    filter_task: Option<Task<()>>,
+    details_task: Option<Task<()>>,
+    _watch_task: Task<()>,
+    _watcher: Option<notify::RecommendedWatcher>,
+}
+
+impl EventEmitter<ModelEvent> for RepoModel {}
+
+impl RepoModel {
+    /// Opens the repository containing `path`.
+    pub fn create(path: &Path, cx: &mut App) -> Result<Entity<Self>> {
+        let repo: gix::Repository =
+            gix::discover(path).with_context(|| format!("{} is not a Git repository", path.display()))?;
+        let workdir: PathBuf = repo.workdir().context("Bare repositories are not supported")?.canonicalize()?;
+        let workdir: PathBuf = without_verbatim_prefix(workdir);
+        let git_dir: PathBuf = repo.git_dir().to_owned();
+        let common_dir: PathBuf = repo.common_dir().to_owned();
+        let store: Store = Store::locate(&workdir, &common_dir);
+        let changelists: Changelists = store.read()?;
+        let loader: LogLoader = LogLoader::open(&workdir)?;
+        let (sender, receiver) = mpsc::unbounded();
+        let watcher: Option<notify::RecommendedWatcher> = watch(&workdir, &git_dir, &common_dir, store.file(), sender);
+        let model: Entity<Self> = cx.new(|cx| Self {
+            name: workdir.file_name().map_or_else(|| "repository".into(), |name| name.to_string_lossy().into_owned().into()),
+            workdir,
+            git_dir,
+            snapshot: Snapshot::default(),
+            rows: None,
+            filter: Filter::default(),
+            scope: Scope::default(),
+            status: Status::default(),
+            has_status: false,
+            changelists,
+            stashes: Vec::new(),
+            selected: None,
+            details: None,
+            busy: None,
+            repo: repo.into_sync(),
+            loader: Arc::new(Mutex::new(loader)),
+            store,
+            is_visible: true,
+            dirty: Dirty::default(),
+            is_loading_log: false,
+            is_loading_status: false,
+            log_task: None,
+            status_task: None,
+            filter_task: None,
+            details_task: None,
+            _watch_task: Self::listen(receiver, cx),
+            _watcher: watcher,
+        });
+        model.update(cx, |model, cx| model.refresh(cx));
+        Ok(model)
+    }
+
+    fn listen(mut events: mpsc::UnboundedReceiver<Dirty>, cx: &mut Context<Self>) -> Task<()> {
+        cx.spawn(async move |this, cx| {
+            while let Some(mut dirty) = events.next().await {
+                cx.background_executor().timer(WATCH_DELAY).await;
+                while let Ok(more) = events.try_recv() {
+                    dirty.log |= more.log;
+                    dirty.status |= more.status;
+                }
+                let started: Instant = Instant::now();
+                let Ok(task) = this.update(cx, |this, cx| this.mark_dirty(dirty, cx)) else { break };
+                if let Some(task) = task {
+                    task.await;
+                }
+                // busy build directories must not keep git status running
+                cx.background_executor().timer(started.elapsed() * 3).await;
+            }
+        })
+    }
+
+    fn mark_dirty(&mut self, dirty: Dirty, cx: &mut Context<Self>) -> Option<Task<()>> {
+        self.dirty.log |= dirty.log;
+        self.dirty.status |= dirty.status;
+        if !self.is_visible { return None; }
+        self.flush(cx);
+        Some(cx.background_executor().timer(WATCH_DELAY))
+    }
+
+    fn flush(&mut self, cx: &mut Context<Self>) {
+        let dirty: Dirty = std::mem::take(&mut self.dirty);
+        if dirty.log {
+            self.load_log(cx);
+        }
+        if dirty.status || dirty.log {
+            self.load_status(cx);
+        }
+    }
+
+    /// Hidden repositories only remember that they must refresh.
+    pub fn set_visible(&mut self, is_visible: bool, cx: &mut Context<Self>) {
+        self.is_visible = is_visible;
+        if is_visible {
+            self.flush(cx);
+        }
+    }
+
+    pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.load_log(cx);
+        self.load_status(cx);
+    }
+
+    fn load_log(&mut self, cx: &mut Context<Self>) {
+        if self.is_loading_log {
+            self.dirty.log = true;
+            return;
+        }
+        self.is_loading_log = true;
+        let loader: Arc<Mutex<LogLoader>> = self.loader.clone();
+        let scope: Scope = self.scope.clone();
+        let (sender, mut receiver) = mpsc::unbounded();
+        let load: Task<Result<()>> = cx.background_executor().spawn(async move {
+            let mut loader = loader.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            loader.load(&scope, |snapshot| {
+                let _ = sender.unbounded_send(snapshot);
+            })
+        });
+        self.log_task = Some(cx.spawn(async move |this, cx| {
+            while let Some(snapshot) = receiver.next().await {
+                let is_alive: bool = this.update(cx, |this, cx| this.set_snapshot(snapshot, cx)).is_ok();
+                if !is_alive { return; }
+            }
+            let result: Result<()> = load.await;
+            let _ = this.update(cx, |this, cx| {
+                this.is_loading_log = false;
+                if let Err(error) = result {
+                    this.notice(format!("{error:#}"), true, cx);
+                }
+                if this.dirty.log {
+                    this.flush(cx);
+                }
+            });
+        }));
+    }
+
+    fn set_snapshot(&mut self, snapshot: Snapshot, cx: &mut Context<Self>) {
+        // never replace a full log by the first page of its refresh
+        let is_step_back: bool = !snapshot.complete && self.snapshot.complete && !self.snapshot.is_empty();
+        if is_step_back { return; }
+        self.snapshot = snapshot;
+        if self.selected.is_none() && !self.snapshot.is_empty() {
+            let id: ObjectId = self.snapshot.refs.head_target().unwrap_or(self.snapshot.commit_at(0).id);
+            self.select(id, cx);
+        }
+        if self.filter.is_empty() {
+            self.rows = None;
+            cx.emit(ModelEvent::LogChanged);
+            cx.notify();
+        } else {
+            self.apply_filter(cx);
+        }
+    }
+
+    pub fn set_scope(&mut self, scope: Scope, cx: &mut Context<Self>) {
+        if self.scope == scope { return; }
+        self.scope = scope;
+        self.snapshot.complete = false;
+        self.load_log(cx);
+        cx.notify();
+    }
+
+    pub fn set_filter(&mut self, filter: Filter, cx: &mut Context<Self>) {
+        if self.filter == filter { return; }
+        self.filter = filter;
+        self.apply_filter(cx);
+    }
+
+    fn apply_filter(&mut self, cx: &mut Context<Self>) {
+        if self.filter.is_empty() {
+            self.filter_task = None;
+            self.rows = None;
+            cx.emit(ModelEvent::LogChanged);
+            cx.notify();
+            return;
+        }
+        let filter: Filter = self.filter.clone();
+        let snapshot: Snapshot = self.snapshot.clone();
+        let workdir: PathBuf = self.workdir.clone();
+        let search: Task<Result<Vec<u32>>> = cx.background_executor().spawn(async move {
+            let path_commits: Option<FxHashSet<ObjectId>> =
+                filter.path.as_deref().map(|path| commits_touching(&workdir, path)).transpose()?;
+            filter.apply(&snapshot, path_commits.as_ref())
+        });
+        self.filter_task = Some(cx.spawn(async move |this, cx| {
+            let result: Result<Vec<u32>> = search.await;
+            let _ = this.update(cx, |this, cx| {
+                // an unfinished regular expression simply matches nothing
+                this.rows = Some(Arc::new(result.unwrap_or_default()));
+                cx.emit(ModelEvent::LogChanged);
+                cx.notify();
+            });
+        }));
+    }
+
+    pub fn row_count(&self) -> usize {
+        self.rows.as_ref().map_or(self.snapshot.len(), |rows| rows.len())
+    }
+
+    /// Maps a visible row to its position in the full history.
+    pub fn log_row(&self, visible: usize) -> usize {
+        self.rows.as_ref().map_or(visible, |rows| rows[visible] as usize)
+    }
+
+    pub fn visible_row_of(&self, id: &ObjectId) -> Option<usize> {
+        let row: usize = self.snapshot.row_of(id)?;
+        match &self.rows {
+            Some(rows) => rows.binary_search(&(row as u32)).ok(),
+            None => Some(row),
+        }
+    }
+
+    pub fn select(&mut self, id: ObjectId, cx: &mut Context<Self>) {
+        if self.selected == Some(id) && self.details.is_some() { return; }
+        self.selected = Some(id);
+        cx.notify();
+        let repo: gix::ThreadSafeRepository = self.repo.clone();
+        let read = move |renames: Renames| -> Result<CommitDetails> { details::read(&repo.to_thread_local(), id, renames) };
+        let refine = read.clone();
+        let exact: Task<Result<CommitDetails>> = cx.background_executor().spawn(async move { read(Renames::Exact) });
+        self.details_task = Some(cx.spawn(async move |this, cx| {
+            let details: Result<CommitDetails> = exact.await;
+            let needs_refinement: bool = details.as_ref().is_ok_and(CommitDetails::may_hide_renames);
+            if this.update(cx, |this, cx| this.set_details(details, cx)).is_err() || !needs_refinement { return; }
+            let details: Result<CommitDetails> =
+                cx.background_executor().spawn(async move { refine(Renames::Similar) }).await;
+            let _ = this.update(cx, |this, cx| this.set_details(details, cx));
+        }));
+    }
+
+    fn set_details(&mut self, details: Result<CommitDetails>, cx: &mut Context<Self>) {
+        match details {
+            Ok(details) => self.details = Some(Arc::new(details)),
+            Err(error) => self.notice(format!("{error:#}"), true, cx),
+        }
+        cx.emit(ModelEvent::DetailsChanged);
+        cx.notify();
+    }
+
+    pub fn reveal(&mut self, id: ObjectId, cx: &mut Context<Self>) {
+        self.select(id, cx);
+        cx.emit(ModelEvent::Reveal);
+    }
+
+    fn load_status(&mut self, cx: &mut Context<Self>) {
+        if self.is_loading_status {
+            self.dirty.status = true;
+            return;
+        }
+        self.is_loading_status = true;
+        let workdir: PathBuf = self.workdir.clone();
+        let git_dir: PathBuf = self.git_dir.clone();
+        let store: Store = self.store.clone();
+        let read: Task<Result<(Status, Changelists, Vec<Stash>)>> = cx.background_executor().spawn(async move {
+            let status: Status = status::read(&workdir, &git_dir)?;
+            store.prune(&status.changes)?;
+            Ok((status, store.read()?, read_stashes(&workdir, &git_dir)))
+        });
+        self.status_task = Some(cx.spawn(async move |this, cx| {
+            let result: Result<(Status, Changelists, Vec<Stash>)> = read.await;
+            let _ = this.update(cx, |this, cx| {
+                this.is_loading_status = false;
+                match result {
+                    Ok((status, changelists, stashes)) => {
+                        this.status = status;
+                        this.has_status = true;
+                        this.changelists = changelists;
+                        this.stashes = stashes;
+                    }
+                    Err(error) => this.notice(format!("{error:#}"), true, cx),
+                }
+                cx.emit(ModelEvent::StatusChanged);
+                cx.notify();
+                if this.dirty.status {
+                    this.flush(cx);
+                }
+            });
+        }));
+    }
+
+    pub fn edit_changelists(&mut self, edits: &[Edit], cx: &mut Context<Self>) {
+        match self.store.edit(edits) {
+            Ok(changelists) => {
+                let is_queued: bool = changelists.source == Source::IdeOpen && self.changelists.pending == 0;
+                self.changelists = changelists;
+                if is_queued {
+                    self.notice(
+                        "The project is open in a JetBrains IDE. The change shows here now and will be written once the IDE closes the project.",
+                        false,
+                        cx,
+                    );
+                }
+            }
+            Err(error) => self.notice(format!("{error:#}"), true, cx),
+        }
+        cx.emit(ModelEvent::StatusChanged);
+        cx.notify();
+    }
+
+    pub fn notice(&mut self, message: impl Into<SharedString>, is_error: bool, cx: &mut Context<Self>) {
+        cx.emit(ModelEvent::Notice { message: message.into(), is_error });
+    }
+
+    /// Runs a repository change in the background, then refreshes everything.
+    pub fn execute(
+        &mut self,
+        label: impl Into<SharedString>,
+        success: Option<SharedString>,
+        job: impl FnOnce(&Path) -> Result<()> + Send + 'static,
+        cx: &mut Context<Self>,
+    ) -> Task<bool> {
+        if self.busy.is_some() {
+            self.notice("Another Git operation is still running", true, cx);
+            return Task::ready(false);
+        }
+        self.busy = Some(label.into());
+        cx.notify();
+        let workdir: PathBuf = self.workdir.clone();
+        let work: Task<Result<()>> = cx.background_executor().spawn(async move { job(&workdir) });
+        cx.spawn(async move |this, cx| {
+            let result: Result<()> = work.await;
+            let is_ok: bool = result.is_ok();
+            let _ = this.update(cx, |this, cx| {
+                this.busy = None;
+                match (result, success) {
+                    (Err(error), _) => this.notice(format!("{error:#}"), true, cx),
+                    (Ok(()), Some(success)) => this.notice(success, false, cx),
+                    (Ok(()), None) => {}
+                }
+                this.refresh(cx);
+                cx.notify();
+            });
+            is_ok
+        })
+    }
+
+    pub fn git(&mut self, label: impl Into<SharedString>, args: &[&str], cx: &mut Context<Self>) {
+        let args: Vec<String> = args.iter().map(|arg| (*arg).to_owned()).collect();
+        self.execute(
+            label,
+            None,
+            move |workdir| {
+                let args: Vec<&str> = args.iter().map(String::as_str).collect();
+                command::run(workdir, &args).map(drop)
+            },
+            cx,
+        )
+        .detach();
+    }
+
+    pub fn fetch(&mut self, cx: &mut Context<Self>) {
+        self.git("Fetching…", &["fetch", "--all", "--prune"], cx);
+    }
+
+    pub fn pull(&mut self, cx: &mut Context<Self>) {
+        self.git("Updating…", &["pull", "--no-edit"], cx);
+    }
+
+    pub fn push(&mut self, cx: &mut Context<Self>) {
+        let Some(branch) = self.snapshot.refs.current_branch().map(str::to_owned) else {
+            self.notice("HEAD is detached, there is no branch to push", true, cx);
+            return;
+        };
+        let has_upstream: bool = self.status.upstream.is_some();
+        let remote: Option<String> = self
+            .snapshot
+            .refs
+            .of_kind(RefKind::Remote)
+            .find_map(|reference| reference.name.split_once('/').map(|(remote, _)| remote.to_owned()));
+        self.execute(
+            "Pushing…",
+            Some(format!("Pushed {branch}").into()),
+            move |workdir| push_branch(workdir, &branch, has_upstream, remote.as_deref()),
+            cx,
+        )
+        .detach();
+    }
+
+    pub fn has_head(&self) -> bool {
+        self.snapshot.refs.head_target().is_some()
+    }
+}
+
+pub fn push_branch(workdir: &Path, branch: &str, has_upstream: bool, remote: Option<&str>) -> Result<()> {
+    if has_upstream { return command::run(workdir, &["push"]).map(drop); }
+    let remotes: String = command::run(workdir, &["remote"])?;
+    let remote: &str = remote.or(remotes.lines().next()).context("This repository has no remote to push to")?;
+    command::run(workdir, &["push", "--set-upstream", remote, branch]).map(drop)
+}
+
+fn commits_touching(workdir: &Path, path: &str) -> Result<FxHashSet<ObjectId>> {
+    let output: Vec<u8> = command::read(workdir, &["log", "--all", "--format=%H", "--", path])?;
+    Ok(output.split(|&byte| byte == b'\n').filter_map(|line| ObjectId::from_hex(line).ok()).collect())
+}
+
+fn read_stashes(workdir: &Path, git_dir: &Path) -> Vec<Stash> {
+    // spare a process for the common case
+    let has_stash: bool = git_dir.join("refs/stash").exists() || git_dir.join("logs/refs/stash").exists();
+    if !has_stash { return Vec::new(); }
+    let output: Vec<u8> = command::read(workdir, &["stash", "list", "--format=%gd%x00%s"]).unwrap_or_default();
+    String::from_utf8_lossy(&output)
+        .lines()
+        .filter_map(|line| line.split_once('\0'))
+        .map(|(reference, message)| Stash { reference: reference.to_owned(), message: message.to_owned() })
+        .collect()
+}
+
+/// `\\?\D:\x` confuses git and IDE path comparisons.
+fn without_verbatim_prefix(path: PathBuf) -> PathBuf {
+    match path.to_str().and_then(|text| text.strip_prefix(r"\\?\")) {
+        Some(text) if !text.starts_with("UNC\\") => PathBuf::from(text),
+        _ => path,
+    }
+}
+
+fn watch(
+    workdir: &Path,
+    git_dir: &Path,
+    common_dir: &Path,
+    changelists: &Path,
+    sender: mpsc::UnboundedSender<Dirty>,
+) -> Option<notify::RecommendedWatcher> {
+    let git_dirs: [PathBuf; 2] = [git_dir, common_dir].map(|path| path.canonicalize().map_or(path.to_owned(), without_verbatim_prefix));
+    let changelists: PathBuf = changelists.to_owned();
+    let mut watched: Vec<PathBuf> = vec![workdir.to_owned()];
+    watched.extend(git_dirs.iter().filter(|path| !path.starts_with(workdir)).cloned());
+    let handler = move |event: notify::Result<notify::Event>| {
+        let Ok(event) = event else { return };
+        if event.kind.is_access() { return; }
+        let mut dirty: Dirty = Dirty::default();
+        for path in &event.paths {
+            let inside: Option<&Path> = git_dirs.iter().find_map(|git_dir| path.strip_prefix(git_dir).ok());
+            match inside {
+                Some(inside) => {
+                    let is_lock: bool = path.extension().is_some_and(|extension| extension == "lock");
+                    if is_lock { continue; }
+                    let first: String = inside.iter().next().map(|part| part.to_string_lossy().into_owned()).unwrap_or_default();
+                    match first.as_str() {
+                        "refs" | "packed-refs" | "HEAD" | "config" => dirty.log = true,
+                        "index" | "MERGE_HEAD" | "CHERRY_PICK_HEAD" | "REVERT_HEAD" | "rebase-merge" | "rebase-apply" => {
+                            dirty.status = true;
+                        }
+                        _ => {}
+                    }
+                }
+                None => {
+                    let is_ide_noise: bool = path.components().any(|part| part.as_os_str() == ".idea") && *path != changelists;
+                    dirty.status |= !is_ide_noise;
+                }
+            }
+        }
+        if dirty.log || dirty.status {
+            let _ = sender.unbounded_send(dirty);
+        }
+    };
+    let mut watcher: notify::RecommendedWatcher = notify::recommended_watcher(handler).ok()?;
+    for path in watched {
+        watcher.watch(&path, notify::RecursiveMode::Recursive).ok()?;
+    }
+    Some(watcher)
+}

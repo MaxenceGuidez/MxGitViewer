@@ -1,0 +1,520 @@
+use super::graph_view::{GraphDecoration, rows_around, text_offset, width_at};
+use super::model::{ModelEvent, RepoModel};
+use super::prompt::{self, Prompt};
+use super::theme::*;
+use super::time;
+use super::widgets::{empty_state, icon, icon_button, separator, toolbar};
+use gpui::{
+    AnyElement, App, AppContext as _, ClipboardItem, Context, Div, Entity, FocusHandle, Focusable, InteractiveElement as _, IntoElement,
+    KeyDownEvent, MouseButton, ParentElement as _, Render, ScrollStrategy, SharedString, Stateful,
+    StatefulInteractiveElement as _, Styled as _, Subscription, UniformListScrollHandle, Window, div,
+    prelude::FluentBuilder as _, px, rgb, uniform_list,
+};
+use gpui_component::Sizable as _;
+use gpui_component::button::{Button, ButtonVariants as _};
+use gpui_component::input::{Input, InputEvent, InputState};
+use gpui_component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
+use gpui_component::scroll::Scrollbar;
+use mx_git_viewer::git::log::{Commit, Filter, Scope, Snapshot};
+use mx_git_viewer::git::refs::{Head, RefKind, Reference};
+use mx_git_viewer::git::ObjectId;
+use std::ops::Range;
+
+const AUTHOR_WIDTH: f32 = 140.;
+const DATE_WIDTH: f32 = 128.;
+const PAGE: isize = 20;
+const DAY: i64 = 24 * 60 * 60;
+
+pub struct LogPanel {
+    model: Entity<RepoModel>,
+    search: Entity<InputState>,
+    scroll: UniformListScrollHandle,
+    focus: FocusHandle,
+    since_label: Option<&'static str>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl LogPanel {
+    pub fn new(model: Entity<RepoModel>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let search: Entity<InputState> = cx.new(|cx| InputState::new(window, cx).placeholder("Text or hash"));
+        let subscriptions: Vec<Subscription> = vec![
+            cx.observe(&model, |_, _, cx| cx.notify()),
+            cx.subscribe(&model, |this, _, event, cx| {
+                if matches!(event, ModelEvent::Reveal) {
+                    this.scroll_to_selection(ScrollStrategy::Center, cx);
+                }
+            }),
+            cx.subscribe_in(&search, window, |this, search, event, window, cx| match event {
+                InputEvent::Change => {
+                    let text: String = search.read(cx).value().trim().to_owned();
+                    this.update_filter(cx, |filter| filter.text = text);
+                }
+                InputEvent::PressEnter { .. } => {
+                    this.go_to_hash(cx);
+                    this.focus.focus(window, cx);
+                }
+                _ => {}
+            }),
+        ];
+        Self {
+            model,
+            search,
+            scroll: UniformListScrollHandle::new(),
+            focus: cx.focus_handle(),
+            since_label: None,
+            _subscriptions: subscriptions,
+        }
+    }
+
+    pub fn focus_search(&self, window: &mut Window, cx: &mut Context<Self>) {
+        self.search.update(cx, |search, cx| search.focus(window, cx));
+    }
+
+    fn update_filter(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut Filter)) {
+        let mut filter: Filter = self.model.read(cx).filter.clone();
+        change(&mut filter);
+        self.model.update(cx, |model, cx| model.set_filter(filter, cx));
+    }
+
+    fn go_to_hash(&mut self, cx: &mut Context<Self>) {
+        self.model.update(cx, |model, cx| {
+            let text: &str = &model.filter.text;
+            if text.len() < 4 { return; }
+            let Some(row) = model.snapshot.row_of_prefix(text) else { return };
+            let id: ObjectId = model.snapshot.commit_at(row).id;
+            model.reveal(id, cx);
+        });
+    }
+
+    fn scroll_to_selection(&self, strategy: ScrollStrategy, cx: &App) {
+        let model: &RepoModel = self.model.read(cx);
+        if let Some(row) = model.selected.and_then(|id| model.visible_row_of(&id)) {
+            self.scroll.scroll_to_item(row, strategy);
+        }
+    }
+
+    fn select_row(&mut self, visible: usize, cx: &mut Context<Self>) {
+        self.model.update(cx, |model, cx| {
+            if visible >= model.row_count() { return; }
+            let id: ObjectId = model.snapshot.commit_at(model.log_row(visible)).id;
+            model.select(id, cx);
+        });
+    }
+
+    fn on_key(&mut self, event: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        let model: &RepoModel = self.model.read(cx);
+        let count: isize = model.row_count() as isize;
+        if count == 0 { return; }
+        let current: isize = model.selected.and_then(|id| model.visible_row_of(&id)).map_or(-1, |row| row as isize);
+        let target: isize = match event.keystroke.key.as_str() {
+            "down" => current + 1,
+            "up" => current - 1,
+            "pagedown" => current + PAGE,
+            "pageup" => current - PAGE,
+            "home" => 0,
+            "end" => count - 1,
+            _ => return,
+        };
+        let target: usize = target.clamp(0, count - 1) as usize;
+        self.select_row(target, cx);
+        self.scroll.scroll_to_item(target, ScrollStrategy::Nearest);
+        cx.stop_propagation();
+    }
+
+    fn filter_button(&self, id: &'static str, label: impl Into<SharedString>, is_active: bool) -> Button {
+        let color: u32 = if is_active { LINK } else { TEXT_DIM };
+        Button::new(id).ghost().small().child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(4.))
+                .text_size(FONT_SIZE)
+                .text_color(rgb(color))
+                .child(div().max_w(px(140.)).truncate().child(label.into()))
+                .child(icon("chevron-down", px(12.), rgb(color))),
+        )
+    }
+
+    fn branch_filter(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let model: Entity<RepoModel> = self.model.clone();
+        let scope: &Scope = &model.read(cx).scope;
+        let label: String = if scope.branches.is_empty() { "Branch".into() } else { scope.branches.join(", ") };
+        self.filter_button("filter-branch", label, !scope.branches.is_empty()).dropdown_menu(move |menu, _, cx| {
+            let current: Vec<String> = model.read(cx).scope.branches.clone();
+            let snapshot: Snapshot = model.read(cx).snapshot.clone();
+            let entry = |label: String, branches: Vec<String>| {
+                let model: Entity<RepoModel> = model.clone();
+                PopupMenuItem::new(label).checked(current == branches).on_click(move |_, _, cx| {
+                    let branches: Vec<String> = branches.clone();
+                    model.update(cx, |model, cx| model.set_scope(Scope { branches }, cx));
+                })
+            };
+            let mut menu: PopupMenu = menu
+                .scrollable(true)
+                .max_h(px(420.))
+                .item(entry("All branches".into(), Vec::new()))
+                .item(entry("HEAD (current branch)".into(), vec!["HEAD".into()]))
+                .separator();
+            for reference in snapshot.refs.all.iter().filter(|reference| matches!(reference.kind, RefKind::Local | RefKind::Remote)) {
+                menu = menu.item(entry(reference.name.clone(), vec![reference.name.clone()]));
+            }
+            menu
+        })
+    }
+
+    fn author_filter(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let model: Entity<RepoModel> = self.model.clone();
+        let author: Option<String> = model.read(cx).filter.author.clone();
+        let is_active: bool = author.is_some();
+        self.filter_button("filter-user", author.unwrap_or_else(|| "User".into()), is_active).dropdown_menu(move |menu, _, cx| {
+            let current: Option<String> = model.read(cx).filter.author.clone();
+            let entry = |label: String, author: Option<String>| {
+                let model: Entity<RepoModel> = model.clone();
+                PopupMenuItem::new(label).checked(current == author).on_click(move |_, _, cx| {
+                    let author: Option<String> = author.clone();
+                    model.update(cx, |model, cx| {
+                        let filter: Filter = Filter { author, ..model.filter.clone() };
+                        model.set_filter(filter, cx);
+                    });
+                })
+            };
+            let mut menu: PopupMenu =
+                menu.scrollable(true).max_h(px(420.)).item(entry("Everyone".into(), None)).separator();
+            for name in authors_by_activity(&model.read(cx).snapshot) {
+                menu = menu.item(entry(name.clone(), Some(name)));
+            }
+            menu
+        })
+    }
+
+    fn date_filter(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        const CHOICES: [(&str, i64); 4] =
+            [("Last 24 hours", DAY), ("Last 7 days", 7 * DAY), ("Last 30 days", 30 * DAY), ("Last year", 365 * DAY)];
+        let panel: Entity<Self> = cx.entity();
+        let label: Option<&'static str> = self.since_label;
+        self.filter_button("filter-date", label.unwrap_or("Date"), label.is_some()).dropdown_menu(move |menu, _, _| {
+            let entry = |text: &'static str, choice: Option<(&'static str, i64)>| {
+                let panel: Entity<Self> = panel.clone();
+                PopupMenuItem::new(text).checked(label == choice.map(|(label, _)| label)).on_click(move |_, _, cx| {
+                    panel.update(cx, |panel, cx| {
+                        panel.since_label = choice.map(|(label, _)| label);
+                        let since: Option<i64> =
+                            choice.map(|(_, seconds)| jiff::Timestamp::now().as_second() - seconds);
+                        panel.update_filter(cx, |filter| filter.since = since);
+                    });
+                })
+            };
+            let menu: PopupMenu = menu.item(entry("Any time", None)).separator();
+            CHOICES.into_iter().fold(menu, |menu, choice| menu.item(entry(choice.0, Some(choice))))
+        })
+    }
+
+    fn path_filter(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let path: Option<String> = self.model.read(cx).filter.path.clone();
+        let is_active: bool = path.is_some();
+        let model: Entity<RepoModel> = self.model.clone();
+        self.filter_button("filter-path", path.clone().unwrap_or_else(|| "Paths".into()), is_active).on_click(move |_, window, cx| {
+            let model: Entity<RepoModel> = model.clone();
+            let prompt: Prompt = Prompt::new("Filter by path", "Filter")
+                .message("File or folder, relative to the repository root. Leave empty to show everything.")
+                .input("src/app", path.clone().unwrap_or_default())
+                .allow_empty();
+            prompt::open(prompt, window, cx, move |path, _, cx| {
+                let path: Option<String> = (!path.is_empty()).then_some(path);
+                model.update(cx, |model, cx| {
+                    let filter: Filter = Filter { path, ..model.filter.clone() };
+                    model.set_filter(filter, cx);
+                });
+            });
+        })
+    }
+
+    fn toggle(&self, id: &'static str, glyph: &str, tooltip: &'static str, is_on: bool) -> Stateful<Div> {
+        icon_button(id, glyph, tooltip, true).size(px(22.)).when(is_on, |button| button.bg(rgb(SELECTION)))
+    }
+
+    fn render_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let filter: Filter = self.model.read(cx).filter.clone();
+        let has_selection: bool = self.model.read(cx).selected.is_some();
+        toolbar()
+            .child(
+                div().w(px(270.)).child(
+                    Input::new(&self.search)
+                        .small()
+                        .cleanable(true)
+                        .prefix(icon("search", px(14.), rgb(TEXT_DIM)))
+                        .suffix(
+                            div()
+                                .flex()
+                                .child(self.toggle("regex", "regex", "Regular expression", filter.regex).on_click(
+                                    cx.listener(|this, _, _, cx| this.update_filter(cx, |filter| filter.regex = !filter.regex)),
+                                ))
+                                .child(self.toggle("case", "case-sensitive", "Match case", filter.match_case).on_click(
+                                    cx.listener(|this, _, _, cx| {
+                                        this.update_filter(cx, |filter| filter.match_case = !filter.match_case);
+                                    }),
+                                )),
+                        ),
+                ),
+            )
+            .child(self.branch_filter(cx))
+            .child(self.author_filter(cx))
+            .child(self.date_filter(cx))
+            .child(self.path_filter(cx))
+            .child(div().flex_1())
+            .child(icon_button("refresh", "refresh-cw", "Refresh", true).on_click(cx.listener(|this, _, _, cx| {
+                this.model.update(cx, |model, cx| model.refresh(cx));
+            })))
+            .child(icon_button("cherry-pick", "cherry", "Cherry-pick the selected commit", has_selection).on_click(
+                cx.listener(|this, _, _, cx| {
+                    this.model.update(cx, |model, cx| {
+                        let Some(id) = model.selected else { return };
+                        model.git("Cherry-picking…", &["cherry-pick", &id.to_string()], cx);
+                    });
+                }),
+            ))
+            .child(separator())
+            .child(icon_button("go-to-head", "crosshair", "Go to HEAD", true).on_click(cx.listener(|this, _, _, cx| {
+                this.model.update(cx, |model, cx| {
+                    if let Some(id) = model.snapshot.refs.head_target() {
+                        model.reveal(id, cx);
+                    }
+                });
+            })))
+    }
+
+    fn render_rows(&mut self, range: Range<usize>, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let model: &RepoModel = self.model.read(cx);
+        let snapshot: &Snapshot = &model.snapshot;
+        let is_filtered: bool = model.rows.is_some();
+        let is_focused: bool = self.focus.is_focused(window);
+        let range: Range<usize> = range.start..range.end.min(model.row_count());
+        let (graph_start, graph) = if is_filtered { (0, Vec::new()) } else { rows_around(snapshot, &range) };
+        let today: jiff::civil::Date = time::today();
+        range
+            .map(|visible| {
+                let row: usize = model.log_row(visible);
+                let index: u32 = snapshot.order[row];
+                let commit: &Commit = &snapshot.commits[index as usize];
+                let width: u16 = if is_filtered { 1 } else { width_at(&graph, visible - graph_start) };
+                let is_selected: bool = model.selected == Some(commit.id);
+                let in_head: bool = snapshot.in_head(index);
+                let background: Option<u32> = match (is_selected, in_head) {
+                    (true, _) => Some(if is_focused { SELECTION } else { SELECTION_INACTIVE }),
+                    (false, true) => Some(IN_HEAD),
+                    (false, false) => None,
+                };
+                let hover: u32 = if in_head { IN_HEAD_HOVER } else { HOVER };
+                let text: u32 = if commit.is_merge() { TEXT_FAINT } else { TEXT };
+                let id: ObjectId = commit.id;
+                div()
+                    .id(visible)
+                    .flex()
+                    .items_center()
+                    .h(ROW_HEIGHT)
+                    .w_full()
+                    .pl(text_offset(width))
+                    .pr(px(14.))
+                    .gap(px(8.))
+                    .text_color(rgb(text))
+                    .when_some(background, |row, color| row.bg(rgb(color)))
+                    .when(!is_selected, |row| row.hover(|style| style.bg(rgb(hover))))
+                    .child(div().flex_1().min_w_0().truncate().child(snapshot.subject(commit).to_owned()))
+                    .children(snapshot.decorations.get(&index).map(|refs| decorations(snapshot, refs)))
+                    .child(div().flex_none().w(px(AUTHOR_WIDTH)).truncate().child(snapshot.author(commit).name.clone()))
+                    .child(div().flex_none().w(px(DATE_WIDTH)).truncate().child(time::short(commit.author_time, today)))
+                    .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, window, cx| {
+                        this.focus.focus(window, cx);
+                        this.model.update(cx, |model, cx| model.select(id, cx));
+                    }))
+                    .on_mouse_down(MouseButton::Right, cx.listener(move |this, _, window, cx| {
+                        this.focus.focus(window, cx);
+                        this.model.update(cx, |model, cx| model.select(id, cx));
+                    }))
+                    .into_any_element()
+            })
+            .collect()
+    }
+}
+
+fn authors_by_activity(snapshot: &Snapshot) -> Vec<String> {
+    let mut counts: rustc_hash::FxHashMap<&str, usize> = rustc_hash::FxHashMap::default();
+    for &index in snapshot.order.iter() {
+        *counts.entry(&snapshot.author(&snapshot.commits[index as usize]).name).or_default() += 1;
+    }
+    let mut names: Vec<(&str, usize)> = counts.into_iter().collect();
+    names.sort_by(|left, right| right.1.cmp(&left.1).then_with(|| left.0.cmp(right.0)));
+    names.into_iter().take(60).map(|(name, _)| name.to_owned()).collect()
+}
+
+/// Labels of the refs pointing at a commit, `origin & main` when in sync.
+fn decorations(snapshot: &Snapshot, refs: &[u32]) -> Div {
+    let refs: Vec<&Reference> = refs.iter().map(|&position| &snapshot.refs.all[position as usize]).collect();
+    let is_current = |reference: &Reference| {
+        reference.kind == RefKind::Local && snapshot.refs.current_branch() == Some(reference.name.as_str())
+    };
+    let mut labels: Vec<(Vec<u32>, String)> = Vec::new();
+    let mut paired: Vec<&str> = Vec::new();
+    for reference in refs.iter().filter(|reference| reference.kind == RefKind::Local) {
+        let color: u32 = if is_current(reference) { YELLOW } else { REF_GREEN };
+        let upstream: Option<&&Reference> = refs.iter().find(|other| {
+            other.kind == RefKind::Remote && other.name.split_once('/').is_some_and(|(_, name)| name == reference.name)
+        });
+        match upstream {
+            Some(upstream) => {
+                paired.push(&upstream.name);
+                let remote: &str = upstream.name.split('/').next().unwrap_or_default();
+                labels.push((vec![PURPLE, color], format!("{remote} & {}", reference.name)));
+            }
+            None => labels.push((vec![color], reference.name.clone())),
+        }
+    }
+    for reference in &refs {
+        match reference.kind {
+            RefKind::Remote if !paired.contains(&reference.name.as_str()) => {
+                labels.push((vec![PURPLE], reference.name.clone()));
+            }
+            RefKind::Tag => labels.push((vec![0x9aa0a8], reference.name.clone())),
+            RefKind::Stash => labels.push((vec![0x9aa0a8], "stash".into())),
+            _ => {}
+        }
+    }
+    const SHOWN: usize = 3;
+    let hidden: usize = labels.len().saturating_sub(SHOWN);
+    div()
+        .flex()
+        .flex_none()
+        .max_w(px(360.))
+        .overflow_hidden()
+        .items_center()
+        .gap(px(8.))
+        .text_color(rgb(TEXT_DIM))
+        .children(labels.into_iter().take(SHOWN).map(|(colors, name)| {
+            div()
+                .flex()
+                .items_center()
+                .gap(px(4.))
+                .child(div().flex().children(colors.into_iter().enumerate().map(|(index, color)| {
+                    icon("tag", px(13.), rgb(color)).when(index > 0, |tag| tag.ml(px(-6.)))
+                })))
+                .child(div().max_w(px(200.)).truncate().child(name))
+        }))
+        .when(hidden > 0, |labels| labels.child(format!("+{hidden}")))
+}
+
+fn commit_menu(menu: PopupMenu, model: &Entity<RepoModel>, cx: &App) -> PopupMenu {
+    let state: &RepoModel = model.read(cx);
+    let Some(id) = state.selected else { return menu };
+    let hash: String = id.to_string();
+    let short: String = hash[..8].to_owned();
+    let is_head: bool = state.snapshot.refs.head_target() == Some(id);
+    let has_parent: bool = state.details.as_ref().is_some_and(|details| details.id == id && !details.parents.is_empty());
+    let is_merge: bool = state.details.as_ref().is_some_and(|details| details.id == id && details.parents.len() > 1);
+    let target: String = match &state.snapshot.refs.head {
+        Head::Branch(name) => name.clone(),
+        _ => "HEAD".into(),
+    };
+    let git = |label: &str, busy: &'static str, args: &[&str]| {
+        let model: Entity<RepoModel> = model.clone();
+        let args: Vec<String> = args.iter().map(|arg| (*arg).to_owned()).collect();
+        PopupMenuItem::new(label.to_owned()).on_click(move |_, _, cx| {
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            model.update(cx, |model, cx| model.git(busy, &args, cx));
+        })
+    };
+    let named = |label: &'static str, title: &'static str, confirm: &'static str, before: &'static [&'static str]| {
+        let model: Entity<RepoModel> = model.clone();
+        let hash: String = hash.clone();
+        PopupMenuItem::new(label).on_click(move |_, window, cx| {
+            let model: Entity<RepoModel> = model.clone();
+            let hash: String = hash.clone();
+            prompt::open(Prompt::new(title, confirm).input("name", ""), window, cx, move |name, _, cx| {
+                let args: Vec<&str> = before.iter().copied().chain([name.as_str(), hash.as_str()]).collect();
+                model.update(cx, |model, cx| model.git("Creating…", &args, cx));
+            });
+        })
+    };
+    let hard_reset: PopupMenuItem = {
+        let model: Entity<RepoModel> = model.clone();
+        let hash: String = hash.clone();
+        let target: String = target.clone();
+        PopupMenuItem::new(format!("Hard: Discard All Changes, {target} to Here…")).on_click(move |_, window, cx| {
+            let model: Entity<RepoModel> = model.clone();
+            let hash: String = hash.clone();
+            let prompt: Prompt = Prompt::new(format!("Hard reset {target}?"), "Reset")
+                .message(format!("{target} moves to {}. Uncommitted changes to tracked files are permanently lost.", &hash[..8]))
+                .danger();
+            prompt::open(prompt, window, cx, move |_, _, cx| {
+                model.update(cx, |model, cx| model.git("Resetting…", &["reset", "--hard", &hash], cx));
+            });
+        })
+    };
+    let copied: String = hash.clone();
+    let revert: Vec<&str> =
+        if is_merge { vec!["revert", "--no-edit", "-m", "1", &hash] } else { vec!["revert", "--no-edit", &hash] };
+    menu.item(PopupMenuItem::new("Copy Revision Number").on_click(move |_, _, cx| {
+        cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()));
+    }))
+    .separator()
+    .item(git("Cherry-Pick", "Cherry-picking…", &["cherry-pick", &hash]))
+    .item(git(&format!("Checkout Revision {short}"), "Checking out…", &["checkout", "--detach", &hash]))
+    .item(git("Revert Commit", "Reverting…", &revert))
+    .when(is_head && has_parent, |menu| {
+        menu.item(git("Undo Commit, Keep Changes", "Undoing…", &["reset", "--soft", "HEAD~1"]))
+    })
+    .separator()
+    .item(git(&format!("Soft Reset {target} to Here (Keep Staged)"), "Resetting…", &["reset", "--soft", &hash]))
+    .item(git(&format!("Mixed Reset {target} to Here (Keep Files)"), "Resetting…", &["reset", "--mixed", &hash]))
+    .item(hard_reset)
+    .separator()
+    .item(named("New Branch…", "New branch from this commit", "Create and Checkout", &["checkout", "-b"]))
+    .item(named("New Tag…", "New tag on this commit", "Create", &["tag"]))
+}
+
+impl Focusable for LogPanel {
+    fn focus_handle(&self, _cx: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl Render for LogPanel {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let model: &RepoModel = self.model.read(cx);
+        let count: usize = model.row_count();
+        let is_complete: bool = model.snapshot.complete;
+        let decoration: GraphDecoration = GraphDecoration {
+            snapshot: model.snapshot.clone(),
+            filtered: model.rows.clone(),
+            head_row: model.snapshot.refs.head_target().and_then(|id| model.snapshot.row_of(&id)),
+        };
+        let menu_model: Entity<RepoModel> = self.model.clone();
+        div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .child(self.render_toolbar(cx))
+            .child(
+                div()
+                    .id("log")
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .track_focus(&self.focus)
+                    .on_key_down(cx.listener(Self::on_key))
+                    .map(|list| {
+                        if count == 0 {
+                            let message: &str = if is_complete { "No commits to show" } else { "Loading history…" };
+                            return list.child(empty_state(message));
+                        }
+                        list.child(
+                            uniform_list("commits", count, cx.processor(Self::render_rows))
+                                .size_full()
+                                .track_scroll(&self.scroll)
+                                .with_decoration(decoration),
+                        )
+                        .child(Scrollbar::vertical(&self.scroll))
+                    })
+                    .context_menu(move |menu, _, cx| commit_menu(menu, &menu_model, cx)),
+            )
+    }
+}

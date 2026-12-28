@@ -1,0 +1,148 @@
+use mx_git_viewer::git::command::{self, CommitRequest, Side};
+use mx_git_viewer::git::diff::{self, DiffSource, FileDiff, RowKind};
+use mx_git_viewer::git::log::{LogLoader, Scope, Snapshot};
+use mx_git_viewer::git::status::{self, ChangeKind, Status};
+use mx_git_viewer::git::details::{self, CommitDetails};
+use std::path::Path;
+
+fn write(root: &Path, name: &str, content: &str) {
+    let path: std::path::PathBuf = root.join(name);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, content).unwrap();
+}
+
+fn repository() -> tempfile::TempDir {
+    let root: tempfile::TempDir = tempfile::tempdir().unwrap();
+    for args in [
+        &["init", "-q", "-b", "main"][..],
+        &["config", "user.name", "Test"],
+        &["config", "user.email", "test@example.com"],
+        &["config", "core.autocrlf", "false"],
+        &["config", "commit.gpgsign", "false"],
+    ] {
+        command::run(root.path(), args).unwrap();
+    }
+    root
+}
+
+fn read_status(root: &Path) -> Status {
+    status::read(root, &root.join(".git")).unwrap()
+}
+
+fn commit(root: &Path, message: &str, paths: &[&str], untracked: &[&str], amend: bool) {
+    let owned = |paths: &[&str]| -> Vec<String> { paths.iter().map(|path| (*path).to_owned()).collect() };
+    let request: CommitRequest<'_> =
+        CommitRequest { message, amend, paths: owned(paths), untracked: owned(untracked), merging: false };
+    command::commit(root, &request).unwrap();
+}
+
+#[test]
+fn commits_only_the_selected_files() {
+    let directory: tempfile::TempDir = repository();
+    let root: &Path = directory.path();
+    write(root, "a.txt", "one\n");
+    write(root, "b.txt", "one\n");
+    write(root, "gone.txt", "bye\n");
+    let all: [&str; 3] = ["a.txt", "b.txt", "gone.txt"];
+    commit(root, "first", &all, &all, false);
+
+    write(root, "a.txt", "two\n");
+    write(root, "b.txt", "two\n");
+    write(root, "dossier/été [1].txt", "new\n");
+    std::fs::remove_file(root.join("gone.txt")).unwrap();
+    // staged by another tool, must stay out of the commit
+    command::run(root, &["add", "b.txt"]).unwrap();
+    commit(root, "feat: second\n\nbody", &["a.txt", "gone.txt", "dossier/été [1].txt"], &["dossier/été [1].txt"], false);
+
+    let left: Status = read_status(root);
+    assert_eq!(left.changes.len(), 1);
+    assert_eq!(left.changes[0].path, "b.txt");
+
+    let mut last: Snapshot = Snapshot::default();
+    LogLoader::open(root).unwrap().load(&Scope::default(), |snapshot| last = snapshot).unwrap();
+    assert_eq!(last.len(), 2);
+    let mut cached: Snapshot = Snapshot::default();
+    LogLoader::open(root).unwrap().load(&Scope::default(), |snapshot| cached = snapshot).unwrap();
+    assert_eq!(cached.subject(cached.commit_at(0)), last.subject(last.commit_at(0)));
+    assert_eq!(cached.author(cached.commit_at(1)), last.author(last.commit_at(1)));
+    assert_eq!(cached.commit_at(0).parents(&cached.extra_parents).len(), 1);
+    assert_eq!(last.subject(last.commit_at(0)), "feat: second");
+    let repo: gix::Repository = gix::open(root).unwrap();
+    let commit: CommitDetails = details::read(&repo, last.commit_at(0).id, details::Renames::Similar).unwrap();
+    assert_eq!(commit.message, "feat: second\n\nbody");
+    let changes: Vec<(&str, ChangeKind)> =
+        commit.changes.iter().map(|change| (change.path.as_str(), change.kind)).collect();
+    assert_eq!(
+        changes,
+        [
+            ("a.txt", ChangeKind::Modified),
+            ("dossier/été [1].txt", ChangeKind::Added),
+            ("gone.txt", ChangeKind::Deleted),
+        ]
+    );
+    let source: DiffSource = DiffSource::Commit { id: commit.id, parent: commit.parents.first().copied() };
+    let file: FileDiff = diff::read(root, &source, &commit.changes[1], true).unwrap();
+    assert_eq!(file.rows[0].kind, RowKind::Added);
+}
+
+#[test]
+fn amends_and_commits_renames() {
+    let directory: tempfile::TempDir = repository();
+    let root: &Path = directory.path();
+    write(root, "before.txt", "some\ncontent\nto\nfollow\n");
+    commit(root, "first", &["before.txt"], &["before.txt"], false);
+    command::run(root, &["mv", "before.txt", "after.txt"]).unwrap();
+    let status: Status = read_status(root);
+    assert_eq!(status.changes[0].kind, ChangeKind::Renamed);
+    let paths: Vec<&str> = status.changes[0].all_paths().map(String::as_str).collect();
+    commit(root, "renamed", &paths, &[], false);
+    assert!(read_status(root).changes.is_empty());
+
+    commit(root, "reworded", &[], &[], true);
+    assert_eq!(command::run(root, &["log", "--format=%s"]).unwrap(), "reworded\nfirst");
+}
+
+#[test]
+fn a_new_repository_can_be_read_before_its_first_commit() {
+    let directory: tempfile::TempDir = repository();
+    let mut last: Option<Snapshot> = None;
+    LogLoader::open(directory.path()).unwrap().load(&Scope::default(), |snapshot| last = Some(snapshot)).unwrap();
+    assert!(last.unwrap().is_empty());
+}
+
+#[test]
+fn accepting_a_side_resolves_edits_and_deletions() {
+    let directory: tempfile::TempDir = repository();
+    let root: &Path = directory.path();
+    let all: [&str; 4] = ["ours.txt", "theirs.txt", "gone-here.txt", "gone-there.txt"];
+    for name in all {
+        write(root, name, "base\n");
+    }
+    commit(root, "base", &all, &all, false);
+    command::run(root, &["checkout", "-q", "-b", "other"]).unwrap();
+    for name in ["ours.txt", "theirs.txt", "gone-here.txt"] {
+        write(root, name, "their edit\n");
+    }
+    std::fs::remove_file(root.join("gone-there.txt")).unwrap();
+    commit(root, "other", &all, &[], false);
+    command::run(root, &["checkout", "-q", "main"]).unwrap();
+    for name in ["ours.txt", "theirs.txt", "gone-there.txt"] {
+        write(root, name, "our edit\n");
+    }
+    std::fs::remove_file(root.join("gone-here.txt")).unwrap();
+    commit(root, "main", &all, &[], false);
+    assert!(command::run(root, &["merge", "other"]).is_err());
+    let conflicted: Status = read_status(root);
+    assert_eq!(conflicted.changes.iter().filter(|change| change.kind == ChangeKind::Conflicted).count(), 4);
+
+    let paths = |names: &[&str]| -> Vec<String> { names.iter().map(|name| (*name).to_owned()).collect() };
+    command::accept_side(root, Side::Ours, &paths(&["ours.txt", "gone-here.txt"])).unwrap();
+    command::accept_side(root, Side::Theirs, &paths(&["theirs.txt", "gone-there.txt"])).unwrap();
+
+    let resolved: Status = read_status(root);
+    assert!(resolved.changes.iter().all(|change| change.kind != ChangeKind::Conflicted));
+    assert_eq!(std::fs::read_to_string(root.join("ours.txt")).unwrap(), "our edit\n");
+    assert_eq!(std::fs::read_to_string(root.join("theirs.txt")).unwrap(), "their edit\n");
+    assert!(!root.join("gone-here.txt").exists());
+    assert!(!root.join("gone-there.txt").exists());
+}
