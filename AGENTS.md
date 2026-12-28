@@ -20,7 +20,8 @@ Speed is the main feature: judge every change by its cost at startup, on refresh
   - `diff.rs`: side-by-side rows, and the content of a file with only some of its rows applied
   - `files.rs`: directories and ignored paths of the working tree
   - `releases.rs`: versions of Git for Windows, read with `curl` and cached for a day
-- `src/changelists/`: JetBrains changelists
+- `src/changelists/`: JetBrains changelists; `live.rs` talks to the plugin of a running IDE
+- `jetbrains-plugin/`: that plugin, in Java, built by `build.ps1` against an installed IDE
 - `src/settings.rs`: what is saved for the user, `Layout` included
 - `src/ui/`: panels; `model.rs` holds the state of a repository and runs every background job
   - `widgets.rs`: shared buttons, fields and checkboxes; `CONTROL_HEIGHT` in `theme.rs` gives them all the same height
@@ -61,8 +62,18 @@ Speed is the main feature: judge every change by its cost at startup, on refresh
   `.git/mx-git-viewer/pending-changelists.json` and are applied once it closes
 - Lines picked for a commit stay in the memory of the IDE: only blocks assigned to different changelists are saved, in
   the component `LineStatusTrackerManager`, which this application does not read
+- When the plugin answers, the store reads and edits the lists of the IDE through it, and the two rules above do not apply
 - The order of the lists on screen is only ours: `.git/mx-git-viewer/changelist-order.json`
 - Repositories without `.idea` use `.git/mx-git-viewer/changelists.xml`
+
+## Live link
+
+- Files of `.git/mx-git-viewer/ide`: `state.json` from the plugin, `requests/` from the application, `lock` held by the
+  plugin while it answers. Change `VERSION` on both sides with the format
+- The plugin deletes a request only once the state shows it
+- Lines travel by number with a fingerprint of the file: another version of the file is ignored, never guessed
+- `RepoModel::follow_ide` only takes over what changed in the IDE since the last time, so that both sides never fight
+- The plugin uses internal classes of the platform (`LineStatusTrackerManager`): check it with every new major version
 
 ## Commands
 
@@ -71,4 +82,5 @@ cargo run -- C:\path\to\repository
 cargo test
 cargo build --release
 cargo run --release --example bench_log -- C:\path\to\repository
+powershell -ExecutionPolicy Bypass -File jetbrains-plugin\build.ps1
 ```

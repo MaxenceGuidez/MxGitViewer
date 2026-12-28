@@ -837,6 +837,12 @@ impl Render for CommitPanel {
         let can_commit: bool = !has_conflicts && has_message && (included > 0 || self.is_amend) && !is_busy;
         let source: Source = model.changelists.source;
         let pending: usize = model.changelists.pending;
+        let link_color: u32 = match source {
+            Source::Linked => GREEN,
+            _ if pending > 0 => YELLOW,
+            _ => TEXT_FAINT,
+        };
+        let ide: Option<String> = model.changelists.live.as_ref().map(|live| live.ide.clone());
         let count: usize = self.rows.len();
         let panel: Entity<Self> = cx.entity();
         // a panel at the bottom is short: the message goes beside the files
@@ -915,6 +921,9 @@ impl Render for CommitPanel {
             )
             .when(source != Source::Own, |view| {
                 let text: String = match (source, pending) {
+                    (Source::Linked, _) => {
+                        format!("Changelists and picked lines are live with {}", ide.unwrap_or_default())
+                    }
                     (Source::IdeOpen, 0) => "Changelists follow your open JetBrains IDE".into(),
                     (Source::IdeOpen, _) => {
                         "Changelist edits will reach your JetBrains IDE once it closes this project".into()
@@ -931,7 +940,7 @@ impl Render for CommitPanel {
                         .py(px(6.))
                         .text_size(SMALL_FONT_SIZE)
                         .text_color(rgb(TEXT_FAINT))
-                        .child(icon("link", px(12.), rgb(if pending > 0 { YELLOW } else { TEXT_FAINT })))
+                        .child(icon("link", px(12.), rgb(link_color)))
                         .child(div().flex_1().min_w_0().child(text)),
                 )
             });

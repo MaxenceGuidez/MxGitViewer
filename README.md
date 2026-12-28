@@ -16,7 +16,7 @@ windows, without opening a project in an IDE.
   history
 - Files and diffs in tabs, in the middle of the window
 - Branch switcher with search in the title bar
-- Changelists shared with JetBrains IDEs through `.idea/workspace.xml`
+- Changelists shared with JetBrains IDEs through `.idea/workspace.xml`, or live with a plugin
 - Branches, tags and stashes: checkout, create, rename, delete, merge, rebase
 - Cherry-pick, revert, reset, fetch, pull and push
 - Conflicts: accept yours or theirs, mark as resolved, continue or abort
@@ -68,3 +68,19 @@ The application is `target\release\mx-git-viewer.exe`. It takes an optional repo
 
 Lists are read live. An IDE keeps its own copy in memory while a project is open, so changelist edits made in
 MxGitViewer reach it once the project is closed. The **Changes** panel shows when edits are waiting.
+
+### Live link
+
+With the plugin of `jetbrains-plugin`, nothing waits: changelists and the lines picked for the next commit are the same
+on both sides as soon as they change. It works in JetBrains IDEs since 2026.3, without network, and only looks at
+repositories opened in MxGitViewer.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File jetbrains-plugin\build.ps1
+```
+
+This uses the compiler and the libraries of an installed IDE, WebStorm unless `-Ide` gives the directory of another one.
+Then, in the IDE: **Settings > Plugins > gear > Install Plugin from Disk**, and pick
+`jetbrains-plugin\build\mx-git-viewer-link.zip`.
+
+Two things stay apart: the box of a whole file that is not open in the IDE, and the order of the changelists.

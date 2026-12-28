@@ -28,7 +28,7 @@ impl ListedChange {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct Changelist {
     pub id: String,
     pub name: String,

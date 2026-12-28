@@ -19,7 +19,12 @@ pub fn storage_in(git_dir: &Path) -> PathBuf {
     git_dir.join("mx-git-viewer")
 }
 
-/// Same one, from the directory of the repository. None when there is no repository there anymore.
-pub fn storage_of(repository: &Path) -> Option<PathBuf> {
-    Some(storage_in(gix::open(repository).ok()?.common_dir()))
+/// Same ones, from the directory of the repository. Empty when there is no repository there anymore.
+///
+/// A linked working tree has its own next to the shared one.
+pub fn storages_of(repository: &Path) -> Vec<PathBuf> {
+    let Ok(repository) = gix::open(repository) else { return Vec::new() };
+    let mut storages: Vec<PathBuf> = [repository.common_dir(), repository.git_dir()].map(storage_in).into();
+    storages.dedup();
+    storages
 }

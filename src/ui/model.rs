@@ -3,9 +3,10 @@ use anyhow::{Context as _, Result};
 use futures::StreamExt as _;
 use futures::channel::mpsc;
 use gpui::{App, AppContext as _, Context, Entity, EventEmitter, SharedString, Task};
+use mx_git_viewer::changelists::live::{FileLines, Link, PickedLines, Request, fingerprint};
 use mx_git_viewer::changelists::{Changelists, Edit, Source, Store};
 use mx_git_viewer::git::details::{self, CommitDetails, Renames};
-use mx_git_viewer::git::diff::DiffSource;
+use mx_git_viewer::git::diff::{self, DiffSource, FileDiff, LineNumbers, RowKey, RowSelection};
 use mx_git_viewer::git::log::{Filter, LogLoader, Scope, Snapshot};
 use mx_git_viewer::git::refs::RefKind;
 use mx_git_viewer::git::status::{self, ChangeKind, FileChange, Status};
@@ -17,6 +18,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 const WATCH_DELAY: Duration = Duration::from_millis(120);
+/// Lines picked in a row reach the IDE together.
+const SEND_DELAY: Duration = Duration::from_millis(100);
 
 /// What a tab of the viewer can show.
 #[derive(Clone, Debug, PartialEq)]
@@ -67,6 +70,8 @@ pub enum ModelEvent {
 struct Dirty {
     log: bool,
     status: bool,
+    /// Lists and lines of a linked IDE, read without running git.
+    ide: bool,
 }
 
 /// Commits that changed the filtered paths.
@@ -106,6 +111,12 @@ pub struct RepoModel {
     inclusions: FxHashMap<String, Inclusion>,
     /// Files committed unless told otherwise: those of the active changelist.
     included_by_default: FxHashSet<String>,
+    /// Lines of the linked IDE, as they were last taken into account.
+    ide_lines: FxHashMap<String, PickedLines>,
+    /// Files whose lines the IDE must be told about.
+    unsent: FxHashSet<String>,
+    /// Last request about the lines of each file.
+    sent: FxHashMap<String, String>,
     pub stashes: Vec<Stash>,
     pub selected: Option<ObjectId>,
     pub details: Option<Arc<CommitDetails>>,
@@ -121,6 +132,9 @@ pub struct RepoModel {
     status_task: Option<Task<()>>,
     filter_task: Option<Task<()>>,
     details_task: Option<Task<()>>,
+    ide_task: Option<Task<()>>,
+    lines_task: Option<Task<()>>,
+    send_task: Option<Task<()>>,
     _watch_task: Task<()>,
     _watcher: Option<notify::RecommendedWatcher>,
 }
@@ -136,7 +150,8 @@ impl RepoModel {
         let workdir: PathBuf = without_verbatim_prefix(workdir);
         let git_dir: PathBuf = repo.git_dir().to_owned();
         let common_dir: PathBuf = repo.common_dir().to_owned();
-        let store: Store = Store::locate(&workdir, &common_dir);
+        let store: Store = Store::locate(&workdir, &git_dir, &common_dir);
+        store.link().prepare()?;
         let changelists: Changelists = store.read()?;
         let loader: LogLoader = LogLoader::open(&workdir)?;
         let (sender, receiver) = mpsc::unbounded();
@@ -156,6 +171,9 @@ impl RepoModel {
             list_of_change: Vec::new(),
             inclusions: FxHashMap::default(),
             included_by_default: FxHashSet::default(),
+            ide_lines: FxHashMap::default(),
+            unsent: FxHashSet::default(),
+            sent: FxHashMap::default(),
             stashes: Vec::new(),
             selected: None,
             details: None,
@@ -171,6 +189,9 @@ impl RepoModel {
             status_task: None,
             filter_task: None,
             details_task: None,
+            ide_task: None,
+            lines_task: None,
+            send_task: None,
             _watch_task: Self::listen(receiver, cx),
             _watcher: watcher,
         });
@@ -185,6 +206,7 @@ impl RepoModel {
                 while let Ok(more) = events.try_recv() {
                     dirty.log |= more.log;
                     dirty.status |= more.status;
+                    dirty.ide |= more.ide;
                 }
                 let started: Instant = Instant::now();
                 let Ok(task) = this.update(cx, |this, cx| this.mark_dirty(dirty, cx)) else { break };
@@ -200,6 +222,7 @@ impl RepoModel {
     fn mark_dirty(&mut self, dirty: Dirty, cx: &mut Context<Self>) -> Option<Task<()>> {
         self.dirty.log |= dirty.log;
         self.dirty.status |= dirty.status;
+        self.dirty.ide |= dirty.ide;
         if !self.is_visible { return None; }
         self.flush(cx);
         Some(cx.background_executor().timer(WATCH_DELAY))
@@ -212,6 +235,8 @@ impl RepoModel {
         }
         if dirty.status || dirty.log {
             self.load_status(cx);
+        } else if dirty.ide {
+            self.load_changelists(cx);
         }
     }
 
@@ -436,6 +461,7 @@ impl RepoModel {
                         this.changelists = changelists;
                         this.stashes = stashes;
                         this.sort_changes();
+                        this.follow_ide(cx);
                     }
                     Err(error) => this.notice(format!("{error:#}"), true, cx),
                 }
@@ -443,6 +469,148 @@ impl RepoModel {
                 cx.notify();
                 if this.dirty.status {
                     this.flush(cx);
+                }
+            });
+        }));
+    }
+
+    fn load_changelists(&mut self, cx: &mut Context<Self>) {
+        let store: Store = self.store.clone();
+        let read: Task<Result<Changelists>> = cx.background_executor().spawn(async move { store.read() });
+        self.ide_task = Some(cx.spawn(async move |this, cx| {
+            let result: Result<Changelists> = read.await;
+            let _ = this.update(cx, |this, cx| {
+                match result {
+                    Ok(changelists) => {
+                        this.changelists = changelists;
+                        this.sort_changes();
+                        this.follow_ide(cx);
+                    }
+                    Err(error) => this.notice(format!("{error:#}"), true, cx),
+                }
+                cx.emit(ModelEvent::StatusChanged);
+                cx.notify();
+            });
+        }));
+    }
+
+    /// Takes over the lines picked in the linked IDE since the last time.
+    fn follow_ide(&mut self, cx: &mut Context<Self>) {
+        let Some(live) = self.changelists.live.clone() else {
+            self.ide_lines.clear();
+            self.unsent.clear();
+            self.sent.clear();
+            return;
+        };
+        let mut unread: Vec<(FileChange, FileLines)> = Vec::new();
+        for file in &live.lines {
+            if !self.included_by_default.contains(&file.path) {
+                // lines of the other lists are not in the next commit of the IDE
+                if self.ide_lines.remove(&file.path).is_some() {
+                    self.inclusions.remove(&file.path);
+                }
+                continue;
+            }
+            if self.unsent.contains(&file.path) { continue; }
+            if let Some(request) = self.sent.get(&file.path) {
+                if live.waiting.contains(request) { continue; }
+                // what the IDE understood from this application is not a choice made there
+                self.sent.remove(&file.path);
+                self.ide_lines.insert(file.path.clone(), file.lines.clone());
+                continue;
+            }
+            let known: Option<&PickedLines> = self.ide_lines.get(&file.path);
+            if known == Some(&file.lines) { continue; }
+            // the IDE checks no file by default: only lines are a choice the first time a file shows up
+            if known.is_none() && !matches!(file.lines, PickedLines::Except { .. }) {
+                self.ide_lines.insert(file.path.clone(), file.lines.clone());
+                continue;
+            }
+            match &file.lines {
+                PickedLines::All => drop(self.inclusions.remove(&file.path)),
+                PickedLines::None => drop(self.inclusions.insert(file.path.clone(), Inclusion::None)),
+                PickedLines::Except { .. } => {
+                    unread.extend(self.change_of(&file.path).map(|change| (change.clone(), file.clone())));
+                    continue;
+                }
+            }
+            self.ide_lines.insert(file.path.clone(), file.lines.clone());
+        }
+        self.ide_lines.retain(|path, _| live.lines.iter().any(|file| file.path == *path));
+        self.read_ide_lines(unread, cx);
+    }
+
+    fn read_ide_lines(&mut self, unread: Vec<(FileChange, FileLines)>, cx: &mut Context<Self>) {
+        self.lines_task = None;
+        if unread.is_empty() { return; }
+        let workdir: PathBuf = self.workdir.clone();
+        let has_head: bool = self.has_head();
+        let read: Task<Vec<(FileLines, Inclusion)>> = cx.background_executor().spawn(async move {
+            let resolve = |(change, file): (FileChange, FileLines)| {
+                let inclusion: Inclusion = rows_picked_in_ide(&workdir, &change, &file.lines, has_head)?;
+                Some((file, inclusion))
+            };
+            unread.into_iter().filter_map(resolve).collect()
+        });
+        self.lines_task = Some(cx.spawn(async move |this, cx| {
+            let files: Vec<(FileLines, Inclusion)> = read.await;
+            let _ = this.update(cx, |this, cx| {
+                for (file, inclusion) in files {
+                    if this.unsent.contains(&file.path) || this.sent.contains_key(&file.path) { continue; }
+                    this.inclusions.insert(file.path.clone(), inclusion);
+                    this.ide_lines.insert(file.path, file.lines);
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    /// Tells the linked IDE which lines were picked here.
+    fn send_lines(&mut self, cx: &mut Context<Self>) {
+        if self.unsent.is_empty() || self.send_task.is_some() { return; }
+        self.send_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(SEND_DELAY).await;
+            let Ok((files, send)) = this.update(cx, |this, cx| {
+                let files: Vec<(FileChange, Inclusion)> = this
+                    .unsent
+                    .iter()
+                    .filter_map(|path| Some((this.change_of(path)?.clone(), this.inclusion(path).clone())))
+                    .collect();
+                let request: Vec<(FileChange, Inclusion)> = files.clone();
+                let link: Link = this.store.link().clone();
+                let workdir: PathBuf = this.workdir.clone();
+                let has_head: bool = this.has_head();
+                let send: Task<Result<String>> = cx.background_executor().spawn(async move {
+                    let lines: Vec<FileLines> = request
+                        .iter()
+                        .filter_map(|(change, inclusion)| lines_for_ide(&workdir, change, inclusion, has_head))
+                        .collect();
+                    link.send(&Request { edits: Vec::new(), lines })
+                });
+                (files, send)
+            }) else {
+                return;
+            };
+            let result: Result<String> = send.await;
+            let _ = this.update(cx, |this, cx| {
+                this.send_task = None;
+                match result {
+                    Ok(request) => {
+                        for (change, inclusion) in files {
+                            // picked again meanwhile
+                            if *this.inclusion(&change.path) != inclusion { continue; }
+                            this.unsent.remove(&change.path);
+                            this.sent.insert(change.path, request.clone());
+                        }
+                        let paths: FxHashSet<&str> =
+                            this.status.changes.iter().map(|change| change.path.as_str()).collect();
+                        this.unsent.retain(|path| paths.contains(path.as_str()));
+                        this.send_lines(cx);
+                    }
+                    Err(error) => {
+                        this.unsent.clear();
+                        this.notice(format!("{error:#}"), true, cx);
+                    }
                 }
             });
         }));
@@ -474,7 +642,14 @@ impl RepoModel {
     }
 
     pub fn include(&mut self, paths: impl IntoIterator<Item = String>, inclusion: &Inclusion, cx: &mut Context<Self>) {
-        self.inclusions.extend(paths.into_iter().map(|path| (path, inclusion.clone())));
+        let is_linked: bool = self.changelists.live.is_some();
+        for path in paths {
+            if is_linked && self.included_by_default.contains(&path) {
+                self.unsent.insert(path.clone());
+            }
+            self.inclusions.insert(path, inclusion.clone());
+        }
+        self.send_lines(cx);
         cx.notify();
     }
 
@@ -620,6 +795,34 @@ impl RepoModel {
     }
 }
 
+/// None when the file is not the one the IDE has: it will tell again once both are the same.
+fn rows_picked_in_ide(workdir: &Path, change: &FileChange, lines: &PickedLines, has_head: bool) -> Option<Inclusion> {
+    let PickedLines::Except { text, removed, added } = lines else { return None };
+    if fingerprint(&std::fs::read(workdir.join(&change.path)).unwrap_or_default()) != *text { return None; }
+    let diff: FileDiff = diff::read(workdir, &DiffSource::Worktree, change, has_head).ok()?;
+    if !diff.is_divisible { return None; }
+    let every: Vec<RowKey> = diff.rows.iter().filter_map(|row| row.key).collect();
+    let numbers: LineNumbers = LineNumbers { removed: removed.clone(), added: added.clone() };
+    let kept: Vec<RowKey> = diff.rows_without(&numbers).into_iter().collect();
+    Some(Inclusion::None.with_rows(&every, &kept, true))
+}
+
+fn lines_for_ide(workdir: &Path, change: &FileChange, inclusion: &Inclusion, has_head: bool) -> Option<FileLines> {
+    let lines: PickedLines = match inclusion {
+        Inclusion::All => PickedLines::All,
+        Inclusion::None => PickedLines::None,
+        Inclusion::Rows(selection) => except(workdir, change, selection, has_head)?,
+    };
+    Some(FileLines { path: change.path.clone(), lines })
+}
+
+fn except(workdir: &Path, change: &FileChange, selection: &RowSelection, has_head: bool) -> Option<PickedLines> {
+    let text: String = fingerprint(&std::fs::read(workdir.join(&change.path)).unwrap_or_default());
+    let diff: FileDiff = diff::read(workdir, &DiffSource::Worktree, change, has_head).ok()?;
+    let LineNumbers { removed, added } = diff.lines_without(selection);
+    Some(PickedLines::Except { text, removed, added })
+}
+
 pub fn push_branch(workdir: &Path, branch: &str, has_upstream: bool, remote: Option<&str>) -> Result<()> {
     if has_upstream { return command::run(workdir, &["push"]).map(drop); }
     let remotes: String = command::run(workdir, &["remote"])?;
@@ -685,6 +888,11 @@ fn without_verbatim_prefix(path: PathBuf) -> PathBuf {
     }
 }
 
+/// New state of the plugin, or a request it is done with.
+fn is_link_event(path: &Path, kind: notify::EventKind) -> bool {
+    path.ends_with("ide/state.json") || (kind.is_remove() && path.parent().is_some_and(|parent| parent.ends_with("requests")))
+}
+
 fn watch(
     workdir: &Path,
     git_dir: &Path,
@@ -708,6 +916,7 @@ fn watch(
                     if is_lock { continue; }
                     let first: String = inside.iter().next().map(|part| part.to_string_lossy().into_owned()).unwrap_or_default();
                     match first.as_str() {
+                        "mx-git-viewer" => dirty.ide |= is_link_event(inside, event.kind),
                         "refs" | "packed-refs" | "HEAD" | "config" => dirty.log = true,
                         "index" | "MERGE_HEAD" | "CHERRY_PICK_HEAD" | "REVERT_HEAD" | "rebase-merge" | "rebase-apply" => {
                             dirty.status = true;
@@ -721,7 +930,7 @@ fn watch(
                 }
             }
         }
-        if dirty.log || dirty.status {
+        if dirty.log || dirty.status || dirty.ide {
             let _ = sender.unbounded_send(dirty);
         }
     };

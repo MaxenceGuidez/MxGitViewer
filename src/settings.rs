@@ -205,7 +205,7 @@ impl Settings {
 
     /// Deletes everything stored for the user, and what was stored in the Git directory of known repositories.
     pub fn erase(repositories: &[PathBuf]) -> Result<()> {
-        let stored = repositories.iter().filter_map(|repository| crate::git::storage_of(repository));
+        let stored = repositories.iter().flat_map(|repository| crate::git::storages_of(repository));
         for directory in stored.chain(Self::directory()) {
             match std::fs::remove_dir_all(&directory) {
                 Err(error) if error.kind() != std::io::ErrorKind::NotFound => {

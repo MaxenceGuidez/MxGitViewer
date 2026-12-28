@@ -1,13 +1,16 @@
 //! JetBrains changelists, read from and written to `workspace.xml`.
 //!
 //! A running IDE keeps its lists in memory and overwrites the file, so edits
-//! made while the project is open are queued and applied once it is closed.
+//! made while the project is open are queued and applied once it is closed,
+//! unless the plugin of the IDE takes them.
 
 mod ide;
+pub mod live;
 mod workspace;
 
 use crate::git::status::{ChangeKind, FileChange};
 use anyhow::Result;
+use live::{Link, Live, Request};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -28,6 +31,8 @@ pub enum Source {
     Ide,
     /// The IDE has the project open: edits wait until it is closed.
     IdeOpen,
+    /// The plugin of a running IDE answers: edits reach it at once.
+    Linked,
     /// The repository has no IDE project.
     Own,
 }
@@ -37,6 +42,8 @@ pub struct Changelists {
     pub lists: Vec<Changelist>,
     pub source: Source,
     pub pending: usize,
+    /// Set when the source is `Linked`.
+    pub live: Option<Live>,
 }
 
 impl Changelists {
@@ -45,10 +52,14 @@ impl Changelists {
     }
 
     /// Index of the list holding a change; unknown changes go to the active one.
+    ///
+    /// An IDE can put the blocks of a file in several lists: the active one comes first.
     pub fn list_of(&self, change: &FileChange) -> usize {
+        let holds = |list: &Changelist| list.changes.iter().any(|listed| listed.matches(change));
         self.lists
             .iter()
-            .position(|list| list.changes.iter().any(|listed| listed.matches(change)))
+            .position(|list| list.is_active && holds(list))
+            .or_else(|| self.lists.iter().position(holds))
             .or_else(|| self.lists.iter().position(|list| list.is_active))
             .unwrap_or(0)
     }
@@ -79,11 +90,14 @@ pub struct Store {
     journal: PathBuf,
     /// Order of the lists on screen. An IDE sorts its own by name and keeps no other order.
     order: PathBuf,
+    link: Link,
 }
 
 impl Store {
-    pub fn locate(workdir: &Path, git_dir: &Path) -> Self {
-        let own: PathBuf = crate::git::storage_in(git_dir);
+    /// Linked working trees share `common_dir`, each one has its own `git_dir`.
+    pub fn locate(workdir: &Path, git_dir: &Path, common_dir: &Path) -> Self {
+        let own: PathBuf = crate::git::storage_in(common_dir);
+        let link: Link = Link::in_storage(&crate::git::storage_in(git_dir));
         let journal: PathBuf = own.join("pending-changelists.json");
         let order: PathBuf = own.join("changelist-order.json");
         match find_workspace(workdir) {
@@ -92,14 +106,21 @@ impl Store {
                     .strip_prefix(workdir)
                     .map(|prefix| prefix.to_string_lossy().replace('\\', "/"))
                     .unwrap_or_default();
-                Self { file, prefix, project: Some(project), journal, order }
+                Self { file, prefix, project: Some(project), journal, order, link }
             }
-            None => Self { file: own.join("changelists.xml"), prefix: String::new(), project: None, journal, order },
+            None => {
+                let file: PathBuf = own.join("changelists.xml");
+                Self { file, prefix: String::new(), project: None, journal, order, link }
+            }
         }
     }
 
     pub fn file(&self) -> &Path {
         &self.file
+    }
+
+    pub fn link(&self) -> &Link {
+        &self.link
     }
 
     fn source(&self) -> Source {
@@ -112,20 +133,35 @@ impl Store {
 
     /// Reads the lists, applying queued edits as soon as the IDE allows it.
     pub fn read(&self) -> Result<Changelists> {
-        let edits: Vec<Edit> = self.read_journal();
+        let mut edits: Vec<Edit> = self.read_journal();
+        if let Some((mut lists, waiting, live)) = self.link.read() {
+            apply(&mut lists, &waiting);
+            if !edits.is_empty() {
+                self.link.send(&Request { edits: edits.clone(), lines: Vec::new() })?;
+                self.write_journal(&[])?;
+                apply(&mut lists, &edits);
+            }
+            return Ok(Changelists { lists: self.sorted(lists), source: Source::Linked, pending: 0, live: Some(live) });
+        }
+        let left: Vec<Edit> = self.link.take_back()?;
+        if !left.is_empty() {
+            edits.extend(left);
+            self.write_journal(&edits)?;
+        }
         let source: Source = self.source();
         if source != Source::IdeOpen && !edits.is_empty() {
             self.write(&edits)?;
             self.write_journal(&[])?;
-            return Ok(Changelists { lists: self.sorted(self.read_file()?), source, pending: 0 });
+            return Ok(Changelists { lists: self.sorted(self.read_file()?), source, pending: 0, live: None });
         }
         let mut lists: Vec<Changelist> = self.read_file()?;
         apply(&mut lists, &edits);
         let lists: Vec<Changelist> = self.sorted(lists);
-        Ok(Changelists { lists, source, pending: edits.len() })
+        Ok(Changelists { lists, source, pending: edits.len(), live: None })
     }
 
     pub fn edit(&self, edits: &[Edit]) -> Result<Changelists> {
+        // read() hands the journal over to the plugin when there is one
         let mut journal: Vec<Edit> = self.read_journal();
         journal.extend_from_slice(edits);
         self.write_journal(&journal)?;
@@ -325,6 +361,11 @@ mod tests {
         FileChange { path: path.to_owned(), old_path: None, kind: ChangeKind::Modified }
     }
 
+    fn locate(root: &Path) -> Store {
+        let git_dir: PathBuf = root.join(".git");
+        Store::locate(root, &git_dir, &git_dir)
+    }
+
     #[test]
     fn edits_survive_a_round_trip_through_the_workspace_file() -> Result<()> {
         let root: tempfile::TempDir = tempfile::tempdir()?;
@@ -332,7 +373,7 @@ mod tests {
         std::fs::create_dir_all(&idea)?;
         let xml: &str = include_str!("../../tests/fixtures/workspace.xml");
         std::fs::write(idea.join("workspace.xml"), xml)?;
-        let store: Store = Store::locate(root.path(), &root.path().join(".git"));
+        let store: Store = locate(root.path());
 
         let before: Changelists = store.read()?;
         assert_eq!(before.source, Source::Ide);
@@ -370,7 +411,7 @@ mod tests {
     #[test]
     fn repositories_without_an_ide_get_their_own_file() -> Result<()> {
         let root: tempfile::TempDir = tempfile::tempdir()?;
-        let store: Store = Store::locate(root.path(), &root.path().join(".git"));
+        let store: Store = locate(root.path());
         let lists: Changelists = store.edit(&[create("Later")])?;
         assert_eq!(lists.source, Source::Own);
         assert_eq!(store.read()?.lists.len(), 2);
@@ -383,9 +424,38 @@ mod tests {
     }
 
     #[test]
+    fn edits_go_through_the_plugin_while_it_answers() -> Result<()> {
+        let root: tempfile::TempDir = tempfile::tempdir()?;
+        let store: Store = locate(root.path());
+        store.link().prepare()?;
+        let directory: PathBuf = root.path().join(".git/mx-git-viewer/ide");
+        let state: &str = r#"{"version":1,"ide":"WebStorm","lists":[
+            {"id":"a","name":"Changes","comment":"","is_active":false,"changes":[{"before":"x","after":"x"}]},
+            {"id":"b","name":"Later","comment":"","is_active":true,"changes":[{"before":"x","after":"x"}]}
+        ],"lines":[{"path":"x","lines":{"Except":{"text":"0","removed":[1],"added":[2,3]}}}]}"#;
+        std::fs::write(directory.join("state.json"), state)?;
+        assert_eq!(store.read()?.source, Source::Own);
+
+        let lock: std::fs::File = std::fs::File::create(directory.join("lock"))?;
+        lock.lock()?;
+        let lists: Changelists = store.read()?;
+        assert_eq!((lists.source, lists.list_of(&modified("x"))), (Source::Linked, 1));
+        assert_eq!(lists.live.unwrap().lines.len(), 1);
+        let sent: Changelists = store.edit(&[Edit::Rename { id: "b".into(), name: "Now".into() }])?;
+        assert_eq!((sent.lists[1].name.as_str(), sent.pending), ("Now", 0));
+        assert_eq!(store.read()?.live.unwrap().waiting.len(), 1);
+
+        // the IDE closed before it took the edit
+        drop(lock);
+        store.edit(&[])?;
+        assert!(store.link().take_back()?.is_empty());
+        Ok(())
+    }
+
+    #[test]
     fn changes_stay_in_their_list_when_another_one_becomes_active() -> Result<()> {
         let root: tempfile::TempDir = tempfile::tempdir()?;
-        let store: Store = Store::locate(root.path(), &root.path().join(".git"));
+        let store: Store = locate(root.path());
         let lists: Changelists = store.edit(&[create("Later")])?;
         let mut edits: Vec<Edit> = lists.settle(&[modified("a.rs")]);
         edits.push(Edit::Activate { id: lists.lists[1].id.clone() });

@@ -100,6 +100,64 @@ pub fn read(workdir: &Path, source: &DiffSource, change: &FileChange, has_head: 
     Ok(file)
 }
 
+/// Lines of a diff, numbered from 1 in the version they belong to.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LineNumbers {
+    pub removed: Vec<u32>,
+    pub added: Vec<u32>,
+}
+
+impl FileDiff {
+    /// Lines of the changed rows that are not selected.
+    pub fn lines_without(&self, selection: &RowSelection) -> LineNumbers {
+        let left_out = || self.rows.iter().filter(|row| row.key.is_some_and(|key| !selection.contains(&key)));
+        LineNumbers {
+            removed: left_out().filter_map(|row| row.left.as_ref()).map(|line| line.number).collect(),
+            added: left_out().filter_map(|row| row.right.as_ref()).map(|line| line.number).collect(),
+        }
+    }
+
+    /// Changed rows that have none of these lines.
+    pub fn rows_without(&self, lines: &LineNumbers) -> RowSelection {
+        let removed: FxHashSet<usize> = self.rows_of(&lines.removed, |row| row.left.as_ref());
+        let added: FxHashSet<usize> = self.rows_of(&lines.added, |row| row.right.as_ref());
+        self.rows
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| !removed.contains(index) && !added.contains(index))
+            .filter_map(|(_, row)| row.key)
+            .collect()
+    }
+
+    /// Rows showing lines on one side. Tools do not always blame the same one of several identical lines, so a line
+    /// that did not change here stands for the closest identical one that did.
+    fn rows_of(&self, numbers: &[u32], side: impl Fn(&DiffRow) -> Option<&Line>) -> FxHashSet<usize> {
+        if numbers.is_empty() { return FxHashSet::default(); }
+        let mut rows: Vec<Option<usize>> = Vec::new();
+        for (index, row) in self.rows.iter().enumerate() {
+            if let Some(line) = side(row) {
+                rows.resize(line.number as usize + 1, None);
+                rows[line.number as usize] = Some(index);
+            }
+        }
+        let changed = |index: &usize| self.rows[*index].key.is_some();
+        let mut found: FxHashSet<usize> = FxHashSet::default();
+        for &number in numbers {
+            let Some(index) = rows.get(number as usize).copied().flatten() else { continue };
+            if changed(&index) {
+                found.insert(index);
+                continue;
+            }
+            let text = |index: usize| side(&self.rows[index]).map(|line| &line.text);
+            let closest: Option<usize> = (0..self.rows.len())
+                .filter(|other| changed(other) && !found.contains(other) && text(*other) == text(index))
+                .min_by_key(|other| other.abs_diff(index));
+            found.extend(closest);
+        }
+        found
+    }
+}
+
 /// Reads a file of the working tree as is.
 pub fn read_file(workdir: &Path, path: &str) -> Result<FileDiff> {
     let content: Vec<u8> = std::fs::read(workdir.join(path))?;
@@ -399,6 +457,18 @@ mod tests {
         assert_eq!(pick(&[]), "a\nb\nc\nend\n");
         assert_eq!(pick(&[1]), "a\nB\nc\nend\n");
         assert_eq!(pick(&[0, 1, 2, 4]), "A\nB\nC\nend\nnew");
+    }
+
+    #[test]
+    fn rows_and_line_numbers_match() {
+        let output: &str = "diff --git a/f b/f\n@@ -1,3 +1,5 @@\n-a\n+A\n }\n+b\n+}\n end\n";
+        let diff: FileDiff = display(split_rows(output.as_bytes()));
+        let numbers = |removed: &[u32], added: &[u32]| LineNumbers { removed: removed.into(), added: added.into() };
+        let kept: RowSelection = diff.rows_without(&numbers(&[], &[1, 3]));
+        assert_eq!(kept.len(), 1);
+        assert_eq!(diff.lines_without(&kept), numbers(&[1], &[1, 3]));
+        // the other brace is the new one for a tool that aligns the file differently
+        assert_eq!(diff.lines_without(&diff.rows_without(&numbers(&[], &[2]))), numbers(&[], &[4]));
     }
 
     #[test]
