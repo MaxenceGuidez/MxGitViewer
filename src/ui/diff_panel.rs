@@ -2,6 +2,7 @@ use super::highlight::{Highlighter, Spans, Syntax};
 use super::image_view::{self, Picture, Pictures};
 use super::inclusion::Inclusion;
 use super::layout::is_simple;
+use super::markdown_view::{Pages, Source, is_markdown};
 use super::model::{Document, ModelEvent, RepoModel};
 use super::theme::*;
 use super::widgets::{checkbox, empty_state, icon, icon_button, separator, toolbar};
@@ -12,6 +13,7 @@ use gpui::{
     Task, UniformListScrollHandle, Window, combine_highlights, div, prelude::FluentBuilder as _, px, rgb, uniform_list,
 };
 use gpui_component::scroll::Scrollbar;
+use mx_git_viewer::git::ObjectId;
 use mx_git_viewer::git::contents::{self, Version};
 use mx_git_viewer::git::diff::{self, DiffRow, DiffSource, FileDiff, Line, RowKey, RowKind};
 use mx_git_viewer::git::status::{ChangeKind, FileChange};
@@ -40,6 +42,7 @@ struct Loaded {
 enum Content {
     Text(Loaded),
     Images(Pictures),
+    Pages([Option<Source>; 2]),
 }
 
 /// Tab of the viewer: a side-by-side diff, or a file of the working tree.
@@ -49,7 +52,9 @@ pub struct DiffPanel {
     loaded: Option<Arc<Loaded>>,
     /// In place of `loaded` for images.
     pictures: Option<Pictures>,
-    /// Shows the text that a vector image is made of.
+    /// In place of `loaded` for formatted texts.
+    pages: Option<Pages>,
+    /// Shows the text that a vector image or a formatted page is made of.
     is_source: bool,
     error: Option<String>,
     horizontal: Pixels,
@@ -78,14 +83,20 @@ impl DiffPanel {
                 if let Some(pictures) = this.pictures.take() {
                     image_view::release(&pictures, None, cx);
                 }
+                if let Some(pages) = this.pages.take() {
+                    pages.release(cx);
+                }
             }),
         ];
+        // changes are easier to tell from the source
+        let is_source: bool = is_markdown(document.path()) && matches!(document, Document::Diff { .. });
         let mut panel: Self = Self {
             model,
             document,
             loaded: None,
             pictures: None,
-            is_source: false,
+            pages: None,
+            is_source,
             error: None,
             horizontal: px(0.),
             block: 0,
@@ -133,17 +144,18 @@ impl DiffPanel {
         let document: Document = self.document.clone();
         let known: Vec<Arc<Picture>> = self.pictures.iter().flat_map(Pictures::all).cloned().collect();
         let is_image: bool = images::is_image(document.path()) && !self.is_source;
+        let is_page: bool = is_markdown(document.path()) && !self.is_source;
         let svg: gpui::SvgRenderer = cx.svg_renderer();
         let read: Task<Result<Content>> = cx.background_executor().spawn(async move {
-            match is_image {
-                true => read_images(&workdir, &document, &known, &svg).map(Content::Images),
-                false => read(&workdir, &document, has_head).map(Content::Text),
-            }
+            if is_image { return read_images(&workdir, &document, &known, &svg).map(Content::Images); }
+            if is_page { return read_pages(&workdir, &document).map(Content::Pages); }
+            read(&workdir, &document, has_head).map(Content::Text)
         });
         self.task = Some(cx.spawn(async move |this, cx| {
             let result: Result<Content> = read.await;
             let _ = this.update(cx, |this, cx| {
                 let old: Option<Pictures> = this.pictures.take();
+                let mut old_pages: Option<Pages> = this.pages.take();
                 this.loaded = None;
                 this.error = None;
                 match result {
@@ -152,10 +164,25 @@ impl DiffPanel {
                         this.drop_missing_rows(cx);
                     }
                     Ok(Content::Images(pictures)) => this.pictures = Some(pictures),
+                    Ok(Content::Pages(sources)) => {
+                        this.pages = Some(match old_pages.take() {
+                            Some(mut pages) => {
+                                pages.update(sources, cx);
+                                pages
+                            }
+                            None => {
+                                let is_change: bool = matches!(this.document, Document::Diff { .. });
+                                Pages::new(this.model.clone(), this.document.path().to_owned(), sources, is_change, cx)
+                            }
+                        });
+                    }
                     Err(error) => this.error = Some(format!("{error:#}")),
                 }
                 if let Some(old) = old {
                     image_view::release(&old, this.pictures.as_ref(), cx);
+                }
+                if let Some(old) = old_pages {
+                    old.release(cx);
                 }
                 if is_new_file {
                     this.block = 0;
@@ -168,7 +195,7 @@ impl DiffPanel {
     }
 
     pub fn is_loading(&self) -> bool {
-        self.loaded.is_none() && self.pictures.is_none() && self.error.is_none()
+        self.loaded.is_none() && self.pictures.is_none() && self.pages.is_none() && self.error.is_none()
     }
 
     /// Changed file whose rows can be picked for the next commit.
@@ -327,15 +354,19 @@ impl DiffPanel {
             _ => None,
         };
         let is_source: bool = self.is_source;
+        let is_page: bool = is_markdown(self.document.path());
         div()
             .flex()
             .flex_none()
             .items_center()
             .gap(px(4.))
-            .when(images::is_vector(self.document.path()), |bar| {
-                let (glyph, tooltip): (&str, &str) =
-                    if is_source { ("image", "Show image") } else { ("code-xml", "Show source") };
-                bar.child(icon_button("image-source", glyph, tooltip.to_owned(), true).on_click(cx.listener(
+            .when(is_page || images::is_vector(self.document.path()), |bar| {
+                let (glyph, tooltip): (&str, &str) = match is_source {
+                    false => ("code-xml", "Show source"),
+                    true if is_page => ("book-open-text", "Show formatted"),
+                    true => ("image", "Show image"),
+                };
+                bar.child(icon_button("source", glyph, tooltip.to_owned(), true).on_click(cx.listener(
                     move |this, _, _, cx| {
                         this.is_source = !is_source;
                         this.load(true, cx);
@@ -431,6 +462,23 @@ fn read_images(
     Ok(Pictures::read(workdir, document.path(), versions, is_change, known, svg))
 }
 
+fn read_pages(workdir: &std::path::Path, document: &Document) -> Result<[Option<Source>; 2]> {
+    let (versions, commits) = match document {
+        Document::Diff { source, change } => {
+            (contents::versions(workdir, source, change)?, contents::commits(workdir, source)?)
+        }
+        Document::File { path } => {
+            let version: Version = Version::on_disk(workdir, path).context("This file is not there anymore")?;
+            ([None, Some(version)], [None, None])
+        }
+    };
+    let [before, after] = versions;
+    let read = |version: Option<Version>, commit: Option<ObjectId>| {
+        version.map(|version| Source::read(workdir, &version, commit)).transpose()
+    };
+    Ok([read(before, commits[0])?, read(after, commits[1])?])
+}
+
 fn read(workdir: &std::path::Path, document: &Document, has_head: bool) -> Result<Loaded> {
     let diff: FileDiff = match document {
         Document::Diff { source, change } => diff::read(workdir, source, change, has_head)?,
@@ -499,6 +547,14 @@ impl Render for DiffPanel {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if let Some(pictures) = &self.pictures {
             return div().size_full().track_focus(&self.focus).child(pictures.render());
+        }
+        if let Some(pages) = &self.pages {
+            let set_width = |this: &mut Self, width: Pixels| {
+                if let Some(pages) = &mut this.pages {
+                    pages.set_width(width);
+                }
+            };
+            return div().size_full().track_focus(&self.focus).child(pages.render(set_width, cx));
         }
         let count: usize = self.loaded.as_ref().map_or(0, |loaded| loaded.diff.rows.len());
         let notice: Option<String> = match (&self.error, &self.loaded) {

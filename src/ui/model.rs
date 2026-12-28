@@ -1,16 +1,16 @@
 use super::inclusion::Inclusion;
-use anyhow::{Context as _, Result};
+use anyhow::{Context as _, Result, ensure};
 use futures::StreamExt as _;
 use futures::channel::mpsc;
 use gpui::{App, AppContext as _, Context, Entity, EventEmitter, SharedString, Task};
 use mx_git_viewer::changelists::live::{FileLines, Link, PickedLines, Request, fingerprint};
-use mx_git_viewer::changelists::{Changelists, Edit, Source, Store};
+use mx_git_viewer::changelists::{Changelist, Changelists, Edit, Source, Store};
 use mx_git_viewer::git::details::{self, CommitDetails, Renames};
 use mx_git_viewer::git::diff::{self, DiffSource, FileDiff, LineNumbers, RowKey, RowSelection};
 use mx_git_viewer::git::log::{Filter, LogLoader, Scope, Snapshot};
 use mx_git_viewer::git::refs::RefKind;
 use mx_git_viewer::git::status::{self, ChangeKind, FileChange, Status};
-use mx_git_viewer::git::{ObjectId, command};
+use mx_git_viewer::git::{ObjectId, command, init};
 use notify::Watcher as _;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::path::{Path, PathBuf};
@@ -76,6 +76,26 @@ pub enum ModelEvent {
     /// Something started or stopped loading.
     Activity,
     Notice { message: SharedString, is_error: bool },
+    /// The folder was not a repository, and now it is.
+    BecameRepository,
+}
+
+/// What is only there in a repository.
+struct Repository {
+    git: gix::ThreadSafeRepository,
+    git_dir: PathBuf,
+    loader: Arc<Mutex<LogLoader>>,
+    store: Store,
+}
+
+impl Repository {
+    fn open(git: gix::Repository, workdir: &Path) -> Result<Self> {
+        let git_dir: PathBuf = git.git_dir().to_owned();
+        let store: Store = Store::locate(workdir, &git_dir, git.common_dir());
+        store.link().prepare()?;
+        let loader: Arc<Mutex<LogLoader>> = Arc::new(Mutex::new(LogLoader::open(workdir)?));
+        Ok(Self { git: git.into_sync(), git_dir, loader, store })
+    }
 }
 
 #[derive(Clone, Copy, Default)]
@@ -105,7 +125,6 @@ pub struct Stash {
 
 pub struct RepoModel {
     pub workdir: PathBuf,
-    pub git_dir: PathBuf,
     pub name: SharedString,
     pub snapshot: Snapshot,
     /// Rows left by the filter, `None` when it is empty.
@@ -141,9 +160,8 @@ pub struct RepoModel {
     is_fetching: bool,
     /// Held by whatever talks to the remotes: two fetches at once lock each other's refs.
     remotes: Arc<Mutex<()>>,
-    repo: gix::ThreadSafeRepository,
-    loader: Arc<Mutex<LogLoader>>,
-    store: Store,
+    /// Missing for a plain folder, where there are only files to see.
+    repository: Option<Repository>,
     is_visible: bool,
     /// The window is the one in use.
     is_focused: bool,
@@ -167,24 +185,35 @@ pub struct RepoModel {
 impl EventEmitter<ModelEvent> for RepoModel {}
 
 impl RepoModel {
-    /// Opens the repository containing `path`.
+    /// Opens the repository containing `path`, or the folder itself when there is none.
     pub fn create(path: &Path, cx: &mut App) -> Result<Entity<Self>> {
-        let repo: gix::Repository =
-            gix::discover(path).with_context(|| format!("{} is not a Git repository", path.display()))?;
-        let workdir: PathBuf = repo.workdir().context("Bare repositories are not supported")?.canonicalize()?;
+        ensure!(path.is_dir(), "{} is not a folder", path.display());
+        let git: Option<gix::Repository> = match gix::discover(path) {
+            Ok(git) => Some(git),
+            Err(_) if !init::is_in_repository(path) => None,
+            Err(error) => return Err(error).with_context(|| format!("Cannot open the repository of {}", path.display())),
+        };
+        let workdir: PathBuf = match &git {
+            Some(git) => git.workdir().context("Bare repositories are not supported")?.canonicalize()?,
+            None => path.canonicalize()?,
+        };
         let workdir: PathBuf = without_verbatim_prefix(workdir);
-        let git_dir: PathBuf = repo.git_dir().to_owned();
-        let common_dir: PathBuf = repo.common_dir().to_owned();
-        let store: Store = Store::locate(&workdir, &git_dir, &common_dir);
-        store.link().prepare()?;
-        let changelists: Changelists = store.read()?;
-        let loader: LogLoader = LogLoader::open(&workdir)?;
+        let common_dir: Option<PathBuf> = git.as_ref().map(|git| git.common_dir().to_owned());
+        let repository: Option<Repository> = git.map(|git| Repository::open(git, &workdir)).transpose()?;
+        let changelists: Changelists = match &repository {
+            Some(repository) => repository.store.read()?,
+            None => Changelists { lists: vec![Changelist::default_list()], source: Source::Own, pending: 0, live: None },
+        };
         let (sender, receiver) = mpsc::unbounded();
-        let watcher: Option<notify::RecommendedWatcher> = watch(&workdir, &git_dir, &common_dir, store.file(), sender);
+        let watcher: Option<notify::RecommendedWatcher> = match (&repository, &common_dir) {
+            (Some(repository), Some(common_dir)) => {
+                watch(&workdir, &[&repository.git_dir, common_dir], repository.store.file(), sender)
+            }
+            _ => watch(&workdir, &[], Path::new(""), sender),
+        };
         let model: Entity<Self> = cx.new(|cx| Self {
             name: workdir.file_name().map_or_else(|| "repository".into(), |name| name.to_string_lossy().into_owned().into()),
             workdir,
-            git_dir,
             snapshot: Snapshot::default(),
             rows: None,
             filter: Filter::default(),
@@ -208,9 +237,7 @@ impl RepoModel {
             fetch_failures: 0,
             is_fetching: false,
             remotes: Arc::default(),
-            repo: repo.into_sync(),
-            loader: Arc::new(Mutex::new(loader)),
-            store,
+            repository,
             is_visible: true,
             is_focused: true,
             dirty: Dirty::default(),
@@ -231,6 +258,10 @@ impl RepoModel {
         });
         model.update(cx, |model, cx| model.refresh(cx));
         Ok(model)
+    }
+
+    pub fn is_repository(&self) -> bool {
+        self.repository.is_some()
     }
 
     fn listen(mut events: mpsc::UnboundedReceiver<Dirty>, cx: &mut Context<Self>) -> Task<()> {
@@ -297,7 +328,7 @@ impl RepoModel {
     }
 
     fn look_at_remotes_soon(&mut self, cx: &mut Context<Self>) {
-        if self.is_fetching { return; }
+        if self.is_fetching || !self.is_repository() { return; }
         self.look_at_remotes_after(if self.fetch_failures == 0 { FETCH_PAUSE } else { FETCH_PERIOD }, cx);
     }
 
@@ -369,13 +400,14 @@ impl RepoModel {
     }
 
     fn load_log(&mut self, cx: &mut Context<Self>) {
+        let Some(repository) = &self.repository else { return };
         if self.is_loading_log {
             self.dirty.log = true;
             return;
         }
+        let loader: Arc<Mutex<LogLoader>> = repository.loader.clone();
         self.is_loading_log = true;
         cx.emit(ModelEvent::Activity);
-        let loader: Arc<Mutex<LogLoader>> = self.loader.clone();
         let scope: Scope = self.scope.clone();
         let (sender, mut receiver) = mpsc::unbounded();
         let load: Task<Result<()>> = cx.background_executor().spawn(async move {
@@ -525,11 +557,11 @@ impl RepoModel {
 
     pub fn select(&mut self, id: ObjectId, cx: &mut Context<Self>) {
         if self.selected == Some(id) && self.details.is_some() { return; }
+        let Some(repo) = self.repository.as_ref().map(|repository| repository.git.clone()) else { return };
         self.selected = Some(id);
         self.is_loading_details = true;
         cx.emit(ModelEvent::Activity);
         cx.notify();
-        let repo: gix::ThreadSafeRepository = self.repo.clone();
         let read = move |renames: Renames| -> Result<CommitDetails> { details::read(&repo.to_thread_local(), id, renames) };
         let refine = read.clone();
         let exact: Task<Result<CommitDetails>> = cx.background_executor().spawn(async move { read(Renames::Exact) });
@@ -559,16 +591,36 @@ impl RepoModel {
         cx.emit(ModelEvent::Reveal);
     }
 
+    /// Tells about the files of a plain folder, and whether it is still one.
+    fn check_folder(&mut self, cx: &mut Context<Self>) {
+        cx.emit(ModelEvent::StatusChanged);
+        // a repository that is being created is not ready
+        if self.busy.is_some() { return; }
+        let workdir: PathBuf = self.workdir.clone();
+        let check: Task<bool> = cx.background_executor().spawn(async move {
+            // the directory is there before the repository is ready
+            init::is_in_repository(&workdir) && gix::discover(&workdir).is_ok_and(|git| git.workdir().is_some())
+        });
+        self.status_task = Some(cx.spawn(async move |this, cx| {
+            if check.await {
+                let _ = this.update(cx, |_, cx| cx.emit(ModelEvent::BecameRepository));
+            }
+        }));
+    }
+
     fn load_status(&mut self, cx: &mut Context<Self>) {
+        let Some(repository) = &self.repository else {
+            self.check_folder(cx);
+            return;
+        };
         if self.is_loading_status {
             self.dirty.status = true;
             return;
         }
+        let (git_dir, store): (PathBuf, Store) = (repository.git_dir.clone(), repository.store.clone());
         self.is_loading_status = true;
         cx.emit(ModelEvent::Activity);
         let workdir: PathBuf = self.workdir.clone();
-        let git_dir: PathBuf = self.git_dir.clone();
-        let store: Store = self.store.clone();
         let read: Task<Result<(Status, Changelists, Vec<Stash>)>> = cx.background_executor().spawn(async move {
             let status: Status = status::read(&workdir, &git_dir)?;
             store.prune(&status.changes)?;
@@ -600,7 +652,7 @@ impl RepoModel {
     }
 
     fn load_changelists(&mut self, cx: &mut Context<Self>) {
-        let store: Store = self.store.clone();
+        let Some(store) = self.repository.as_ref().map(|repository| repository.store.clone()) else { return };
         let read: Task<Result<Changelists>> = cx.background_executor().spawn(async move { store.read() });
         self.ide_task = Some(cx.spawn(async move |this, cx| {
             let result: Result<Changelists> = read.await;
@@ -719,6 +771,7 @@ impl RepoModel {
     /// Tells the linked IDE what was picked here.
     fn send_lines(&mut self, cx: &mut Context<Self>) {
         if self.unsent.is_empty() || self.send_task.is_some() { return; }
+        let Some(link) = self.repository.as_ref().map(|repository| repository.store.link().clone()) else { return };
         self.send_task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(SEND_DELAY).await;
             let Ok((files, send)) = this.update(cx, |this, cx| {
@@ -728,7 +781,7 @@ impl RepoModel {
                     .filter_map(|path| Some((this.change_of(path)?.clone(), this.inclusion(path).clone())))
                     .collect();
                 let request: Vec<(FileChange, Inclusion)> = files.clone();
-                let link: Link = this.store.link().clone();
+                let link: Link = link.clone();
                 let workdir: PathBuf = this.workdir.clone();
                 let has_head: bool = this.has_head();
                 let send: Task<Result<String>> = cx.background_executor().spawn(async move {
@@ -831,23 +884,25 @@ impl RepoModel {
     }
 
     pub fn edit_changelists(&mut self, edits: &[Edit], cx: &mut Context<Self>) {
+        let Some(store) = self.repository.as_ref().map(|repository| repository.store.clone()) else { return };
         let is_activating: bool = edits.iter().any(|edit| matches!(edit, Edit::Activate { .. }));
         let mut every: Vec<Edit> =
             if is_activating { self.changelists.settle(&self.status.changes) } else { Vec::new() };
         every.extend_from_slice(edits);
-        let result: Result<Changelists> = self.store.edit(&every);
+        let result: Result<Changelists> = store.edit(&every);
         self.set_changelists(result, cx);
     }
 
     /// Moves a list to the place of another one.
     pub fn move_changelist(&mut self, moved: &str, target: &str, cx: &mut Context<Self>) {
+        let Some(store) = self.repository.as_ref().map(|repository| repository.store.clone()) else { return };
         let mut ids: Vec<String> = self.changelists.lists.iter().map(|list| list.id.clone()).collect();
         let position = |id: &str| ids.iter().position(|other| other == id);
         let (Some(from), Some(to)) = (position(moved), position(target)) else { return };
         if from == to { return; }
         let id: String = ids.remove(from);
         ids.insert(to, id);
-        let result: Result<Changelists> = self.store.reorder(&ids);
+        let result: Result<Changelists> = store.reorder(&ids);
         self.set_changelists(result, cx);
     }
 
@@ -1088,12 +1143,14 @@ fn is_link_event(path: &Path, kind: notify::EventKind) -> bool {
 
 fn watch(
     workdir: &Path,
-    git_dir: &Path,
-    common_dir: &Path,
+    git_dirs: &[&Path],
     changelists: &Path,
     sender: mpsc::UnboundedSender<Dirty>,
 ) -> Option<notify::RecommendedWatcher> {
-    let git_dirs: [PathBuf; 2] = [git_dir, common_dir].map(|path| path.canonicalize().map_or(path.to_owned(), without_verbatim_prefix));
+    let git_dirs: Vec<PathBuf> = git_dirs
+        .iter()
+        .map(|path| path.canonicalize().map_or_else(|_| path.to_path_buf(), without_verbatim_prefix))
+        .collect();
     let changelists: PathBuf = changelists.to_owned();
     let mut watched: Vec<PathBuf> = vec![workdir.to_owned()];
     watched.extend(git_dirs.iter().filter(|path| !path.starts_with(workdir)).cloned());

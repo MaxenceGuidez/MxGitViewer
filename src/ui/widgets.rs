@@ -320,7 +320,7 @@ pub fn file_label(change: &FileChange) -> Div {
         .child(change.file_name().to_owned())
 }
 
-/// "Open in…" and "Copy…" submenus of files, given by their path in the repository. The first one is opened.
+/// "Open in…" and "Copy…" submenus of files, given by their relative path. The first one is opened.
 pub fn path_menus(
     menu: PopupMenu,
     workdir: PathBuf,
@@ -348,7 +348,7 @@ pub fn path_menus(
         };
         menu.item(entry("File name", &names))
             .item(entry("Absolute path", &absolutes))
-            .item(entry("Path in repository", &relatives))
+            .item(entry("Relative path", &relatives))
     })
 }
 

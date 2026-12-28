@@ -4,7 +4,7 @@ use super::details_panel::DetailsPanel;
 use super::files_panel::{FilesPanel, find_files};
 use super::layout::{self, Divider, DraggedDivider, GAP, Resize, SharedLayout, is_simple, layout, update_layout};
 use super::log_panel::LogPanel;
-use super::model::{ModelEvent, RepoModel};
+use super::model::{Document, ModelEvent, RepoModel};
 use super::status_bar::StatusBar;
 use super::theme::*;
 use super::viewer_panel::ViewerPanel;
@@ -17,6 +17,7 @@ use gpui::{
 use gpui_component::menu::{ContextMenuExt as _, PopupMenuItem};
 use gpui_component::tooltip::Tooltip;
 use mx_git_viewer::settings::{Layout, Panel, Zone};
+use std::borrow::Cow;
 
 const RAIL_WIDTH: f32 = 44.;
 
@@ -35,6 +36,8 @@ pub struct RepoView {
     /// Mouse over each panel, in the order of `Panel::ALL`.
     presences: [Presence; Panel::ALL.len()],
     resize: Option<Resize>,
+    /// Whether the files of a plain folder are shown. It has no other panel, so the arrangement does not apply.
+    has_files: bool,
     /// A button of a panel is being dragged.
     is_moving: bool,
     /// Button whose tooltip would cover its menu, until the mouse leaves it.
@@ -70,6 +73,7 @@ impl RepoView {
             model,
             resize: None,
             is_moving: false,
+            has_files: true,
             quiet: None,
             focus: cx.focus_handle(),
             _subscriptions: subscriptions,
@@ -79,26 +83,65 @@ impl RepoView {
     }
 
     fn follow_layout(&mut self, cx: &mut Context<Self>) {
-        let has_files: bool = layout(cx).is_open(Panel::Files);
+        let has_files: bool = self.arrangement(cx).is_open(Panel::Files);
         self.files.update(cx, |files, cx| files.set_visible(has_files, cx));
         cx.notify();
+    }
+
+    /// Opens files again, after the view of a plain folder gave way to the one of its repository.
+    pub fn open_documents(&self, documents: Vec<Document>, cx: &mut Context<Self>) {
+        self.viewer.update(cx, |viewer, cx| documents.into_iter().for_each(|document| viewer.open(document, cx)));
+    }
+
+    pub fn documents(&self, cx: &App) -> Vec<Document> {
+        self.viewer.read(cx).documents(cx)
+    }
+
+    /// The arrangement on screen, reduced to its files for a plain folder.
+    fn arrangement<'a>(&self, cx: &'a App) -> Cow<'a, Layout> {
+        if self.model.read(cx).is_repository() { return Cow::Borrowed(layout(cx)); }
+        let shown: Vec<Panel> = if self.has_files { vec![Panel::Files] } else { Vec::new() };
+        Cow::Owned(Layout { shown, ..layout(cx).clone() })
+    }
+
+    fn panels_in(&self, zone: Zone, cx: &App) -> Vec<Panel> {
+        let is_repository: bool = self.model.read(cx).is_repository();
+        layout(cx).panels_in(zone).filter(|panel| is_repository || *panel == Panel::Files).collect()
+    }
+
+    fn has_buttons(&self, zones: &[Zone], cx: &App) -> bool {
+        zones.iter().any(|&zone| !self.panels_in(zone, cx).is_empty())
+    }
+
+    fn set_open(&mut self, panel: Panel, is_open: bool, cx: &mut Context<Self>) {
+        if self.model.read(cx).is_repository() {
+            update_layout(cx, |layout| layout.set_open(panel, is_open));
+        } else if panel == Panel::Files {
+            self.has_files = is_open;
+            self.follow_layout(cx);
+        }
+    }
+
+    fn toggle(&mut self, panel: Panel, cx: &mut Context<Self>) {
+        self.set_open(panel, !self.arrangement(cx).is_open(panel), cx);
     }
 
     fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let keystroke: &gpui::Keystroke = &event.keystroke;
         let is_alt: bool = keystroke.modifiers.alt && !keystroke.modifiers.control;
         let is_secondary: bool = keystroke.modifiers.secondary(cx);
+        let is_repository: bool = self.model.read(cx).is_repository();
         match keystroke.key.as_str() {
-            "f" if is_secondary => {
+            "f" if is_secondary && is_repository => {
                 update_layout(cx, |layout| layout.set_open(Panel::History, true));
                 self.log.update(cx, |log, cx| log.focus_search(window, cx));
             }
             "p" if is_secondary => find_files(&self.model, window, cx),
             "w" if is_secondary => self.viewer.update(cx, |viewer, cx| viewer.close_active(cx)),
             // digits need shift on an AZERTY keyboard
-            "1" | "&" if is_alt => toggle(Panel::Files, cx),
-            "0" | "à" if is_alt => toggle(Panel::Changes, cx),
-            "9" | "ç" if is_alt => toggle(Panel::History, cx),
+            "1" | "&" if is_alt => self.toggle(Panel::Files, cx),
+            "0" | "à" if is_alt => self.toggle(Panel::Changes, cx),
+            "9" | "ç" if is_alt => self.toggle(Panel::History, cx),
             "f5" => self.model.update(cx, |model, cx| model.refresh(cx)),
             _ => return,
         }
@@ -107,7 +150,7 @@ impl RepoView {
     }
 
     fn rail_button(&self, panel: Panel, cx: &mut Context<Self>) -> AnyElement {
-        let is_on: bool = layout(cx).is_open(panel);
+        let is_on: bool = self.arrangement(cx).is_open(panel);
         let (glyph, name, tooltip): (&str, &'static str, &'static str) = match panel {
             Panel::Files => ("folder", "Files", "Files (Alt+1)"),
             Panel::Changes => ("git-commit-horizontal", "Changes", "Changes (Alt+0)"),
@@ -138,7 +181,7 @@ impl RepoView {
                 cx.notify();
             }))
             .child(icon(glyph, px(18.), rgb(if is_on { 0xffffff } else { TEXT })))
-            .on_click(move |_, _, cx| toggle(panel, cx))
+            .on_click(cx.listener(move |this, _, _, cx| this.toggle(panel, cx)))
             .on_drag(DraggedPanel(panel), move |_, _, _, cx| {
                 view.update(cx, |view, _| view.is_moving = true);
                 cx.new(|_| dragged_label(name))
@@ -175,7 +218,7 @@ impl RepoView {
 
     /// Buttons of a zone, in an area that takes the ones dropped on it.
     fn render_zone(&self, zone: Zone, cx: &mut Context<Self>) -> AnyElement {
-        let panels: Vec<Panel> = layout(cx).panels_in(zone).collect();
+        let panels: Vec<Panel> = self.panels_in(zone, cx);
         let buttons: Vec<AnyElement> = panels.into_iter().map(|panel| self.rail_button(panel, cx)).collect();
         div()
             .id(gpui::SharedString::from(format!("{zone:?}")))
@@ -201,7 +244,7 @@ impl RepoView {
 
     /// Bar of buttons. Without any it takes no room, and only shows up over the content during a drag.
     fn render_rail(&self, zones: &[Zone], cx: &mut Context<Self>) -> Option<AnyElement> {
-        let is_empty: bool = !has_buttons(zones, cx);
+        let is_empty: bool = !self.has_buttons(zones, cx);
         if is_empty && !self.is_moving { return None; }
         let areas: Vec<AnyElement> = zones.iter().map(|&zone| self.render_zone(zone, cx)).collect();
         let is_right: bool = zones.contains(&Zone::RightTop);
@@ -296,7 +339,7 @@ impl RepoView {
             .right(px(6.))
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.presences[panel as usize] = Presence::default();
-                update_layout(cx, |layout| layout.set_open(panel, false));
+                this.set_open(panel, false, cx);
             }));
         island()
             .relative()
@@ -311,8 +354,9 @@ impl RepoView {
 
     /// Open files in the middle, columns on their sides, and a panel under all of them.
     fn render_panels(&self, available: f32, height: f32, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        let [left, bottom, right] = Zone::ALL.map(|zone| layout(cx).shown_in(zone));
-        let (left_width, right_width): (f32, f32) = layout::column_widths(layout(cx), available);
+        let arrangement: Cow<'_, Layout> = self.arrangement(cx);
+        let [left, bottom, right] = Zone::ALL.map(|zone| arrangement.shown_in(zone));
+        let (left_width, right_width): (f32, f32) = layout::column_widths(&arrangement, available);
         let share: f32 = layout(cx).bottom_share;
         let column_height: f32 = if bottom.is_some() { height * (1. - share) - GAP } else { height };
         let mut row: Div = div().flex().flex_1().min_h_0().w_full();
@@ -340,14 +384,6 @@ impl RepoView {
     }
 }
 
-fn has_buttons(zones: &[Zone], cx: &App) -> bool {
-    zones.iter().any(|&zone| layout(cx).panels_in(zone).next().is_some())
-}
-
-fn toggle(panel: Panel, cx: &mut App) {
-    update_layout(cx, |layout| layout.set_open(panel, !layout.is_open(panel)));
-}
-
 fn island() -> Div {
     div().flex().flex_col().size_full().overflow_hidden().rounded(px(9.)).bg(rgb(ISLAND))
 }
@@ -365,7 +401,7 @@ impl Render for RepoView {
         let viewport: Size<Pixels> = window.viewport_size();
         const LEFT: [Zone; 2] = [Zone::LeftTop, Zone::LeftBottom];
         const RIGHT: [Zone; 1] = [Zone::RightTop];
-        let (has_left, has_right): (bool, bool) = (has_buttons(&LEFT, cx), has_buttons(&RIGHT, cx));
+        let (has_left, has_right): (bool, bool) = (self.has_buttons(&LEFT, cx), self.has_buttons(&RIGHT, cx));
         let side = |has_buttons: bool| if has_buttons { RAIL_WIDTH } else { GAP };
         let (left_side, right_side): (f32, f32) = (side(has_left), side(has_right));
         let available: f32 = f32::from(viewport.width) - left_side - right_side;

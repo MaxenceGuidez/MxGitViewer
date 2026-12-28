@@ -54,13 +54,29 @@ fn pointer_target(content: &[u8]) -> Option<&str> {
     (id.len() == 64 && id.bytes().all(|byte| byte.is_ascii_hexdigit())).then_some(id)
 }
 
+fn committed(repo: &gix::Repository, commit: ObjectId, path: &str) -> Result<Option<Version>> {
+    let entry: Option<gix::object::tree::Entry<'_>> = repo.find_commit(commit)?.tree()?.lookup_entry_by_path(path)?;
+    Ok(entry.filter(|entry| entry.mode().is_blob()).map(|entry| Version::Blob(entry.object_id())))
+}
+
+/// File as it was in a commit, or as it is in the working tree.
+pub fn version_at(workdir: &Path, commit: Option<ObjectId>, path: &str) -> Result<Option<Version>> {
+    let Some(commit) = commit else { return Ok(Version::on_disk(workdir, path)) };
+    committed(&gix::open(workdir)?, commit, path)
+}
+
+/// Commits that both sides of a change come from. The working tree is none.
+pub fn commits(workdir: &Path, source: &DiffSource) -> Result<[Option<ObjectId>; 2]> {
+    Ok(match source {
+        DiffSource::Worktree => [gix::open(workdir)?.head_id().ok().map(gix::Id::detach), None],
+        DiffSource::Commit { id, parent } => [*parent, Some(*id)],
+    })
+}
+
 /// Versions of a file before and after a change. A side without the file is empty.
 pub fn versions(workdir: &Path, source: &DiffSource, change: &FileChange) -> Result<[Option<Version>; 2]> {
     let repo: gix::Repository = gix::open(workdir)?;
-    let committed = |commit: ObjectId, path: &str| -> Result<Option<Version>> {
-        let entry: Option<gix::object::tree::Entry<'_>> = repo.find_commit(commit)?.tree()?.lookup_entry_by_path(path)?;
-        Ok(entry.filter(|entry| entry.mode().is_blob()).map(|entry| Version::Blob(entry.object_id())))
-    };
+    let committed = |commit: ObjectId, path: &str| committed(&repo, commit, path);
     let old_path: &str = change.old_path.as_ref().unwrap_or(&change.path);
     let has_before: bool = !matches!(change.kind, ChangeKind::Added | ChangeKind::Untracked);
     let versions: [Option<Version>; 2] = match source {

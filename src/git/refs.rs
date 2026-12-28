@@ -20,8 +20,10 @@ pub struct Reference {
 
 #[derive(Clone, Debug, Default)]
 pub enum Head {
+    /// Not read yet.
     #[default]
-    Unborn,
+    Unknown,
+    /// Without any commit, the branch does not exist yet.
     Branch(String),
     Detached(ObjectId),
 }
@@ -61,8 +63,8 @@ impl Refs {
         let head: gix::Head<'_> = repo.head()?;
         let head: Head = match (head.is_detached(), head.id(), head.referent_name()) {
             (true, Some(id), _) => Head::Detached(id.detach()),
-            (_, Some(_), Some(name)) => Head::Branch(name.shorten().to_string()),
-            _ => Head::Unborn,
+            (_, _, Some(name)) => Head::Branch(name.shorten().to_string()),
+            _ => Head::Unknown,
         };
 
         let mut upstreams: FxHashMap<String, String> = FxHashMap::default();
@@ -90,7 +92,7 @@ impl Refs {
         match &self.head {
             Head::Branch(name) => self.find(RefKind::Local, name).map(|reference| reference.target),
             Head::Detached(id) => Some(*id),
-            Head::Unborn => None,
+            Head::Unknown => None,
         }
     }
 

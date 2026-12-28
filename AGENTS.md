@@ -20,6 +20,7 @@ Speed is the main feature: judge every change by its cost at startup, on refresh
   - `diff.rs`: side-by-side rows, and the content of a file with only some of its rows applied
   - `contents.rs`: where each version of a file is, and its bytes, for what is not text
   - `files.rs`: directories and ignored paths of the working tree
+  - `init.rs`: turns a folder into a repository, and suggests its `.gitignore`
   - `releases.rs`: versions of Git for Windows, read with `curl` and cached for a day
 - `src/images/`: decodes pictures, no interface code; `EXTENSIONS` tells which files are some
 - `src/changelists/`: JetBrains changelists; `live.rs` talks to the plugin of a running IDE
@@ -32,6 +33,8 @@ Speed is the main feature: judge every change by its cost at startup, on refresh
   - `status_bar.rs`: path of the file on screen, and what is running
   - `viewer_panel.rs`: background of the window, tabs of files and diffs, each one a `DiffPanel`
   - `image_view.rs`: draws pictures, in place of the text of a `DiffPanel`
+  - `markdown_view.rs`: draws Markdown, in place of the text of a `DiffPanel`
+  - `tab_strip.rs`: row of tabs that scrolls, shared by the title bar and the viewer
   - `workspace.rs`: title bar and open projects; `branch_picker.rs`: its list of branches
   - `settings_dialog.rs`: pages of the settings; add one to `Page`
   - `file_picker.rs`: dialog to select files, for anything that needs some; `tree.rs` gives rows to every tree
@@ -45,6 +48,10 @@ Speed is the main feature: judge every change by its cost at startup, on refresh
 - Explicit types and access modifiers, early returns, comments only for what is not obvious
 - Never write to a repository to read from it: `GIT_OPTIONAL_LOCKS=0` is set on reads. The only exception is
   `command::fetch_quietly`, in the background: it only moves remote branches and never asks for credentials
+- Nothing is written outside of `.git` without a request of the user, and nothing at all in a folder that is not a
+  repository
+- `RepoModel::is_repository` is false for a plain folder, which only has files: anything that needs Git checks it
+- Pages of Markdown never reach the web: images from there leave their name, and only links that are clicked are opened
 - Build buttons and fields with the helpers of `widgets.rs`, never with sizes of their own
 - The arrangement of the interface belongs to `Layout`, never to `RepoModel`: `Settings` keeps one for the application,
   and one per repository when the user asks for it

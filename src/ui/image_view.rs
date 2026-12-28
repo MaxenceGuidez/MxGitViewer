@@ -19,6 +19,8 @@ const ENLARGED_SIDE: u32 = 256;
 const VECTOR_SIDE: f32 = 2048.;
 /// Side it is shown with at most.
 const VECTOR_SHOWN_SIDE: f32 = 512.;
+/// Wider than any page, on any screen.
+const INLINE_WIDTH: u32 = 1600;
 const CHECKER_SIDE: Pixels = px(8.);
 const CHECKER_DARK: u32 = 0x2b2d31;
 const CHECKER_LIGHT: u32 = 0x3a3d42;
@@ -113,6 +115,27 @@ pub fn release(old: &Pictures, current: Option<&Pictures>, cx: &mut App) {
     }
 }
 
+/// Picture in the middle of a text, at its own size.
+pub fn read_inline(path: &str, content: &[u8], svg: &SvgRenderer) -> Result<Arc<RenderImage>> {
+    if images::is_vector(path) { return Ok(svg.render_parsed(&svg.parse_svg(content)?, 1.)?); }
+    let mut frames: Vec<Frame> = images::decode(path, content)?.frames;
+    swap_red_and_blue(&mut frames);
+    if frames.len() > 1 { return Ok(drawable(frames)); }
+    let frame: Frame = frames.pop().ok_or_else(|| anyhow::anyhow!("This image is empty"))?;
+    let mut levels: Vec<RgbaImage> = images::levels(frame.into_buffer());
+    let level: usize = levels.iter().rposition(|level| level.width() >= INLINE_WIDTH).unwrap_or(0);
+    Ok(drawable(vec![Frame::new(levels.swap_remove(level))]))
+}
+
+/// Order of the graphics card.
+fn swap_red_and_blue(frames: &mut [Frame]) {
+    for frame in frames {
+        for pixel in frame.buffer_mut().as_chunks_mut::<4>().0 {
+            pixel.swap(0, 2);
+        }
+    }
+}
+
 impl Picture {
     fn read(workdir: &Path, path: &str, version: Version, svg: &SvgRenderer) -> Result<Self> {
         let content: Vec<u8> = version.read(workdir)?;
@@ -140,11 +163,7 @@ impl Picture {
             });
         }
         let Decoded { mut frames, width, height } = images::decode(path, &content)?;
-        for frame in &mut frames {
-            for pixel in frame.buffer_mut().as_chunks_mut::<4>().0 {
-                pixel.swap(0, 2);
-            }
-        }
+        swap_red_and_blue(&mut frames);
         let is_transparent: bool = frames.iter().any(|frame| images::is_transparent(frame.buffer()));
         let side: u32 = width.max(height);
         let times: u32 = if side <= ICON_SIDE { ENLARGED_SIDE / side.max(1) } else { 1 };

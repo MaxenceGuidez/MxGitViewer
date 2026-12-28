@@ -337,6 +337,7 @@ fn entry_menu(
         }
         menu = menu.separator();
     }
+    if !state.is_repository() { return path_menus(menu, workdir, vec![path.to_owned()], window, cx); }
     let model: Entity<RepoModel> = model.clone();
     let filtered: String = path.to_owned();
     let menu: PopupMenu = menu.item(PopupMenuItem::new("Show history").on_click(move |_, _, cx| {

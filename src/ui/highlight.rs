@@ -35,6 +35,18 @@ impl Syntax {
             _ => Self::Plain,
         }
     }
+
+    /// Of a block of code, by the name or the extension of its language.
+    pub fn of_language(language: &str) -> Self {
+        let language: String = language.to_lowercase();
+        match language.as_str() {
+            "rust" | "typescript" | "javascript" | "csharp" | "c#" | "c++" | "kotlin" | "golang" | "jsonc" | "json5"
+            | "objective-c" => Self::CLike,
+            "python" | "ruby" | "bash" | "shell" | "zsh" | "console" | "powershell" | "pwsh" | "dockerfile" | "makefile"
+            | "properties" => Self::Hash,
+            language => Self::of(&format!(".{language}")),
+        }
+    }
 }
 
 fn is_keyword(word: &str) -> bool {

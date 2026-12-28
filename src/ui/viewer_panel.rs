@@ -1,23 +1,21 @@
 use super::diff_panel::DiffPanel;
+use super::init_dialog::InitDialog;
 use super::layout::is_simple;
 use super::model::{Document, ModelEvent, RepoModel};
+use super::tab_strip::{Behavior, TabStrip};
 use super::theme::*;
-use super::widgets::{Presence, close_button, file_icon, icon, menu_button, path_menus, toolbar};
+use super::widgets::{button, close_button, file_icon, icon, path_menus, toolbar};
 use gpui::{
-    AnyElement, App, AppContext as _, Bounds, ClickEvent, Context, Entity, InteractiveElement as _, IntoElement, MouseButton,
-    ParentElement as _, Pixels, Render, ScrollHandle, StatefulInteractiveElement as _, Styled as _, Window, canvas, div, fill,
-    linear_color_stop, linear_gradient, point, prelude::FluentBuilder as _, px, rgb, rgba, size,
+    AnyElement, App, AppContext as _, ClickEvent, Context, Entity, InteractiveElement as _, IntoElement, MouseButton,
+    ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px, rgb,
 };
+use gpui_component::Disableable as _;
+use gpui_component::button::ButtonVariants as _;
 use gpui_component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
-use gpui_component::popover::Popover;
 use gpui_component::tooltip::Tooltip;
 use mx_git_viewer::git::diff::DiffSource;
 use mx_git_viewer::git::status::FileChange;
 use std::path::PathBuf;
-
-/// Width of the shade that tabs disappear in.
-const SHADE_WIDTH: Pixels = px(28.);
-const SCROLLBAR_HEIGHT: Pixels = px(2.);
 
 /// Background of the application: open files and diffs, one tab each.
 pub struct ViewerPanel {
@@ -28,13 +26,7 @@ pub struct ViewerPanel {
     context: usize,
     /// Tab whose tooltip would cover its menu, until the mouse leaves it.
     quiet: Option<usize>,
-    scroll: ScrollHandle,
-    /// Some tabs are out of sight.
-    is_overflowing: bool,
-    /// The list of tabs out of sight is open.
-    is_listing: bool,
-    /// Mouse over the bar of tabs.
-    presence: Presence,
+    strip: TabStrip<Self>,
 }
 
 impl ViewerPanel {
@@ -45,16 +37,25 @@ impl ViewerPanel {
             active: 0,
             context: 0,
             quiet: None,
-            scroll: ScrollHandle::new(),
-            is_overflowing: false,
-            is_listing: false,
-            presence: Presence::default(),
+            strip: TabStrip::new(Behavior {
+                id: "file-tabs",
+                background: ISLAND,
+                strip: |panel| &mut panel.strip,
+                describe: Self::describe_tab,
+                activate: |panel, index, _, cx| panel.activate(index, cx),
+            }),
         }
     }
 
     /// Path of the document on screen, from the root of the repository.
     pub fn path(&self, cx: &App) -> Option<String> {
         self.tabs.get(self.active).map(|tab| tab.read(cx).document.path().to_owned())
+    }
+
+    /// Documents of the tabs, the one on screen last.
+    pub fn documents(&self, cx: &App) -> Vec<Document> {
+        let others = self.tabs.iter().enumerate().filter(|(index, _)| *index != self.active).map(|(_, tab)| tab);
+        others.chain(self.tabs.get(self.active)).map(|tab| tab.read(cx).document.clone()).collect()
     }
 
     pub fn is_loading(&self, cx: &App) -> bool {
@@ -80,13 +81,13 @@ impl ViewerPanel {
             self.tabs.insert(position, tab);
             position
         });
-        self.scroll.scroll_to_item(self.active);
+        self.strip.show(self.active);
         self.sync(cx);
     }
 
     fn activate(&mut self, index: usize, cx: &mut Context<Self>) {
         self.active = index;
-        self.scroll.scroll_to_item(index);
+        self.strip.show(index);
         self.sync(cx);
     }
 
@@ -118,6 +119,7 @@ impl ViewerPanel {
         let model: Entity<RepoModel> = viewer.model.clone();
         let state: &RepoModel = model.read(cx);
         let path: String = document.path().to_owned();
+        let is_repository: bool = state.is_repository();
         let workdir: PathBuf = state.workdir.clone();
         let change: Option<FileChange> = state.change_of(&path).cloned();
         let has_file: bool = workdir.join(&path).is_file();
@@ -149,140 +151,8 @@ impl ViewerPanel {
             .item(entry("Close others", |panel, cx| panel.close_all(Some(panel.context), cx)).disabled(is_only))
             .item(entry("Close all", |panel, cx| panel.close_all(None, cx)))
             .separator()
-            .item(other)
-            .item(history)
-            .separator();
+            .when(is_repository, |menu| menu.item(other).item(history).separator());
         path_menus(menu, workdir, vec![path], window, cx)
-    }
-
-    /// Tabs cut off on the left and on the right of the bar.
-    fn hidden_tabs(&self) -> [Vec<usize>; 2] {
-        let area: Bounds<Pixels> = self.scroll.bounds();
-        let offset: Pixels = self.scroll.offset().x;
-        let bounds = |index: &usize| self.scroll.bounds_for_item(*index);
-        let is_left = |index: &usize| bounds(index).is_some_and(|tab| tab.left() + offset < area.left() - px(1.));
-        let is_right = |index: &usize| bounds(index).is_some_and(|tab| tab.right() + offset > area.right() + px(1.));
-        let left: Vec<usize> = (0..self.tabs.len()).filter(is_left).collect();
-        let right: Vec<usize> = (0..self.tabs.len()).filter(|index| is_right(index) && !is_left(index)).collect();
-        [left, right]
-    }
-
-    fn render_hidden_tabs(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let panel: Entity<Self> = cx.entity();
-        Popover::new("hidden-tabs-list")
-            .trigger(menu_button("hidden-tabs", icon("chevron-down", px(15.), rgb(TEXT))).tooltip("Show hidden tabs"))
-            .anchor(gpui::Anchor::TopRight)
-            .open(self.is_listing)
-            .on_open_change(cx.listener(|this, is_open: &bool, _, cx| {
-                this.is_listing = *is_open;
-                cx.notify();
-            }))
-            .p(px(6.))
-            // made again on every frame, so that it follows the bar while it scrolls
-            .content(move |_, _, cx| panel.update(cx, |panel, cx| panel.render_hidden_list(cx)))
-    }
-
-    fn render_hidden_list(&self, cx: &mut Context<Self>) -> AnyElement {
-        let [left, right] = self.hidden_tabs();
-        let has_both: bool = !left.is_empty() && !right.is_empty();
-        let mut row = |index: usize| {
-            let document: Document = self.tabs[index].read(cx).document.clone();
-            div()
-                .id(("hidden-tab", index))
-                .flex()
-                .flex_none()
-                .items_center()
-                .h(CONTROL_HEIGHT)
-                .px(px(8.))
-                .gap(px(7.))
-                .rounded(px(5.))
-                .hover(|style| style.bg(rgb(CONTROL_HOVER)))
-                .child(glyph_of(&document))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .text_color(self.color_of(&document, cx))
-                        .child(document.file_name().to_owned()),
-                )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.is_listing = false;
-                    this.activate(index, cx);
-                }))
-                .into_any_element()
-        };
-        let left: Vec<AnyElement> = left.into_iter().map(&mut row).collect();
-        let right: Vec<AnyElement> = right.into_iter().map(&mut row).collect();
-        div()
-            .id("hidden-list")
-            .flex()
-            .flex_col()
-            .w(px(280.))
-            .max_h(px(420.))
-            .overflow_y_scroll()
-            .children(left)
-            .when(has_both, |list| list.child(div().flex_none().h(px(1.)).my(px(5.)).bg(rgb(CONTROL_BORDER))))
-            .children(right)
-            .into_any_element()
-    }
-
-    /// Thin bar above the tabs, telling where the ones on screen are.
-    fn render_scrollbar(&self) -> gpui::Div {
-        let scroll: ScrollHandle = self.scroll.clone();
-        let bar = canvas(
-            |_, _, _| (),
-            move |bounds, (), window, _| {
-                let (limit, hidden): (Pixels, Pixels) = (scroll.max_offset().x, -scroll.offset().x);
-                if limit <= px(0.) { return; }
-                let width: Pixels = bounds.size.width;
-                let factor: f32 = width / (width + limit);
-                let thumb: Bounds<Pixels> = Bounds::new(
-                    point(bounds.left() + hidden * factor, bounds.top()),
-                    size(width * factor, SCROLLBAR_HEIGHT),
-                );
-                window.paint_quad(fill(thumb, rgb(0x4b4d52)));
-            },
-        );
-        div().absolute().inset_0().child(bar.size_full())
-    }
-
-    /// Shades over the ends of the bar.
-    fn render_overflow(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let scroll: ScrollHandle = self.scroll.clone();
-        let measured: ScrollHandle = self.scroll.clone();
-        let (active, was_overflowing): (usize, bool) = (self.active, self.is_overflowing);
-        let panel: gpui::WeakEntity<Self> = cx.weak_entity();
-        canvas(
-            move |_, window, cx| {
-                // sizes are only known once the tabs are laid out
-                let is_overflowing: bool = measured.max_offset().x > px(0.);
-                if is_overflowing == was_overflowing { return; }
-                window.defer(cx, move |_, cx| {
-                    let _ = panel.update(cx, |panel, cx| {
-                        panel.is_overflowing = is_overflowing;
-                        panel.scroll.scroll_to_item(active);
-                        cx.notify();
-                    });
-                });
-            },
-            move |bounds, (), window, _| {
-                let (limit, hidden): (Pixels, Pixels) = (scroll.max_offset().x, -scroll.offset().x);
-                if limit <= px(0.) { return; }
-                let shade = |left: Pixels| Bounds::new(point(left, bounds.top()), size(SHADE_WIDTH, bounds.size.height));
-                let (solid, clear) = (rgb(ISLAND), rgba(ISLAND << 8));
-                if hidden > px(0.) {
-                    let fade = linear_gradient(90., linear_color_stop(solid, 0.), linear_color_stop(clear, 1.));
-                    window.paint_quad(fill(shade(bounds.left()), fade));
-                }
-                if hidden < limit {
-                    let fade = linear_gradient(90., linear_color_stop(clear, 0.), linear_color_stop(solid, 1.));
-                    window.paint_quad(fill(shade(bounds.right() - SHADE_WIDTH), fade));
-                }
-            },
-        )
-        .absolute()
-        .inset_0()
     }
 
     fn color_of(&self, document: &Document, cx: &App) -> gpui::Rgba {
@@ -290,6 +160,22 @@ impl ViewerPanel {
             Document::Diff { source: DiffSource::Commit { .. }, change } => change_color(change.kind),
             _ => self.model.read(cx).change_of(document.path()).map_or(rgb(TEXT), |change| change_color(change.kind)),
         }
+    }
+
+    /// Tab in the list of the ones out of sight.
+    fn describe_tab(&self, index: usize, cx: &App) -> AnyElement {
+        let Some(tab) = self.tabs.get(index) else { return div().into_any_element() };
+        let document: &Document = &tab.read(cx).document;
+        let name: String = document.file_name().to_owned();
+        div()
+            .flex()
+            .flex_1()
+            .min_w_0()
+            .items_center()
+            .gap(px(7.))
+            .child(glyph_of(document))
+            .child(div().flex_1().min_w_0().truncate().text_color(self.color_of(document, cx)).child(name))
+            .into_any_element()
     }
 
     fn render_tab(&self, index: usize, tab: &Entity<DiffPanel>, cx: &mut Context<Self>) -> AnyElement {
@@ -361,6 +247,39 @@ fn glyph_of(document: &Document) -> AnyElement {
     }
 }
 
+/// Page of a plain folder: everything else needs a repository.
+fn render_folder(model: &Entity<RepoModel>, cx: &App) -> gpui::Div {
+    let text = |text: &'static str| div().text_color(rgb(TEXT_DIM)).child(text);
+    let is_idle: bool = model.read(cx).busy.is_none();
+    let model: Entity<RepoModel> = model.clone();
+    div()
+        .flex()
+        .flex_col()
+        .size_full()
+        .overflow_hidden()
+        .items_center()
+        .justify_center()
+        .gap(px(8.))
+        .child(icon("folder-git-2", px(40.), rgb(TEXT_FAINT)))
+        .child(
+            div()
+                .pt(px(8.))
+                .text_size(px(16.))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .child("This folder is not a repository yet"),
+        )
+        .child(text("Its files can be read here. With a repository, you also get"))
+        .child(text("their history, their changes, branches and remotes."))
+        .child(
+            div().pt(px(12.)).child(
+                button("create-from-page", "Create repository")
+                    .primary()
+                    .disabled(!is_idle)
+                    .on_click(move |_, window, cx| InitDialog::open(model.clone(), window, cx)),
+            ),
+        )
+}
+
 fn render_empty(is_simple: bool) -> gpui::Div {
     let shortcut = |label: &'static str, keys: &'static str| {
         div()
@@ -392,38 +311,28 @@ fn render_empty(is_simple: bool) -> gpui::Div {
 impl Render for ViewerPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let view: gpui::Div = div().flex().flex_col().size_full();
-        let Some(active) = self.tabs.get(self.active).cloned() else { return view.child(render_empty(is_simple(cx))) };
+        let Some(active) = self.tabs.get(self.active).cloned() else {
+            return view.child(match self.model.read(cx).is_repository() {
+                true => render_empty(is_simple(cx)),
+                false => render_folder(&self.model, cx),
+            });
+        };
         let views: AnyElement = active.update(cx, |tab, cx| tab.render_views(cx).into_any_element());
         let tabs: Vec<AnyElement> =
             self.tabs.iter().enumerate().map(|(index, tab)| self.render_tab(index, tab, cx)).collect();
         let panel: Entity<Self> = cx.entity();
         view.child(
             toolbar()
-                .relative()
                 .overflow_hidden()
-                .child(self.presence.watch(cx.weak_entity(), |this: &mut Self| &mut this.presence))
                 .child(
-                    div()
-                        .relative()
+                    self.strip
+                        .render(tabs, self.active, window, cx)
+                        .id("file-strip")
                         .flex_1()
                         .min_w(px(120.))
-                        .h_full()
-                        .child(
-                            div()
-                                .id("file-tabs")
-                                .flex()
-                                .size_full()
-                                .items_center()
-                                .gap(px(4.))
-                                .overflow_x_scroll()
-                                .track_scroll(&self.scroll)
-                                .children(tabs)
-                                .context_menu(move |menu, window, cx| Self::tab_menu(menu, &panel, window, cx)),
-                        )
-                        .child(self.render_overflow(cx))
-                        .children(self.presence.reveal(self.render_scrollbar(), window)),
+                        .context_menu(move |menu, window, cx| Self::tab_menu(menu, &panel, window, cx)),
                 )
-                .when(self.is_overflowing, |bar| bar.child(self.render_hidden_tabs(cx)))
+                .children(self.strip.render_hidden_tabs(self.tabs.len(), cx))
                 .child(views),
         )
         .child(div().flex_1().min_h_0().child(active))

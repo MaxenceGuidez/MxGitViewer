@@ -11,6 +11,7 @@ avif-parse = "2.1.0"
 futures = "0.3.34"
 gix = { version = "0.91.0", default-features = false, features = ["sha1", "revision", "blob-diff", "max-performance"] }
 gpui = "=0.3.0"
+gpui-base = "=1.2.0"
 gpui-component = "=1.2.0"
 gpui-kit-assets = "=1.2.0"
 gpui_platform = "=0.3.0"

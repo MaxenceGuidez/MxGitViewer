@@ -11,6 +11,8 @@ windows, without opening a project in an IDE.
 - Side-by-side diff with syntax highlighting and word-level changes
 - Images of about any format, in files and before and after a change: PNG, JPEG, GIF, WebP, AVIF, JPEG XL, SVG, TIFF, PSD,
   DDS, EXR and more, animated ones included. HEIC and the raw files of cameras use the codecs installed in Windows
+- Markdown files as formatted pages, with their images, their tables and links that open the files they lead to. One
+  button goes back to the source, and a diff can show both versions of the page
 - Commit of whole files, blocks of changes or single lines
 - Changelists that can be dragged in any order, commit and push, rollback and stash
 - Files of the working directory, as a tree or a flat list, colored by Git status, with or without the hidden ones
@@ -30,6 +32,7 @@ windows, without opening a project in an IDE.
 - Settings with the versions of Git for Windows: what is installed, what is new, release notes and installation
 - Settings that go back to defaults, or an application that starts over from nothing, in one click
 - Several repositories in tabs, opened or cloned, refreshed automatically when files change
+- Folders that are not repositories open too, and become one from the application
 - Panels placed like in JetBrains IDEs: drag the button of a panel to the top left, the bottom left or the top right.
   Each place shows one panel at a time, and every border can be dragged
 
@@ -55,6 +58,18 @@ windows, without opening a project in an IDE.
 roll back and switch branches. Everything else comes back as it was with the complete interface. Hidden files are not
 listed until asked for with the eye of the **Files** panel. A filter of the history that was on stays visible, so that it
 can be cleared.
+
+## Folders without a repository
+
+Any folder can be opened. Without a repository, only its files show. **Create repository** asks for a branch and an
+optional remote, suggests a `.gitignore` made for what the folder holds, and can commit every file right away. A folder
+opened here also notices when a repository is created in it by something else.
+
+## What is written in a repository
+
+Nothing that Git can see: the application keeps its data in `.git/mx-git-viewer`, so there is nothing to ignore. A
+plain folder stays untouched. Only two files can change outside of `.git`, on request: `.gitignore`, from a menu or when a
+repository is created, and the `.idea/workspace.xml` of a JetBrains IDE when there is one and its changelists are edited.
 
 ## Commit a part of a file
 
@@ -83,7 +98,7 @@ Requires Rust 1.101 or later, the Visual Studio C++ build tools and Git for Wind
 cargo build --release
 ```
 
-The application is `target\release\mx-git-viewer.exe`. It takes an optional repository path.
+The application is `target\release\mx-git-viewer.exe`. It takes an optional folder.
 
 ## Changelists and running IDEs
 

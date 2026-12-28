@@ -1,10 +1,12 @@
 use super::branch_picker::BranchPicker;
 use super::clone_dialog::CloneDialog;
 use super::git_updates::GitUpdates;
+use super::init_dialog::InitDialog;
 use super::layout::{SharedLayout, appearance, chosen_layout, is_simple, update_appearance, update_layout};
-use super::model::RepoModel;
+use super::model::{Document, ModelEvent, RepoModel};
 use super::repo_view::RepoView;
 use super::settings_dialog::{SettingsDialog, notice_dot};
+use super::tab_strip::{Behavior, TabStrip};
 use super::theme::*;
 use super::widgets::{button, close_button, dragged_label, icon, icon_button, menu_button, notify};
 use anyhow::Result;
@@ -17,6 +19,7 @@ use gpui_component::button::ButtonVariants as _;
 use gpui_component::popover::Popover;
 use gpui_component::tooltip::Tooltip;
 use gpui_component::TitleBar;
+use mx_git_viewer::git::refs::Head;
 use mx_git_viewer::settings::{ActionsPlace, Appearance, Layout, RepositorySwitcher, Settings};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -35,13 +38,13 @@ struct Tab {
     name: SharedString,
     /// Opened on first display, so that startup only loads one repository.
     view: Option<Entity<RepoView>>,
-    observer: Option<Subscription>,
+    observers: Vec<Subscription>,
 }
 
 impl Tab {
     fn new(path: PathBuf) -> Self {
         let name: SharedString = repository_name(&path);
-        Self { path, name, view: None, observer: None }
+        Self { path, name, view: None, observers: Vec::new() }
     }
 }
 
@@ -57,6 +60,7 @@ pub struct Workspace {
     /// Open while it exists.
     branch_picker: Option<(Entity<BranchPicker>, Subscription)>,
     is_repository_menu_open: bool,
+    strip: TabStrip<Self>,
     save_task: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
@@ -96,6 +100,13 @@ impl Workspace {
             updates,
             branch_picker: None,
             is_repository_menu_open: false,
+            strip: TabStrip::new(Behavior {
+                id: "repository-tabs",
+                background: WINDOW,
+                strip: |workspace| &mut workspace.strip,
+                describe: Self::describe_tab,
+                activate: Self::activate,
+            }),
             save_task: None,
             _subscriptions: subscriptions,
         };
@@ -171,16 +182,27 @@ impl Workspace {
                 Ok(model) => {
                     tab.name = model.read(cx).name.clone();
                     tab.path = model.read(cx).workdir.clone();
-                    tab.observer = Some(cx.observe(&model, |_, _, cx| cx.notify()));
+                    tab.observers = vec![
+                        cx.observe(&model, |_, _, cx| cx.notify()),
+                        cx.subscribe_in(&model, window, |this, model, event, window, cx| {
+                            if matches!(event, ModelEvent::BecameRepository) {
+                                this.reopen(model, window, cx);
+                            }
+                        }),
+                    ];
+                    let is_repository: bool = model.read(cx).is_repository();
                     tab.view = Some(cx.new(|cx| RepoView::new(model, window, cx)));
-                    self.settings.remember(&self.tabs[index].path);
+                    if is_repository {
+                        self.settings.remember(&self.tabs[index].path);
+                    }
                 }
                 Err(error) => failure = Some(error),
             }
             if let Some(error) = failure {
                 self.tabs.remove(index);
                 self.active = index.saturating_sub(1);
-                notify(format!("{error:#}"), true, window, cx);
+                // at startup, the window cannot show anything yet
+                window.defer(cx, move |window, cx| notify(format!("{error:#}"), true, window, cx));
             }
         }
         if let Some(tab) = self.tabs.get(self.active) {
@@ -194,8 +216,23 @@ impl Workspace {
         if let Some(view) = self.active_view() {
             view.focus_handle(cx).focus(window, cx);
         }
+        self.strip.show(self.active);
         self.remember_tabs();
         cx.notify();
+    }
+
+    /// Gives a folder that became a repository everything that comes with it.
+    fn reopen(&mut self, model: &Entity<RepoModel>, window: &mut Window, cx: &mut Context<Self>) {
+        let is_of_model = |tab: &Tab| tab.view.as_ref().is_some_and(|view| view.read(cx).model == *model);
+        let Some(index) = self.tabs.iter().position(is_of_model) else { return };
+        let documents: Vec<Document> =
+            self.tabs[index].view.take().map_or_else(Vec::new, |view| view.read(cx).documents(cx));
+        // the others are opened once they are shown
+        if index != self.active { return; }
+        self.activate(index, window, cx);
+        if let Some(view) = self.active_view().cloned() {
+            view.update(cx, |view, cx| view.open_documents(documents, cx));
+        }
     }
 
     pub fn open(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
@@ -250,7 +287,7 @@ impl Workspace {
             files: false,
             directories: true,
             multiple: true,
-            prompt: Some("Open repository".into()),
+            prompt: Some("Open folder".into()),
         };
         let answer = cx.prompt_for_paths(options);
         cx.spawn_in(window, async move |this, cx| {
@@ -262,6 +299,12 @@ impl Workspace {
             });
         })
         .detach();
+    }
+
+    /// Tab in the list of the ones out of sight.
+    fn describe_tab(&self, index: usize, _: &App) -> AnyElement {
+        let Some(tab) = self.tabs.get(index) else { return div().into_any_element() };
+        div().flex_1().min_w_0().truncate().child(tab.name.clone()).into_any_element()
     }
 
     fn render_tab(&self, index: usize, tab: &Tab, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -282,7 +325,7 @@ impl Workspace {
             .when(is_active, |tab| tab.bg(rgb(0x3b3e44)))
             .when(!is_active, |tab| tab.text_color(rgb(TEXT_DIM)).hover(|style| style.bg(rgb(0x313338))))
             .tooltip(move |window, cx| Tooltip::new(path.clone()).build(window, cx))
-            .child(tab.name.clone())
+            .child(div().max_w(px(240.)).truncate().child(tab.name.clone()))
             .child(
                 close_button(("close-tab", index))
                     .when(!is_active, |close| close.invisible().group_hover("tab", |style| style.visible()))
@@ -327,7 +370,7 @@ impl Workspace {
         let workspace: Entity<Self> = cx.entity();
         let label: AnyElement = if has_list {
             let name: SharedString =
-                self.tabs.get(self.active).map_or_else(|| "Open a repository".into(), |tab| tab.name.clone());
+                self.tabs.get(self.active).map_or_else(|| "Open a folder".into(), |tab| tab.name.clone());
             div()
                 .flex()
                 .items_center()
@@ -417,7 +460,7 @@ impl Workspace {
             .w(px(if has_list { 460. } else { 220. }))
             .max_h(px(560.))
             .overflow_y_scroll()
-            .child(action(0, "folder-open", "Open repository", Self::browse))
+            .child(action(0, "folder-open", "Open folder", Self::browse))
             .child(action(1, "folder-down", "Clone repository", Self::clone_repository))
             .when(has_list, |list| {
                 list.child(div().flex_none().h(px(1.)).my(px(5.)).bg(rgb(CONTROL_BORDER))).children(open)
@@ -428,7 +471,18 @@ impl Workspace {
     fn render_actions(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let model: Entity<RepoModel> = self.active_view()?.read(cx).model.clone();
         let state: &RepoModel = model.read(cx);
-        let branch: String = state.snapshot.refs.current_branch().map_or_else(|| "detached".to_owned(), str::to_owned);
+        if !state.is_repository() {
+            let is_idle: bool = state.busy.is_none();
+            let create: Stateful<Div> = title_button("Create repository", "folder-git-2", 0, is_idle)
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .when(is_idle, |button| button.on_click(move |_, window, cx| InitDialog::open(model.clone(), window, cx)));
+            return Some(create.flex_none().into_any_element());
+        }
+        let branch: String = match &state.snapshot.refs.head {
+            Head::Unknown => String::new(),
+            Head::Branch(name) => name.clone(),
+            Head::Detached(_) => "detached".to_owned(),
+        };
         let (ahead, behind) = (state.status.ahead, state.status.behind);
         let is_idle: bool = state.busy.is_none();
         let action = |name: &'static str, glyph: &str, count: u32, tooltip: &'static str, run: fn(&mut RepoModel, &mut Context<RepoModel>)| {
@@ -515,7 +569,7 @@ impl Workspace {
             .when(notice.is_some(), |button| button.child(notice_dot().absolute().top(px(3.)).right(px(3.))))
     }
 
-    fn render_title_bar(&self, cx: &mut Context<Self>) -> Div {
+    fn render_title_bar(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         let repositories: Div = div().flex().min_w_0().items_center().gap(px(4.));
         let repositories: Div = match appearance(cx).repository_switcher {
             // the page in the middle offers everything there is to do
@@ -529,7 +583,11 @@ impl Workspace {
                     .map(|(index, tab)| self.render_tab(index, tab, cx).into_any_element())
                     .collect();
                 repositories
-                    .child(div().flex().min_w_0().overflow_hidden().gap(px(4.)).children(tabs))
+                    .h_full()
+                    .child(self.strip.render(tabs, self.active, window, cx))
+                    .children(self.strip.render_hidden_tabs(self.tabs.len(), cx).map(|button| {
+                        div().flex_none().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).child(button)
+                    }))
                     .child(self.render_repository_menu(false, cx))
             }
         };
@@ -538,7 +596,7 @@ impl Workspace {
         match appearance(cx).actions_place {
             ActionsPlace::Right => bar
                 .child(repositories)
-                .child(div().flex_1())
+                .child(div().flex_1().min_w(px(48.)))
                 .children(actions)
                 .child(self.render_settings(cx)),
             // equal sides, once the window buttons are counted
@@ -564,7 +622,7 @@ impl Workspace {
                     .flex()
                     .gap(px(8.))
                     .child(
-                        button("browse", "Open repository")
+                        button("browse", "Open folder")
                             .primary()
                             .on_click(cx.listener(|this, _, window, cx| this.browse(window, cx))),
                     )
@@ -632,8 +690,8 @@ fn title_button(name: &'static str, glyph: &str, count: u32, is_enabled: bool) -
 }
 
 impl Render for Workspace {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let bar: Div = self.render_title_bar(cx);
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let bar: Div = self.render_title_bar(window, cx);
         let content: AnyElement = match self.active_view() {
             Some(view) => view.clone().into_any_element(),
             None => self.render_welcome(cx).into_any_element(),
