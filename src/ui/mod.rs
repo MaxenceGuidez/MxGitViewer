@@ -1,5 +1,6 @@
 mod assets;
 mod branches_panel;
+mod clone_dialog;
 mod commit_panel;
 mod details_panel;
 mod diff_panel;
@@ -8,13 +9,16 @@ mod git_updates;
 mod graph_view;
 mod highlight;
 mod inclusion;
+mod layout;
 mod log_panel;
 mod model;
 mod prompt;
 mod repo_view;
+mod settings_dialog;
 mod theme;
 mod time;
 mod tree;
+mod viewer_panel;
 mod widgets;
 mod workspace;
 
@@ -30,6 +34,7 @@ pub fn run(requested: Option<PathBuf>) {
         if let Err(error) = theme::install(cx) {
             eprintln!("Cannot load fonts: {error:#}");
         }
+        cx.set_global(layout::SharedLayout(settings.layout.clone()));
         let bounds: Bounds<gpui::Pixels> = match settings.window {
             Some([x, y, width, height]) => Bounds::new(point(px(x), px(y)), size(px(width), px(height))),
             None => Bounds::centered(None, size(px(1500.), px(900.)), cx),

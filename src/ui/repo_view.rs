@@ -1,28 +1,28 @@
 use super::branches_panel::BranchesPanel;
 use super::commit_panel::CommitPanel;
 use super::details_panel::DetailsPanel;
-use super::diff_panel::DiffPanel;
 use super::files_panel::FilesPanel;
-use super::log_panel::{BranchesToggled, LogPanel};
-use super::model::{Document, ModelEvent, RepoModel};
+use super::layout::{self, Divider, DraggedDivider, GAP, Resize, SharedLayout, layout, update_layout};
+use super::log_panel::LogPanel;
+use super::model::{ModelEvent, RepoModel};
 use super::theme::*;
-use super::widgets::{empty_state, file_icon, icon};
+use super::viewer_panel::ViewerPanel;
+use super::widgets::{dragged_label, empty_state, icon, panel_header};
 use gpui::{
-    AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable, InteractiveElement as _, IntoElement, KeyDownEvent,
-    ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div,
-    prelude::FluentBuilder as _, px, rgb,
+    AnyElement, App, AppContext as _, Context, Div, DragMoveEvent, Entity, FocusHandle, Focusable, InteractiveElement as _,
+    IntoElement, KeyDownEvent, ParentElement as _, Pixels, Render, Size, StatefulInteractiveElement as _, Styled as _,
+    Subscription, Window, div, prelude::FluentBuilder as _, px, relative, rgb,
 };
+use gpui_component::WindowExt as _;
 use gpui_component::notification::Notification;
 use gpui_component::tooltip::Tooltip;
-use gpui_component::{WindowExt as _, h_resizable, resizable_panel};
+use mx_git_viewer::settings::{Layout, Panel};
 
-/// Panels that the left bar shows and hides. Files and changes share the same place.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Panel {
-    Files,
-    Changes,
-    History,
-}
+const RAIL_WIDTH: f32 = 44.;
+const TITLE_BAR_HEIGHT: f32 = 40.;
+
+#[derive(Clone, Copy)]
+struct DraggedPanel(Panel);
 
 pub struct RepoView {
     pub model: Entity<RepoModel>,
@@ -31,21 +31,21 @@ pub struct RepoView {
     details: Entity<DetailsPanel>,
     commit: Entity<CommitPanel>,
     files: Entity<FilesPanel>,
-    viewer: Option<Entity<DiffPanel>>,
-    is_viewer_shown: bool,
-    side: Option<Panel>,
-    has_history: bool,
+    viewer: Entity<ViewerPanel>,
+    resize: Option<Resize>,
     focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
 
 impl RepoView {
     pub fn new(model: Entity<RepoModel>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let log: Entity<LogPanel> = cx.new(|cx| LogPanel::new(model.clone(), window, cx));
         let subscriptions: Vec<Subscription> = vec![
             cx.subscribe_in(&model, window, |this, _, event, window, cx| match event {
-                ModelEvent::Open(document) => this.open(document.clone(), cx),
-                ModelEvent::Reveal => this.show_history(cx),
+                ModelEvent::Open(document) => {
+                    this.viewer.update(cx, |viewer, cx| viewer.open(document.clone(), cx));
+                    update_layout(cx, |layout| layout.set_open(Panel::Viewer, true));
+                }
+                ModelEvent::Reveal => update_layout(cx, |layout| layout.set_open(Panel::History, true)),
                 ModelEvent::Notice { message, is_error } => {
                     let notification: Notification = if *is_error {
                         Notification::error(message.clone())
@@ -56,96 +56,63 @@ impl RepoView {
                 }
                 _ => {}
             }),
-            cx.subscribe(&log, |_, _, _: &BranchesToggled, cx| cx.notify()),
+            cx.observe_global::<SharedLayout>(Self::follow_layout),
         ];
-        Self {
-            log,
+        let mut view: Self = Self {
+            log: cx.new(|cx| LogPanel::new(model.clone(), window, cx)),
             branches: cx.new(|cx| BranchesPanel::new(model.clone(), window, cx)),
             details: cx.new(|cx| DetailsPanel::new(model.clone(), cx)),
             commit: cx.new(|cx| CommitPanel::new(model.clone(), window, cx)),
             files: cx.new(|cx| FilesPanel::new(model.clone(), cx)),
+            viewer: cx.new(|_| ViewerPanel::new(model.clone())),
             model,
-            viewer: None,
-            is_viewer_shown: false,
-            side: Some(Panel::Changes),
-            has_history: true,
+            resize: None,
             focus: cx.focus_handle(),
             _subscriptions: subscriptions,
-        }
+        };
+        view.follow_layout(cx);
+        view
     }
 
-    fn open(&mut self, document: Document, cx: &mut Context<Self>) {
-        let path: String = document.path().to_owned();
-        self.files.update(cx, |files, cx| files.set_current(Some(path), cx));
-        match &self.viewer {
-            Some(viewer) => viewer.update(cx, |viewer, cx| viewer.show(document, cx)),
-            None => {
-                let model: Entity<RepoModel> = self.model.clone();
-                self.viewer = Some(cx.new(|cx| DiffPanel::new(model, document, cx)));
-            }
-        }
-        self.is_viewer_shown = true;
-        cx.notify();
-    }
-
-    fn close_viewer(&mut self, cx: &mut Context<Self>) {
-        self.viewer = None;
-        self.is_viewer_shown = false;
-        self.files.update(cx, |files, cx| files.set_current(None, cx));
-        cx.notify();
-    }
-
-    fn show_history(&mut self, cx: &mut Context<Self>) {
-        self.has_history = true;
-        self.is_viewer_shown = false;
-        cx.notify();
-    }
-
-    fn toggle(&mut self, panel: Panel, cx: &mut Context<Self>) {
-        match panel {
-            Panel::Files | Panel::Changes => {
-                self.side = (self.side != Some(panel)).then_some(panel);
-                let has_files: bool = self.side == Some(Panel::Files);
-                self.files.update(cx, |files, cx| files.set_visible(has_files, cx));
-            }
-            // behind a file, the button brings the history forward
-            Panel::History if self.has_history && self.is_viewer_shown => self.is_viewer_shown = false,
-            Panel::History => {
-                self.has_history = !self.has_history;
-                self.is_viewer_shown = !self.has_history && self.viewer.is_some();
-            }
-        }
+    fn follow_layout(&mut self, cx: &mut Context<Self>) {
+        let (has_files, has_viewer): (bool, bool) =
+            (layout(cx).is_open(Panel::Files), layout(cx).is_open(Panel::Viewer));
+        self.files.update(cx, |files, cx| files.set_visible(has_files, cx));
+        self.viewer.update(cx, |viewer, cx| viewer.set_visible(has_viewer, cx));
         cx.notify();
     }
 
     fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let keystroke: &gpui::Keystroke = &event.keystroke;
         let is_alt: bool = keystroke.modifiers.alt && !keystroke.modifiers.control;
+        let is_secondary: bool = keystroke.modifiers.secondary(cx);
         match keystroke.key.as_str() {
-            "f" if keystroke.modifiers.secondary(cx) => {
-                self.show_history(cx);
+            "f" if is_secondary => {
+                update_layout(cx, |layout| layout.set_open(Panel::History, true));
                 self.log.update(cx, |log, cx| log.focus_search(window, cx));
             }
+            "w" if is_secondary => self.viewer.update(cx, |viewer, cx| viewer.close_active(cx)),
             // digits need shift on an AZERTY keyboard
-            "1" | "&" if is_alt => self.toggle(Panel::Files, cx),
-            "0" | "à" if is_alt => self.toggle(Panel::Changes, cx),
-            "9" | "ç" if is_alt => self.toggle(Panel::History, cx),
+            "1" | "&" if is_alt => toggle(Panel::Files, cx),
+            "2" | "é" if is_alt => toggle(Panel::Viewer, cx),
+            "0" | "à" if is_alt => toggle(Panel::Changes, cx),
+            "9" | "ç" if is_alt => toggle(Panel::History, cx),
             "f5" => self.model.update(cx, |model, cx| model.refresh(cx)),
-            "escape" if self.is_viewer_shown && self.has_history => self.is_viewer_shown = false,
             _ => return,
         }
         cx.stop_propagation();
         cx.notify();
     }
 
-    fn rail_button(&self, panel: Panel, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let (glyph, tooltip, is_on): (&str, &'static str, bool) = match panel {
-            Panel::Files => ("folder", "Files (Alt+1)", self.side == Some(panel)),
-            Panel::Changes => ("git-commit-horizontal", "Changes (Alt+0)", self.side == Some(panel)),
-            Panel::History => ("git-graph", "History (Alt+9)", self.has_history),
+    fn rail_button(&self, panel: Panel, is_on: bool) -> impl IntoElement + use<> {
+        let (glyph, name, tooltip): (&str, &'static str, &'static str) = match panel {
+            Panel::Files => ("folder", "Files", "Files (Alt+1)"),
+            Panel::Changes => ("git-commit-horizontal", "Changes", "Changes (Alt+0)"),
+            Panel::History => ("git-graph", "History", "History (Alt+9)"),
+            Panel::Viewer => ("file-code", "Viewer", "Viewer (Alt+2)"),
         };
         div()
-            .id(tooltip)
+            .id(name)
             .flex()
             .size(px(32.))
             .items_center()
@@ -155,91 +122,112 @@ impl RepoView {
             .when(!is_on, |button| button.hover(|style| style.bg(rgb(CONTROL_HOVER))))
             .tooltip(move |window, cx| Tooltip::new(tooltip).build(window, cx))
             .child(icon(glyph, px(18.), rgb(if is_on { 0xffffff } else { TEXT })))
-            .on_click(cx.listener(move |this, _, _, cx| this.toggle(panel, cx)))
+            .on_click(move |_, _, cx| toggle(panel, cx))
+            .on_drag(DraggedPanel(panel), move |_, _, _, cx| cx.new(|_| dragged_label(name)))
+            .drag_over::<DraggedPanel>(|style, _, _, _| style.bg(rgb(SELECTION)))
+            .on_drop(move |moved: &DraggedPanel, _, cx| {
+                let moved: Panel = moved.0;
+                update_layout(cx, |layout| layout.move_panel(moved, panel));
+            })
     }
 
-    fn render_tabs(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let tab = |id: &'static str, is_active: bool| {
-            div()
-                .id(id)
-                .flex()
-                .items_center()
-                .gap(px(6.))
-                .h(CONTROL_HEIGHT)
-                .px(px(10.))
-                .rounded(CONTROL_RADIUS)
-                .border_1()
-                .map(|tab| {
-                    if is_active {
-                        tab.bg(rgb(TAB_ACTIVE)).border_color(rgb(0x35538f))
-                    } else {
-                        tab.border_color(gpui::transparent_black()).hover(|style| style.bg(rgb(0x2b2d30)))
-                    }
-                })
+    fn begin_resize(&mut self, resize: Resize) {
+        self.resize = Some(resize);
+    }
+
+    fn render_history(&self, width: f32, cx: &mut Context<Self>) -> AnyElement {
+        let (branches, details): (f32, f32) = layout::history_widths(layout(cx), width);
+        let column = |width: f32| div().flex_none().h_full().w(px(width)).overflow_hidden();
+        // borders are one pixel wide, what moves them lies over the content
+        let handle = |left: f32, handle: gpui::Stateful<Div>| {
+            div().absolute().top_0().bottom_0().left(px(left - GAP / 2.)).child(handle)
         };
-        let history_tab: Option<AnyElement> = self.has_history.then(|| {
-            tab("history-tab", !self.is_viewer_shown)
-                .child(icon("git-graph", px(14.), rgb(TEXT_DIM)))
-                .child("History")
-                .on_click(cx.listener(|this, _, _, cx| this.show_history(cx)))
-                .into_any_element()
-        });
-        let viewer_tab: Option<AnyElement> = self.viewer.as_ref().map(|viewer| {
-            let document: &Document = &viewer.read(cx).document;
-            tab("viewer-tab", self.is_viewer_shown)
-                .child(file_icon(document.file_name()))
-                .child(div().max_w(px(260.)).truncate().child(document.file_name().to_owned()))
-                .child(
-                    div()
-                        .id("close-viewer")
-                        .rounded(px(3.))
-                        .hover(|style| style.bg(rgb(CONTROL_ACTIVE)))
-                        .child(icon("x", px(13.), rgb(TEXT_DIM)))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            cx.stop_propagation();
-                            this.close_viewer(cx);
-                        })),
-                )
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.is_viewer_shown = true;
-                    cx.notify();
-                }))
-                .into_any_element()
-        });
-        div()
+        let mut content: Div = div()
+            .relative()
             .flex()
-            .flex_none()
-            .items_center()
-            .h(TOOLBAR_HEIGHT)
-            .px(px(6.))
-            .gap(px(6.))
-            .border_b_1()
-            .border_color(rgb(BORDER))
-            .children(history_tab)
-            .children(viewer_tab)
+            .flex_1()
+            .min_h_0()
+            .when(branches > 0., |row| {
+                row.child(column(branches).border_r_1().border_color(rgb(BORDER)).child(self.branches.clone()))
+            })
+            .child(div().flex_1().min_w_0().h_full().child(self.log.clone()))
+            .child(column(details).border_l_1().border_color(rgb(BORDER)).child(self.details.clone()));
+        if branches > 0. {
+            content = content.child(handle(branches, layout::divider(Divider::Branches, branches, cx, Self::begin_resize)));
+        }
+        content = content.child(handle(width - details, layout::divider(Divider::Details, details, cx, Self::begin_resize)));
+        div().flex().flex_col().size_full().child(panel_header("History")).child(content).into_any_element()
     }
 
-    fn render_main(&self, cx: &mut Context<Self>) -> gpui::Div {
-        let content: AnyElement = match &self.viewer {
-            Some(viewer) if self.is_viewer_shown => viewer.clone().into_any_element(),
-            _ if self.has_history => h_resizable("log-layout")
-                .child(
-                    resizable_panel()
-                        .size(px(210.))
-                        .size_range(px(140.)..px(500.))
-                        .visible(self.log.read(cx).has_branches)
-                        .child(self.branches.clone()),
-                )
-                .child(resizable_panel().child(self.log.clone()))
-                .child(resizable_panel().size(px(290.)).size_range(px(200.)..px(700.)).child(self.details.clone()))
-                .into_any_element(),
-            _ => return island().child(empty_state("Select a file, or show the history with Alt+9")),
+    /// History and viewer, one above the other when both are open.
+    fn render_main(&self, panels: &[Panel], width: f32, cx: &mut Context<Self>) -> AnyElement {
+        let share: f32 = layout(cx).history_share;
+        let is_history_first: bool = panels.first() == Some(&Panel::History);
+        let mut stack: Div = div().flex().flex_col().size_full();
+        for (index, panel) in panels.iter().enumerate() {
+            let content: AnyElement = match panel {
+                Panel::History => self.render_history(width, cx),
+                _ => self.viewer.clone().into_any_element(),
+            };
+            if index > 0 {
+                let divider: Divider = Divider::Stack { is_history_first };
+                stack = stack.child(layout::divider(divider, share, cx, Self::begin_resize).flex_none());
+            }
+            let is_sized: bool = index == 0 && panels.len() > 1;
+            let first: f32 = if is_history_first { share } else { 1. - share };
+            stack = stack.child(
+                island()
+                    .when(is_sized, |island| island.flex_none().h(relative(first)))
+                    .when(!is_sized, |island| island.flex_1().min_h_0())
+                    .child(content),
+            );
+        }
+        stack.into_any_element()
+    }
+
+    fn render_panels(&self, available: f32, cx: &mut Context<Self>) -> AnyElement {
+        let shared: Layout = layout(cx).clone();
+        let open: Vec<Panel> = shared.order.iter().copied().filter(|&panel| shared.is_open(panel)).collect();
+        let main: Vec<Panel> = open.iter().copied().filter(|panel| !panel.is_column()).collect();
+        // the history and the viewer stand where the first of them is
+        let slots: Vec<Panel> =
+            open.iter().copied().filter(|panel| panel.is_column() || main.first() == Some(panel)).collect();
+        let Some(last) = slots.last().copied() else {
+            return island().child(empty_state("Open a panel from the bar on the left")).into_any_element();
         };
-        island().child(self.render_tabs(cx)).child(div().flex_1().min_h_0().child(content))
+        let width = layout::column_widths(&shared, available);
+        let flexible: Panel = main.first().copied().unwrap_or(last);
+        let columns: f32 = slots.iter().filter(|&&panel| panel != flexible).map(|&panel| width(panel) + GAP).sum();
+        let mut row: Div = div().flex().size_full();
+        let mut is_after: bool = false;
+        for (index, &panel) in slots.iter().enumerate() {
+            if index > 0 {
+                let resized: Panel = if is_after { panel } else { slots[index - 1] };
+                let divider: Divider = Divider::Column { panel: resized, is_after };
+                row = row.child(layout::divider(divider, width(resized), cx, Self::begin_resize).flex_none());
+            }
+            let content: AnyElement = match panel {
+                Panel::Files => island().child(self.files.clone()).into_any_element(),
+                Panel::Changes => island().child(self.commit.clone()).into_any_element(),
+                _ => self.render_main(&main, available - columns, cx),
+            };
+            let slot: Div = div().h_full().child(content);
+            row = row.child(if panel == flexible {
+                is_after = true;
+                slot.flex_1().min_w_0()
+            } else {
+                slot.flex_none().w(px(width(panel)))
+            });
+        }
+        row.into_any_element()
     }
 }
 
-fn island() -> gpui::Div {
+fn toggle(panel: Panel, cx: &mut App) {
+    update_layout(cx, |layout| layout.set_open(panel, !layout.is_open(panel)));
+}
+
+fn island() -> Div {
     div().flex().flex_col().size_full().overflow_hidden().rounded(px(9.)).bg(rgb(ISLAND))
 }
 
@@ -250,41 +238,30 @@ impl Focusable for RepoView {
 }
 
 impl Render for RepoView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let side: AnyElement = match self.side {
-            Some(Panel::Files) => self.files.clone().into_any_element(),
-            _ => self.commit.clone().into_any_element(),
-        };
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let viewport: Size<Pixels> = window.viewport_size();
+        let available: f32 = f32::from(viewport.width) - RAIL_WIDTH - GAP;
+        let height: f32 = f32::from(viewport.height) - TITLE_BAR_HEIGHT - GAP;
+        let buttons: Vec<AnyElement> = layout(cx)
+            .order
+            .iter()
+            .map(|&panel| self.rail_button(panel, layout(cx).is_open(panel)).into_any_element())
+            .collect();
         div()
             .flex()
             .size_full()
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key))
+            .on_drag_move(cx.listener(move |this, event: &DragMoveEvent<DraggedDivider>, _, cx| {
+                if let Some(resize) = this.resize {
+                    resize.follow(event.event.position, height, cx);
+                }
+            }))
             .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_none()
-                    .items_center()
-                    .w(px(44.))
-                    .pt(px(4.))
-                    .gap(px(8.))
-                    .child(self.rail_button(Panel::Files, cx))
-                    .child(self.rail_button(Panel::Changes, cx))
-                    .child(self.rail_button(Panel::History, cx)),
+                div().flex().flex_col().flex_none().items_center().w(px(RAIL_WIDTH)).pt(px(4.)).gap(px(8.)).children(buttons),
             )
             .child(
-                div().flex_1().min_w_0().h_full().pb(px(6.)).pr(px(6.)).child(
-                    h_resizable("main-layout")
-                        .child(
-                            resizable_panel()
-                                .size(px(350.))
-                                .size_range(px(280.)..px(700.))
-                                .visible(self.side.is_some())
-                                .child(div().size_full().pr(px(5.)).child(island().child(side))),
-                        )
-                        .child(resizable_panel().child(self.render_main(cx))),
-                ),
+                div().flex_1().min_w_0().h_full().pb(px(GAP)).pr(px(GAP)).child(self.render_panels(available, cx)),
             )
     }
 }

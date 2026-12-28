@@ -1,7 +1,7 @@
 use super::theme::*;
 use gpui::{
-    AnyElement, Div, ElementId, Entity, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, SharedString,
-    Stateful, StatefulInteractiveElement as _, Styled as _, Svg, div, prelude::FluentBuilder as _, px, rgb, svg,
+    AnyElement, Context, Div, ElementId, Entity, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
+    Render, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Svg, Window, div, prelude::FluentBuilder as _, px, rgb, svg,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Input, InputState};
@@ -56,6 +56,38 @@ pub fn field(state: &Entity<InputState>) -> Input {
 
 pub fn search_field(state: &Entity<InputState>) -> Input {
     field(state).cleanable(true).prefix(icon("search", px(14.), rgb(TEXT_DIM)))
+}
+
+/// Small cross at the end of a tab.
+pub fn close_button(id: impl Into<ElementId>) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex_none()
+        .rounded(px(3.))
+        .hover(|style| style.bg(rgb(0x4b4e55)))
+        .child(icon("x", px(13.), rgb(TEXT_DIM)))
+}
+
+/// What follows the mouse during a drag.
+pub struct DraggedLabel(SharedString);
+
+pub fn dragged_label(text: impl Into<SharedString>) -> DraggedLabel {
+    DraggedLabel(text.into())
+}
+
+impl Render for DraggedLabel {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px(px(8.))
+            .py(px(4.))
+            .rounded(px(5.))
+            .bg(rgb(RAISED))
+            .border_1()
+            .border_color(rgb(ACCENT))
+            .text_size(FONT_SIZE)
+            .text_color(rgb(TEXT))
+            .child(self.0.clone())
+    }
 }
 
 pub fn checkbox(id: impl Into<ElementId>, is_checked: bool, is_partial: bool) -> Stateful<Div> {

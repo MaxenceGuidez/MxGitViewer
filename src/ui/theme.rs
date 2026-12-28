@@ -22,7 +22,6 @@ pub const CONTROL_ACTIVE: u32 = 0x43454a;
 pub const IGNORED: u32 = 0x8f7f4b;
 pub const IN_HEAD: u32 = 0x1d2336;
 pub const IN_HEAD_HOVER: u32 = 0x2d3344;
-pub const TAB_ACTIVE: u32 = 0x233558;
 
 pub const GREEN: u32 = 0x73bd79;
 pub const RED: u32 = 0xe0716c;

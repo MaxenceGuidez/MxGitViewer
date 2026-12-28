@@ -1,11 +1,14 @@
+use super::clone_dialog::CloneDialog;
 use super::git_updates::GitUpdates;
+use super::layout::{SharedLayout, layout};
 use super::model::RepoModel;
 use super::repo_view::RepoView;
+use super::settings_dialog::{SettingsDialog, notice_dot};
 use super::theme::*;
-use super::widgets::{button, icon, menu_button};
+use super::widgets::{button, close_button, dragged_label, icon, icon_button, menu_button};
 use gpui::{
-    AnyElement, AppContext as _, Context, Div, Entity, Focusable as _, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
-    PathPromptOptions, Render, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Subscription,
+    AnyElement, AppContext as _, ClickEvent, Context, Div, Entity, Focusable as _, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
+    PathPromptOptions, Render, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Subscription, Task,
     Window, WindowBounds, div, prelude::FluentBuilder as _, px, rgb,
 };
 use gpui_component::button::ButtonVariants as _;
@@ -15,6 +18,13 @@ use gpui_component::tooltip::Tooltip;
 use gpui_component::{TitleBar, WindowExt as _};
 use mx_git_viewer::settings::Settings;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+const SAVE_DELAY: Duration = Duration::from_millis(500);
+
+/// Position of the project being moved.
+#[derive(Clone, Copy)]
+struct DraggedTab(usize);
 
 struct Tab {
     path: PathBuf,
@@ -37,6 +47,7 @@ pub struct Workspace {
     tabs: Vec<Tab>,
     active: usize,
     updates: Entity<GitUpdates>,
+    save_task: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -45,6 +56,7 @@ impl Workspace {
         let updates: Entity<GitUpdates> = cx.new(GitUpdates::new);
         let subscriptions: Vec<Subscription> = vec![
             cx.observe(&updates, |_, _, cx| cx.notify()),
+            cx.observe_global::<SharedLayout>(Self::keep_layout),
             cx.observe_window_activation(window, |this, window, cx| {
                 let is_active: bool = window.is_window_active();
                 this.set_active_visible(is_active, cx);
@@ -58,12 +70,21 @@ impl Workspace {
         ];
         let tabs: Vec<Tab> = settings.open.iter().filter(|path| path.exists()).cloned().map(Tab::new).collect();
         let active: usize = settings.active.min(tabs.len().saturating_sub(1));
-        let mut workspace: Self = Self { settings, tabs, active, updates, _subscriptions: subscriptions };
+        let mut workspace: Self = Self { settings, tabs, active, updates, save_task: None, _subscriptions: subscriptions };
         match requested {
             Some(path) => workspace.open(&path, window, cx),
             None => workspace.activate(active, window, cx),
         }
         workspace
+    }
+
+    /// Saves the layout once it stops changing.
+    fn keep_layout(&mut self, cx: &mut Context<Self>) {
+        self.settings.layout = layout(cx).clone();
+        self.save_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(SAVE_DELAY).await;
+            let _ = this.update(cx, |this, _| this.remember_tabs());
+        }));
     }
 
     fn save(&mut self, window: &Window) {
@@ -143,6 +164,36 @@ impl Workspace {
         self.activate(active.min(self.tabs.len().saturating_sub(1)), window, cx);
     }
 
+    fn move_tab(&mut self, from: usize, to: usize, cx: &mut Context<Self>) {
+        if from >= self.tabs.len() || to >= self.tabs.len() { return; }
+        let tab: Tab = self.tabs.remove(from);
+        self.tabs.insert(to, tab);
+        self.active = match self.active {
+            active if active == from => to,
+            active if from < active && active <= to => active - 1,
+            active if to <= active && active < from => active + 1,
+            active => active,
+        };
+        self.remember_tabs();
+        cx.notify();
+    }
+
+    fn clone_repository(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // next to the repository used last
+        let parent: PathBuf = self
+            .settings
+            .recent
+            .first()
+            .and_then(|path| path.parent())
+            .map(Path::to_owned)
+            .or_else(std::env::home_dir)
+            .unwrap_or_default();
+        let workspace: Entity<Self> = cx.entity();
+        CloneDialog::open(parent, window, cx, move |path, window, cx| {
+            workspace.update(cx, |workspace, cx| workspace.open(&path, window, cx));
+        });
+    }
+
     fn browse(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let options: PathPromptOptions = PathPromptOptions {
             files: false,
@@ -165,6 +216,7 @@ impl Workspace {
     fn render_tab(&self, index: usize, tab: &Tab, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let is_active: bool = index == self.active;
         let path: SharedString = tab.path.to_string_lossy().into_owned().into();
+        let name: SharedString = tab.name.clone();
         div()
             .id(("tab", index))
             .group("tab")
@@ -181,12 +233,8 @@ impl Workspace {
             .tooltip(move |window, cx| Tooltip::new(path.clone()).build(window, cx))
             .child(tab.name.clone())
             .child(
-                div()
-                    .id(("close-tab", index))
-                    .rounded(px(3.))
+                close_button(("close-tab", index))
                     .when(!is_active, |close| close.invisible().group_hover("tab", |style| style.visible()))
-                    .hover(|style| style.bg(rgb(0x4b4e55)))
-                    .child(icon("x", px(13.), rgb(TEXT_DIM)))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         cx.stop_propagation();
                         this.close(index, window, cx);
@@ -194,6 +242,14 @@ impl Workspace {
             )
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(move |this, _, window, cx| this.activate(index, window, cx)))
+            .on_aux_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                if event.is_middle_click() {
+                    this.close(index, window, cx);
+                }
+            }))
+            .on_drag(DraggedTab(index), move |_, _, _, cx| cx.new(|_| dragged_label(name.clone())))
+            .drag_over::<DraggedTab>(|style, _, _, _| style.bg(rgb(SELECTION)))
+            .on_drop(cx.listener(move |this, moved: &DraggedTab, _, cx| this.move_tab(moved.0, index, cx)))
     }
 
     fn render_open_menu(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -207,9 +263,14 @@ impl Workspace {
             .collect();
         menu_button("open", icon("plus", px(15.), rgb(TEXT))).dropdown_menu(move |menu, _, _| {
             let browse: Entity<Self> = workspace.clone();
-            let menu: PopupMenu = menu.item(PopupMenuItem::new("Open Repository…").on_click(move |_, window, cx| {
-                browse.update(cx, |workspace, cx| workspace.browse(window, cx));
-            }));
+            let clone: Entity<Self> = workspace.clone();
+            let menu: PopupMenu = menu
+                .item(PopupMenuItem::new("Open Repository…").on_click(move |_, window, cx| {
+                    browse.update(cx, |workspace, cx| workspace.browse(window, cx));
+                }))
+                .item(PopupMenuItem::new("Clone Repository…").on_click(move |_, window, cx| {
+                    clone.update(cx, |workspace, cx| workspace.clone_repository(window, cx));
+                }));
             recent.iter().fold(menu.separator(), |menu, path| {
                 let workspace: Entity<Self> = workspace.clone();
                 let path: PathBuf = path.clone();
@@ -239,7 +300,6 @@ impl Workspace {
                 .flex_none()
                 .items_center()
                 .gap(px(4.))
-                .pr(px(10.))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .children(busy.map(|busy| div().pr(px(8.)).text_color(rgb(TEXT_DIM)).child(busy)))
                 .child(
@@ -258,40 +318,23 @@ impl Workspace {
         )
     }
 
-    /// Installed version of Git, lit up when a newer one is out.
-    fn render_git(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let updates: &GitUpdates = self.updates.read(cx);
-        if !updates.has_checked { return None; }
-        let (glyph, label, tooltip): (&str, String, String) = match (updates.installed, updates.available()) {
-            (None, _) => ("download", "Install Git".into(), "Git was not found on this computer".into()),
-            (Some(installed), Some(latest)) => (
-                "circle-arrow-up",
-                format!("Git {latest}"),
-                format!("Git {latest} is available, you have {installed}"),
-            ),
-            (Some(installed), None) => ("circle-check", format!("Git {installed}"), "See the versions of Git".into()),
+    fn render_settings(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let updates: Entity<GitUpdates> = self.updates.clone();
+        let notice: Option<&'static str> = match updates.read(cx) {
+            updates if !updates.needs_attention() => None,
+            updates if updates.installed.is_none() => Some("Settings: Git was not found on this computer"),
+            _ => Some("Settings: a new version of Git is available"),
         };
-        let is_lit: bool = updates.installed.is_none() || updates.available().is_some();
-        let color: u32 = if is_lit { LINK } else { TEXT_DIM };
-        let target: Entity<GitUpdates> = self.updates.clone();
-        let content: AnyElement = div()
-            .id("git-version")
-            .flex()
+        div()
+            .relative()
             .flex_none()
-            .items_center()
-            .gap(px(5.))
-            .h(CONTROL_HEIGHT)
-            .px(px(8.))
-            .rounded(CONTROL_RADIUS)
-            .text_color(rgb(color))
-            .hover(|style| style.bg(rgb(CONTROL_HOVER)))
-            .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
-            .child(icon(glyph, px(14.), rgb(color)))
-            .child(label)
+            .mr(px(6.))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(move |_, window, cx| GitUpdates::open(&target, window, cx))
-            .into_any_element();
-        Some(content)
+            .child(
+                icon_button("settings", "settings", notice.unwrap_or("Settings"), true)
+                    .on_click(move |_, window, cx| SettingsDialog::open(updates.clone(), window, cx)),
+            )
+            .when(notice.is_some(), |button| button.child(notice_dot().absolute().top(px(3.)).right(px(3.))))
     }
 
     fn render_welcome(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -305,9 +348,19 @@ impl Workspace {
             .gap(px(18.))
             .child(div().text_size(px(22.)).font_weight(gpui::FontWeight::SEMIBOLD).child("MxGitViewer"))
             .child(
-                button("browse", "Open Repository…")
-                    .primary()
-                    .on_click(cx.listener(|this, _, window, cx| this.browse(window, cx))),
+                div()
+                    .flex()
+                    .gap(px(8.))
+                    .child(
+                        button("browse", "Open Repository…")
+                            .primary()
+                            .on_click(cx.listener(|this, _, window, cx| this.browse(window, cx))),
+                    )
+                    .child(
+                        button("clone", "Clone Repository…")
+                            .outline()
+                            .on_click(cx.listener(|this, _, window, cx| this.clone_repository(window, cx))),
+                    ),
             )
             .child(div().text_color(rgb(TEXT_FAINT)).child("or drop a folder here"))
             .child(div().flex().flex_col().children(recent.into_iter().enumerate().map(|(index, path)| {
@@ -381,8 +434,8 @@ impl Render for Workspace {
                         .child(div().flex().min_w_0().overflow_hidden().gap(px(4.)).children(tabs))
                         .child(self.render_open_menu(cx))
                         .child(div().flex_1())
-                        .children(self.render_git(cx))
-                        .children(self.render_actions(cx)),
+                        .children(self.render_actions(cx))
+                        .child(self.render_settings(cx)),
                 ),
             )
             .child(div().flex_1().min_h_0().child(content))

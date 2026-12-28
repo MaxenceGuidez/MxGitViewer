@@ -7,15 +7,19 @@ use std::process::{Command, Output, Stdio};
 
 fn command(workdir: &Path) -> Command {
     let mut command: Command = Command::new("git");
+    command.current_dir(workdir);
+    configure(&mut command);
+    hide_console(&mut command);
     command
-        .current_dir(workdir)
+}
+
+pub(super) fn configure(command: &mut Command) {
+    command
         // never block on a console prompt nobody can see
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_EDITOR", "true")
         .env("GIT_MERGE_AUTOEDIT", "no")
         .env("LC_ALL", "C.UTF-8");
-    hide_console(&mut command);
-    command
 }
 
 pub(super) fn hide_console(command: &mut Command) {

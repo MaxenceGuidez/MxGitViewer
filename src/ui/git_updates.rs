@@ -2,13 +2,13 @@ use super::theme::*;
 use super::widgets::{button, empty_state, icon};
 use anyhow::{Context as _, Result};
 use gpui::{
-    AnyElement, App, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Render, ScrollHandle,
+    AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement as _, Render, ScrollHandle,
     SharedString, StatefulInteractiveElement as _, Styled as _, Task, Window, div, prelude::FluentBuilder as _, px, rgb,
 };
-use gpui_component::button::ButtonVariants as _;
+use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::scroll::Scrollbar;
 use gpui_component::text::TextView;
-use gpui_component::{Disableable as _, WindowExt as _};
+use gpui_component::Disableable as _;
 use mx_git_viewer::git::releases::{self, Installer, Release, Version};
 use mx_git_viewer::settings::Settings;
 use std::path::PathBuf;
@@ -17,10 +17,10 @@ use std::time::Duration;
 const FIRST_CHECK: Duration = Duration::from_secs(3);
 const CHECK_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
 
-/// Installed version of Git, and the ones that can replace it.
+/// Settings page about Git: the installed version, and the ones that can replace it.
 pub struct GitUpdates {
     pub installed: Option<Version>,
-    pub has_checked: bool,
+    has_checked: bool,
     releases: Vec<Release>,
     error: Option<SharedString>,
     is_checking: bool,
@@ -62,10 +62,11 @@ impl GitUpdates {
         self.is_checking = true;
         cx.notify();
         let read = cx.background_executor().spawn(async move {
+            let installed: Option<Version> = Version::installed();
             let releases: Result<Vec<Release>> = Settings::directory()
                 .context("There is no folder for the application data")
-                .and_then(|directory| releases::read(&directory.join("git-releases.json"), is_forced));
-            (Version::installed(), releases)
+                .and_then(|directory| releases::read(&directory.join("git-releases.json"), installed, is_forced));
+            (installed, releases)
         });
         cx.spawn(async move |this, cx| {
             let (installed, releases) = read.await;
@@ -92,20 +93,15 @@ impl GitUpdates {
         self.installed.is_none_or(|installed| installed < latest).then_some(latest)
     }
 
-    pub fn open(updates: &Entity<Self>, window: &mut Window, cx: &mut App) {
-        updates.update(cx, |updates, cx| {
-            updates.message = None;
-            updates.selected = None;
-            updates.check(false, cx);
-        });
-        let updates: Entity<Self> = updates.clone();
-        window.open_dialog(cx, move |dialog, _, _| {
-            dialog
-                .title(div().text_size(px(14.)).font_weight(gpui::FontWeight::SEMIBOLD).child("Git for Windows"))
-                .w(px(780.))
-                .bg(rgb(RAISED))
-                .child(updates.clone())
-        });
+    pub fn needs_attention(&self) -> bool {
+        self.has_checked && (self.installed.is_none() || self.available().is_some())
+    }
+
+    /// Starts over from the latest version.
+    pub fn reopen(&mut self, cx: &mut Context<Self>) {
+        self.message = None;
+        self.selected = None;
+        self.check(false, cx);
     }
 
     fn shown(&self) -> Option<&Release> {
@@ -213,7 +209,7 @@ impl GitUpdates {
             (None, Some((version, installer))) => {
                 format!("Download and Install {version} ({} MB)", installer.size / 1_000_000)
             }
-            (None, None) => "No Installer".into(),
+            (None, None) => String::new(),
         };
         let is_disabled: bool = self.download.is_some() || target.is_none() || is_installed;
         div()
@@ -221,8 +217,19 @@ impl GitUpdates {
             .items_center()
             .gap(px(8.))
             .child(
-                button("check-again", if self.is_checking { "Checking…" } else { "Check Again" })
+                Button::new("refresh-versions")
                     .outline()
+                    .h(CONTROL_HEIGHT)
+                    .px(px(12.))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .text_size(FONT_SIZE)
+                            .child(icon("refresh-cw", px(14.), rgb(TEXT)))
+                            .child(if self.is_checking { "Refreshing…" } else { "Refresh" }),
+                    )
                     .disabled(self.is_checking)
                     .on_click(cx.listener(|this, _, _, cx| this.check(true, cx))),
             )
@@ -230,11 +237,16 @@ impl GitUpdates {
             .children(page.map(|page| {
                 button("release-page", "Open Release Page").outline().on_click(move |_, _, cx| cx.open_url(&page))
             }))
-            .child(button("install", label).primary().disabled(is_disabled).on_click(cx.listener(move |this, _, _, cx| {
-                if let Some((version, installer)) = target.clone() {
-                    this.install(version, installer, cx);
-                }
-            })))
+            // older releases have no checksum to verify their installer with
+            .when(target.is_some() || self.download.is_some(), |bar| {
+                bar.child(button("install", label).primary().disabled(is_disabled).on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        if let Some((version, installer)) = target.clone() {
+                            this.install(version, installer, cx);
+                        }
+                    },
+                )))
+            })
     }
 }
 
@@ -260,17 +272,12 @@ impl Render for GitUpdates {
             (None, Some(error)) => empty_state(error.clone()).into_any_element(),
             (None, None) => empty_state("Looking for versions…").into_any_element(),
         };
-        let message: SharedString = self
-            .message
-            .clone()
-            .or_else(|| self.error.clone())
-            .unwrap_or_else(|| "Git has no LTS edition: the latest version is the one to use.".into());
+        let message: Option<SharedString> = self.message.clone().or_else(|| self.error.clone());
         div()
             .flex()
             .flex_col()
-            .pt(px(6.))
+            .size_full()
             .gap(px(12.))
-            .occlude()
             .child(
                 div()
                     .flex()
@@ -283,7 +290,8 @@ impl Render for GitUpdates {
             .child(
                 div()
                     .flex()
-                    .h(px(400.))
+                    .flex_1()
+                    .min_h_0()
                     .rounded(CONTROL_RADIUS)
                     .border_1()
                     .border_color(rgb(CONTROL_BORDER))
@@ -320,7 +328,7 @@ impl Render for GitUpdates {
                             .child(Scrollbar::vertical(&self.notes_scroll)),
                     ),
             )
-            .child(div().text_color(rgb(TEXT_DIM)).child(message))
+            .children(message.map(|message| div().text_color(rgb(TEXT_DIM)).child(message)))
             .child(self.render_actions(cx))
     }
 }

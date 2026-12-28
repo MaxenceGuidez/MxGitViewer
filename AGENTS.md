@@ -16,12 +16,17 @@ Speed is the main feature: judge every change by its cost at startup, on refresh
   - `graph.rs`: lane layout; checkpoints every 256 rows, rows computed on demand
   - `cache.rs`: on-disk log cache, `.git/mx-git-viewer/log.cache`
   - `command.rs`: every call to the `git` executable
+  - `clone.rs`: `git clone` with its progress
   - `diff.rs`: side-by-side rows, and the content of a file with only some of its rows applied
   - `files.rs`: directories and ignored paths of the working tree
   - `releases.rs`: versions of Git for Windows, read with `curl` and cached for a day
 - `src/changelists/`: JetBrains changelists
+- `src/settings.rs`: what is saved for the user, `Layout` included
 - `src/ui/`: panels; `model.rs` holds the state of a repository and runs every background job
   - `widgets.rs`: shared buttons, fields and checkboxes; `CONTROL_HEIGHT` in `theme.rs` gives them all the same height
+  - `repo_view.rs`: arranges the panels from `Layout`; `layout.rs` shares it between repositories and moves borders
+  - `viewer_panel.rs`: tabs of files and diffs, each one a `DiffPanel`
+  - `settings_dialog.rs`: pages of the settings; add one to `Page`
   - `inclusion.rs`: part of a file that goes into the next commit
 - `examples/bench_log.rs`: engine benchmark
 
@@ -32,6 +37,8 @@ Speed is the main feature: judge every change by its cost at startup, on refresh
 - Explicit types and access modifiers, early returns, comments only for what is not obvious
 - Never write to a repository to read from it: `GIT_OPTIONAL_LOCKS=0` is set on reads
 - Build buttons and fields with the helpers of `widgets.rs`, never with sizes of their own
+- The arrangement of the interface belongs to `Layout`, never to a repository
+- A hidden panel or tab does no work: it catches up when it is shown
 - Ask for confirmation before any action that loses work
 
 ## Partial commits

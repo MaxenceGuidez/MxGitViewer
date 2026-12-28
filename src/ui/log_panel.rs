@@ -1,12 +1,13 @@
 use super::branches_panel::ask_new_branch;
 use super::graph_view::{GraphDecoration, last_lane, rows_around, text_offset};
+use super::layout::{layout, update_layout};
 use super::model::{ModelEvent, RepoModel};
 use super::prompt::{self, Prompt};
 use super::theme::*;
 use super::time;
 use super::widgets::{empty_state, icon, icon_button, menu_button, search_field, separator, toggle_button, toolbar};
 use gpui::{
-    AnyElement, App, AppContext as _, ClipboardItem, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement as _, IntoElement,
+    AnyElement, App, AppContext as _, ClipboardItem, Context, Div, Entity, FocusHandle, Focusable, InteractiveElement as _, IntoElement,
     KeyDownEvent, MouseButton, ParentElement as _, Render, ScrollStrategy, SharedString, Stateful,
     StatefulInteractiveElement as _, Styled as _, Subscription, UniformListScrollHandle, Window, div,
     prelude::FluentBuilder as _, px, rgb, uniform_list,
@@ -22,6 +23,9 @@ use std::ops::Range;
 
 const AUTHOR_WIDTH: f32 = 140.;
 const DATE_WIDTH: f32 = 128.;
+/// Narrower lists drop the author, then the date, to keep the subjects readable.
+const AUTHOR_MIN_LIST_WIDTH: f32 = 560.;
+const DATE_MIN_LIST_WIDTH: f32 = 400.;
 const PAGE: isize = 20;
 const DAY: i64 = 24 * 60 * 60;
 
@@ -31,13 +35,8 @@ pub struct LogPanel {
     scroll: UniformListScrollHandle,
     focus: FocusHandle,
     since_label: Option<&'static str>,
-    pub has_branches: bool,
     _subscriptions: Vec<Subscription>,
 }
-
-pub struct BranchesToggled;
-
-impl EventEmitter<BranchesToggled> for LogPanel {}
 
 impl LogPanel {
     pub fn new(model: Entity<RepoModel>, window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -67,7 +66,6 @@ impl LogPanel {
             scroll: UniformListScrollHandle::new(),
             focus: cx.focus_handle(),
             since_label: None,
-            has_branches: true,
             _subscriptions: subscriptions,
         }
     }
@@ -246,12 +244,8 @@ impl LogPanel {
         toolbar()
             .overflow_hidden()
             .child(
-                toggle_button("toggle-branches", "panel-left", "Branches", self.has_branches)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.has_branches = !this.has_branches;
-                        cx.emit(BranchesToggled);
-                        cx.notify();
-                    })),
+                toggle_button("toggle-branches", "panel-left", "Branches", layout(cx).has_branches)
+                    .on_click(|_, _, cx| update_layout(cx, |layout| layout.has_branches = !layout.has_branches)),
             )
             .child(
                 div().w(px(270.)).min_w(px(170.)).child(
@@ -259,6 +253,9 @@ impl LogPanel {
                         .suffix(
                             div()
                                 .flex()
+                                .gap(px(2.))
+                                // as far from the side as from the top and bottom of the field
+                                .mr(px(-10.))
                                 .child(self.toggle("regex", "regex", "Regular expression", filter.regex).on_click(
                                     cx.listener(|this, _, _, cx| this.update_filter(cx, |filter| filter.regex = !filter.regex)),
                                 ))
@@ -304,6 +301,7 @@ impl LogPanel {
         let range: Range<usize> = range.start..range.end.min(model.row_count());
         let (graph_start, graph) = if is_filtered { (0, Vec::new()) } else { rows_around(snapshot, &range) };
         let today: jiff::civil::Date = time::today();
+        let list_width: f32 = self.scroll.0.borrow().base_handle.bounds().size.width.into();
         range
             .map(|visible| {
                 let row: usize = model.log_row(visible);
@@ -334,8 +332,14 @@ impl LogPanel {
                     .when(!is_selected, |row| row.hover(|style| style.bg(rgb(hover))))
                     .child(div().flex_1().min_w_0().truncate().child(snapshot.subject(commit).to_owned()))
                     .children(snapshot.decorations.get(&index).map(|refs| decorations(snapshot, refs)))
-                    .child(div().flex_none().w(px(AUTHOR_WIDTH)).truncate().child(snapshot.author(commit).name.clone()))
-                    .child(div().flex_none().w(px(DATE_WIDTH)).truncate().child(time::short(commit.author_time, today)))
+                    .when(list_width >= AUTHOR_MIN_LIST_WIDTH, |row| {
+                        let author: String = snapshot.author(commit).name.clone();
+                        row.child(div().flex_none().w(px(AUTHOR_WIDTH)).truncate().child(author))
+                    })
+                    .when(list_width >= DATE_MIN_LIST_WIDTH, |row| {
+                        let date: String = time::short(commit.author_time, today);
+                        row.child(div().flex_none().w(px(DATE_WIDTH)).truncate().child(date))
+                    })
                     .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, window, cx| {
                         this.focus.focus(window, cx);
                         this.model.update(cx, |model, cx| model.select(id, cx));

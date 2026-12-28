@@ -1,9 +1,10 @@
+use super::layout::{SharedLayout, layout, update_layout};
 use super::model::{Document, ModelEvent, RepoModel};
 use super::theme::*;
-use super::widgets::{chevron, file_icon, icon, icon_button, open_in_explorer, panel_header, toolbar};
+use super::widgets::{chevron, file_icon, icon, icon_button, open_in_explorer, panel_header, separator, toggle_button, toolbar};
 use gpui::{
     AnyElement, ClipboardItem, Context, Entity, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Render,
-    Rgba, ScrollStrategy, StatefulInteractiveElement as _, Styled as _, Subscription, Task, UniformListScrollHandle, Window,
+    Rgba, StatefulInteractiveElement as _, Styled as _, Subscription, Task, UniformListScrollHandle, Window,
     div, prelude::FluentBuilder as _, px, rgb, uniform_list,
 };
 use gpui_component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
@@ -26,49 +27,59 @@ struct Row {
     is_ignored: bool,
 }
 
-/// Tree of the working directory. Only open directories are read.
+/// Content of the working directory. As a tree, only open directories are read.
 pub struct FilesPanel {
     model: Entity<RepoModel>,
     directories: FxHashMap<String, Vec<Entry>>,
     open: FxHashSet<String>,
+    /// Every file, read for the flat list only.
+    files: Vec<String>,
+    /// Grouping the rows were made with.
+    was_flat: bool,
     ignored: FxHashSet<String>,
     kinds: FxHashMap<String, ChangeKind>,
     changed_directories: FxHashSet<String>,
     rows: Vec<Row>,
     selected: Option<String>,
-    /// File of the viewer tab.
-    current: Option<String>,
-    revealed: Option<String>,
     is_visible: bool,
     is_stale: bool,
     refresh_task: Option<Task<()>>,
     scroll: UniformListScrollHandle,
-    _subscription: Subscription,
+    _subscriptions: Vec<Subscription>,
 }
 
 impl FilesPanel {
     pub fn new(model: Entity<RepoModel>, cx: &mut Context<Self>) -> Self {
-        let subscription: Subscription = cx.subscribe(&model, |this, _, event, cx| {
-            if matches!(event, ModelEvent::StatusChanged) {
-                this.refresh(cx);
-            }
-        });
+        let subscriptions: Vec<Subscription> = vec![
+            cx.subscribe(&model, |this, _, event, cx| {
+                if matches!(event, ModelEvent::StatusChanged) {
+                    this.refresh(cx);
+                }
+            }),
+            cx.observe_global::<SharedLayout>(|this, cx| {
+                if this.was_flat != layout(cx).is_files_flat {
+                    this.was_flat = !this.was_flat;
+                    this.rebuild(cx);
+                    this.refresh(cx);
+                }
+            }),
+        ];
         Self {
             model,
             directories: FxHashMap::default(),
             open: FxHashSet::default(),
+            files: Vec::new(),
+            was_flat: layout(cx).is_files_flat,
             ignored: FxHashSet::default(),
             kinds: FxHashMap::default(),
             changed_directories: FxHashSet::default(),
             rows: Vec::new(),
             selected: None,
-            current: None,
-            revealed: None,
             is_visible: false,
             is_stale: true,
             refresh_task: None,
             scroll: UniformListScrollHandle::new(),
-            _subscription: subscription,
+            _subscriptions: subscriptions,
         }
     }
 
@@ -79,11 +90,6 @@ impl FilesPanel {
         }
     }
 
-    pub fn set_current(&mut self, path: Option<String>, cx: &mut Context<Self>) {
-        self.current = path;
-        cx.notify();
-    }
-
     fn refresh(&mut self, cx: &mut Context<Self>) {
         self.is_stale = true;
         if !self.is_visible || self.refresh_task.is_some() { return; }
@@ -91,21 +97,28 @@ impl FilesPanel {
         let workdir: PathBuf = self.model.read(cx).workdir.clone();
         let mut wanted: Vec<String> = self.open.iter().cloned().collect();
         wanted.push(String::new());
+        let is_flat: bool = self.was_flat;
         let read = cx.background_executor().spawn(async move {
+            if is_flat { return (FxHashMap::default(), FxHashSet::default(), files::read_files(&workdir).ok()); }
             let directories: FxHashMap<String, Vec<Entry>> = wanted
                 .into_iter()
                 .filter_map(|directory| Some((directory.clone(), files::read_directory(&workdir, &directory).ok()?)))
                 .collect();
-            (directories, files::read_ignored(&workdir).unwrap_or_default())
+            (directories, files::read_ignored(&workdir).unwrap_or_default(), None)
         });
         self.refresh_task = Some(cx.spawn(async move |this, cx| {
-            let (directories, ignored) = read.await;
+            let (directories, ignored, files) = read.await;
             let _ = this.update(cx, |this, cx| {
                 this.refresh_task = None;
-                // a directory opened meanwhile keeps the content it was opened with
-                this.directories.retain(|directory, _| this.open.contains(directory));
-                this.directories.extend(directories);
-                this.ignored = ignored;
+                if let Some(files) = files {
+                    this.files = files;
+                }
+                if !is_flat {
+                    // a directory opened meanwhile keeps the content it was opened with
+                    this.directories.retain(|directory, _| this.open.contains(directory));
+                    this.directories.extend(directories);
+                    this.ignored = ignored;
+                }
                 this.rebuild(cx);
                 if this.is_stale {
                     this.refresh(cx);
@@ -119,18 +132,27 @@ impl FilesPanel {
         self.kinds = changes.iter().map(|change| (change.path.clone(), change.kind)).collect();
         self.changed_directories = changes
             .iter()
-            .flat_map(|change| change.path.match_indices('/').map(|(end, _)| change.path[..=end].to_owned()))
+            .flat_map(|change| files::directories_of(&change.path).map(str::to_owned))
             .collect();
         let mut rows: Vec<Row> = Vec::new();
-        self.push_directory("", 0, false, &mut rows);
-        self.rows = rows;
-        if let Some(path) = &self.revealed
-            && let Some(row) = self.rows.iter().position(|row| row.path == *path)
-        {
-            self.scroll.scroll_to_item(row, ScrollStrategy::Center);
-            self.selected = self.revealed.take();
+        if self.was_flat {
+            self.push_files(&mut rows);
+        } else {
+            self.push_directory("", 0, false, &mut rows);
         }
+        self.rows = rows;
         cx.notify();
+    }
+
+    fn push_files(&self, rows: &mut Vec<Row>) {
+        let is_present = |path: &&String| self.kinds.get(*path) != Some(&ChangeKind::Deleted);
+        rows.extend(self.files.iter().filter(is_present).map(|path| Row {
+            depth: 0,
+            path: path.clone(),
+            name: path.rsplit('/').next().unwrap_or_default().to_owned(),
+            is_directory: false,
+            is_ignored: false,
+        }));
     }
 
     fn push_directory(&self, directory: &str, depth: usize, is_ignored: bool, rows: &mut Vec<Row>) {
@@ -178,11 +200,21 @@ impl FilesPanel {
         .detach();
     }
 
-    fn reveal_current(&mut self, cx: &mut Context<Self>) {
-        let Some(path) = self.current.clone() else { return };
-        self.open.extend(path.match_indices('/').map(|(end, _)| path[..=end].to_owned()));
-        self.revealed = Some(path);
-        self.refresh(cx);
+    /// Opens every directory holding files that are not ignored.
+    fn expand_all(&mut self, cx: &mut Context<Self>) {
+        let workdir: PathBuf = self.model.read(cx).workdir.clone();
+        let read = cx.background_executor().spawn(async move {
+            let files: Vec<String> = files::read_files(&workdir).unwrap_or_default();
+            files.iter().flat_map(|path| files::directories_of(path)).map(str::to_owned).collect::<FxHashSet<String>>()
+        });
+        cx.spawn(async move |this, cx| {
+            let directories: FxHashSet<String> = read.await;
+            let _ = this.update(cx, |this, cx| {
+                this.open.extend(directories);
+                this.refresh(cx);
+            });
+        })
+        .detach();
     }
 
     fn click(&mut self, path: &str, is_directory: bool, cx: &mut Context<Self>) {
@@ -231,9 +263,15 @@ impl FilesPanel {
                     let color: u32 = if row.is_ignored { IGNORED } else { 0xb4b8bf };
                     base.child(chevron(is_open)).child(icon(glyph, px(14.), rgb(color)))
                 } else {
-                    base.child(div().flex_none().w(px(14.))).child(file_icon(&row.name))
+                    base.when(!self.was_flat, |row| row.child(div().flex_none().w(px(14.)))).child(file_icon(&row.name))
                 };
+                let directory: Option<&str> =
+                    row.path.strip_suffix(&row.name).filter(|directory| self.was_flat && !directory.is_empty());
                 base.child(div().truncate().text_color(self.color(row)).child(row.name.clone()))
+                    .children(directory.map(|directory| {
+                        let directory: String = directory.trim_end_matches('/').to_owned();
+                        div().flex_1().min_w_0().truncate().text_color(rgb(TEXT_FAINT)).child(directory)
+                    }))
                     .on_click(cx.listener(move |this, _, _, cx| this.click(&path, is_directory, cx)))
                     .on_mouse_down(MouseButton::Right, cx.listener(move |this, _, _, cx| {
                         this.selected = Some(context.clone());
@@ -283,7 +321,6 @@ fn entry_menu(menu: PopupMenu, model: &Entity<RepoModel>, path: &str, cx: &gpui:
 impl Render for FilesPanel {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let count: usize = self.rows.len();
-        let has_open: bool = !self.open.is_empty();
         let panel: Entity<Self> = cx.entity();
         div()
             .flex()
@@ -295,16 +332,24 @@ impl Render for FilesPanel {
                     .child(icon_button("refresh-files", "refresh-cw", "Refresh", true).on_click(cx.listener(
                         |this, _, _, cx| this.model.update(cx, |model, cx| model.refresh(cx)),
                     )))
+                    .child(separator())
                     .child(
-                        icon_button("reveal-file", "locate", "Select the opened file", self.current.is_some())
-                            .on_click(cx.listener(|this, _, _, cx| this.reveal_current(cx))),
+                        toggle_button("group-files", "folder-tree", "Group by directory", !self.was_flat).on_click(
+                            |_, _, cx| update_layout(cx, |layout| layout.is_files_flat = !layout.is_files_flat),
+                        ),
                     )
-                    .child(icon_button("collapse-files", "chevrons-down-up", "Collapse all", has_open).on_click(
-                        cx.listener(|this, _, _, cx| {
-                            this.open.clear();
-                            this.rebuild(cx);
-                        }),
-                    )),
+                    .when(!self.was_flat, |bar| {
+                        bar.child(
+                            icon_button("expand-files", "chevrons-up-down", "Expand all", true)
+                                .on_click(cx.listener(|this, _, _, cx| this.expand_all(cx))),
+                        )
+                        .child(icon_button("collapse-files", "chevrons-down-up", "Collapse all", true).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.open.clear();
+                                this.rebuild(cx);
+                            }),
+                        ))
+                    }),
             )
             .child(
                 div()

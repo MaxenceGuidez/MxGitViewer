@@ -1,3 +1,4 @@
+use super::layout::{SharedLayout, layout, update_layout};
 use super::model::{Document, ModelEvent, RepoModel};
 use super::theme::*;
 use super::time;
@@ -21,32 +22,40 @@ use std::sync::Arc;
 pub struct DetailsPanel {
     model: Entity<RepoModel>,
     collapsed: FxHashSet<String>,
-    is_flat: bool,
+    /// Grouping the rows were made with.
+    was_flat: bool,
     rows: Vec<TreeRow>,
     selected: Option<usize>,
     shown: Option<ObjectId>,
     scroll: UniformListScrollHandle,
     message_scroll: ScrollHandle,
-    _subscription: Subscription,
+    _subscriptions: Vec<Subscription>,
 }
 
 impl DetailsPanel {
     pub fn new(model: Entity<RepoModel>, cx: &mut Context<Self>) -> Self {
-        let subscription: Subscription = cx.subscribe(&model, |this, _, event, cx| {
-            if matches!(event, ModelEvent::DetailsChanged) {
-                this.rebuild(cx);
-            }
-        });
+        let subscriptions: Vec<Subscription> = vec![
+            cx.subscribe(&model, |this, _, event, cx| {
+                if matches!(event, ModelEvent::DetailsChanged) {
+                    this.rebuild(cx);
+                }
+            }),
+            cx.observe_global::<SharedLayout>(|this, cx| {
+                if this.was_flat != layout(cx).is_details_flat {
+                    this.rebuild(cx);
+                }
+            }),
+        ];
         let mut panel: Self = Self {
             model,
             collapsed: FxHashSet::default(),
-            is_flat: false,
+            was_flat: false,
             rows: Vec::new(),
             selected: None,
             shown: None,
             scroll: UniformListScrollHandle::new(),
             message_scroll: ScrollHandle::new(),
-            _subscription: subscription,
+            _subscriptions: subscriptions,
         };
         panel.rebuild(cx);
         panel
@@ -54,9 +63,10 @@ impl DetailsPanel {
 
     fn rebuild(&mut self, cx: &mut Context<Self>) {
         let details: Option<Arc<CommitDetails>> = self.model.read(cx).details.clone();
+        self.was_flat = layout(cx).is_details_flat;
         self.rows = details.as_ref().map_or_else(Vec::new, |details| {
             let indexes: Vec<usize> = (0..details.changes.len()).collect();
-            flatten(&details.changes, &indexes, &self.collapsed, self.is_flat)
+            flatten(&details.changes, &indexes, &self.collapsed, self.was_flat)
         });
         let id: Option<ObjectId> = details.map(|details| details.id);
         if self.shown != id {
@@ -113,10 +123,10 @@ impl DetailsPanel {
                         let is_selected: bool = self.selected == Some(file);
                         base.when(is_selected, |row| row.bg(rgb(SELECTION)))
                             .when(!is_selected, |row| row.hover(|style| style.bg(rgb(HOVER))))
-                            .child(div().flex_none().w(px(if self.is_flat { 0. } else { 14. })))
+                            .child(div().flex_none().w(px(if self.was_flat { 0. } else { 14. })))
                             .child(file_icon(change.file_name()))
                             .child(file_label(change))
-                            .child(secondary_label(change, self.is_flat))
+                            .child(secondary_label(change, self.was_flat))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.selected = Some(file);
                                 this.open_diff(file, cx);
@@ -248,13 +258,11 @@ impl Render for DetailsPanel {
                     .child(div().pl(px(6.)).text_color(rgb(TEXT_DIM)).child(count_label(details.changes.len())))
                     .child(div().flex_1())
                     .child(
-                        toggle_button("group", "folder-tree", "Group by directory", !self.is_flat)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.is_flat = !this.is_flat;
-                                this.rebuild(cx);
-                            })),
+                        toggle_button("group", "folder-tree", "Group by directory", !self.was_flat).on_click(|_, _, cx| {
+                            update_layout(cx, |layout| layout.is_details_flat = !layout.is_details_flat);
+                        }),
                     )
-                    .when(!self.is_flat, |bar| {
+                    .when(!self.was_flat, |bar| {
                         bar.child(icon_button("expand", "chevrons-up-down", "Expand all", true).on_click(cx.listener(
                             |this, _, _, cx| {
                                 this.collapsed.clear();

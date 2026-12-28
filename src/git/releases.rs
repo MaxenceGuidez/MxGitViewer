@@ -1,5 +1,5 @@
 use anyhow::{Context as _, Result, bail};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 use std::fmt;
 use std::io::Read as _;
@@ -7,12 +7,15 @@ use std::path::Path;
 use std::process::{Command, Output, Stdio};
 use std::time::Duration;
 
-const FEED: &str = "https://api.github.com/repos/git-for-windows/git/releases?per_page=60";
+const FEED: &str = "https://api.github.com/repos/git-for-windows/git/releases?per_page=100";
+/// About six years of versions, more when the installed one is older.
+const MIN_PAGES: usize = 2;
+const MAX_PAGES: usize = 4;
 const DOWNLOADS: &str = "https://github.com/git-for-windows/git/releases/download/";
 const CACHE_AGE: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// `2.56.1.windows.2` is stored as `[2, 56, 1, 2]`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct Version([u32; 4]);
 
 impl Version {
@@ -39,14 +42,14 @@ impl fmt::Display for Version {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Installer {
     pub url: String,
     pub size: u64,
     sha256: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Release {
     pub version: Version,
     /// `2026-11-30`
@@ -74,20 +77,34 @@ struct RawAsset {
     digest: Option<String>,
 }
 
-/// Stable releases of Git for Windows, latest first. Asks the network at most once a day unless forced.
-pub fn read(cache: &Path, is_forced: bool) -> Result<Vec<Release>> {
+/// Stable releases of Git for Windows, latest first, down to the installed one. Asks the network at most once a day unless forced.
+pub fn read(cache: &Path, installed: Option<Version>, is_forced: bool) -> Result<Vec<Release>> {
     let is_fresh: bool = std::fs::metadata(cache)
         .and_then(|metadata| metadata.modified())
         .is_ok_and(|time| time.elapsed().is_ok_and(|age| age < CACHE_AGE));
-    let cached = || -> Result<Vec<Release>> { parse(&std::fs::read(cache)?) };
+    let cached = || -> Result<Vec<Release>> { Ok(serde_json::from_slice(&std::fs::read(cache)?)?) };
     if is_fresh && !is_forced && let Ok(releases) = cached() { return Ok(releases); }
-    let feed: Vec<u8> = match curl(&["--max-time", "30", FEED]) {
-        Ok(feed) => feed,
+    let releases: Vec<Release> = match fetch(installed) {
+        Ok(releases) => releases,
         Err(error) if is_forced => return Err(error),
         Err(error) => return cached().map_err(|_| error),
     };
-    let releases: Vec<Release> = parse(&feed)?;
-    crate::changelists::write_atomically(cache, &feed)?;
+    crate::changelists::write_atomically(cache, &serde_json::to_vec(&releases)?)?;
+    Ok(releases)
+}
+
+fn fetch(installed: Option<Version>) -> Result<Vec<Release>> {
+    let mut releases: Vec<Release> = Vec::new();
+    for page in 1..=MAX_PAGES {
+        let feed: Vec<u8> = curl(&["--max-time", "30", "--compressed", &format!("{FEED}&page={page}")])?;
+        let older: Vec<Release> = parse(&feed)?;
+        if older.is_empty() { break; }
+        releases.extend(older);
+        let is_covered: bool =
+            installed.is_none_or(|installed| releases.iter().any(|release| release.version <= installed));
+        if page >= MIN_PAGES && is_covered { break; }
+    }
+    releases.sort_by_key(|release| std::cmp::Reverse(release.version));
     Ok(releases)
 }
 

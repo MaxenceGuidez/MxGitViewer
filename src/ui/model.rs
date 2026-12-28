@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 
 const WATCH_DELAY: Duration = Duration::from_millis(120);
 
-/// What the viewer tab can show.
+/// What a tab of the viewer can show.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Document {
     Diff { source: DiffSource, change: FileChange },
@@ -31,6 +31,17 @@ impl Document {
         match self {
             Self::Diff { change, .. } => &change.path,
             Self::File { path } => path,
+        }
+    }
+
+    /// Whether both belong in the same tab. The kind of a local change can vary meanwhile.
+    pub fn is_same(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Diff { source, change }, Self::Diff { source: other_source, change: other }) => {
+                source == other_source && change.path == other.path
+            }
+            (Self::File { path }, Self::File { path: other }) => path == other,
+            _ => false,
         }
     }
 

@@ -24,6 +24,23 @@ pub fn read_directory(workdir: &Path, directory: &str) -> Result<Vec<Entry>> {
     Ok(entries)
 }
 
+/// Every file of the working tree that is not ignored, sorted by path.
+pub fn read_files(workdir: &Path) -> Result<Vec<String>> {
+    let output: Vec<u8> =
+        command::read(workdir, &["ls-files", "--cached", "--others", "--exclude-standard", "-z"])?;
+    let mut files: Vec<String> =
+        String::from_utf8_lossy(&output).split('\0').filter(|path| !path.is_empty()).map(str::to_owned).collect();
+    files.sort_unstable();
+    // a file in conflict is listed once per side
+    files.dedup();
+    Ok(files)
+}
+
+/// Directories leading to a path, each with a trailing slash.
+pub fn directories_of(path: &str) -> impl Iterator<Item = &str> {
+    path.match_indices('/').map(|(end, _)| &path[..=end])
+}
+
 /// Ignored paths. A directory ignored as a whole is one entry with a trailing slash.
 pub fn read_ignored(workdir: &Path) -> Result<FxHashSet<String>> {
     let output: Vec<u8> =

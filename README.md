@@ -10,25 +10,29 @@ windows, without opening a project in an IDE.
 - Side-by-side diff with syntax highlighting and word-level changes
 - Commit of whole files, blocks of changes or single lines
 - Changelists, amend, commit and push, rollback and stash
-- Tree of the working directory, colored by Git status, with a read-only file view
+- Files of the working directory, as a tree or a flat list, colored by Git status
+- Viewer with a tab per file or diff
 - Changelists shared with JetBrains IDEs through `.idea/workspace.xml`
 - Branches, tags and stashes: checkout, create, rename, delete, merge, rebase
 - Cherry-pick, revert, reset, fetch, pull and push
 - Conflicts: accept yours or theirs, mark as resolved, continue or abort
-- Versions of Git for Windows: what is installed, what is new, release notes and installation
-- Several repositories in tabs, refreshed automatically when files change
+- Settings with the versions of Git for Windows: what is installed, what is new, release notes and installation
+- Several repositories in tabs, opened or cloned, refreshed automatically when files change
+- One arrangement for every repository: drag the borders, the buttons of the left bar and the repository tabs
 
 ## Shortcuts
 
 | Shortcut | Action |
 | --- | --- |
 | `Alt+1` | Show or hide the files |
+| `Alt+2` | Show or hide the viewer |
 | `Alt+0` | Show or hide the changes |
 | `Alt+9` | Show or hide the history |
 | `Ctrl+F` | Search the history |
 | `Ctrl+Enter` | Commit, from the message field |
 | `F5` | Refresh |
-| `Esc` | Go back from a file to the history |
+| `Ctrl+W` | Close the file shown in the viewer |
+| Middle click | Close a tab |
 
 ## Commit a part of a file
 
@@ -38,7 +42,8 @@ of the next commit until they are picked. Lines edited after being picked must b
 
 ## Git updates
 
-The version shown in the title bar comes from the releases of Git for Windows on GitHub, checked at most once a day.
+The **Settings** button gets a dot when a new version is out. Versions come from the releases of Git for Windows on
+GitHub, checked at most once a day.
 Installers are downloaded from there on request only, and checked against their published SHA-256 before they open.
 
 ## Build

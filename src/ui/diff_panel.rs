@@ -2,7 +2,7 @@ use super::highlight::{Highlighter, Spans, Syntax};
 use super::inclusion::Inclusion;
 use super::model::{Document, ModelEvent, RepoModel};
 use super::theme::*;
-use super::widgets::{checkbox, empty_state, file_icon, icon, icon_button, separator, toolbar};
+use super::widgets::{checkbox, empty_state, icon, icon_button, separator};
 use anyhow::Result;
 use gpui::{
     AnyElement, ClickEvent, Context, Div, Entity, FocusHandle, Focusable, HighlightStyle, InteractiveElement as _, IntoElement,
@@ -20,6 +20,9 @@ const LINE_HEIGHT: Pixels = px(20.);
 /// Advance of a character of the mono font at the interface size.
 const CHARACTER_WIDTH: f32 = 7.8;
 
+/// Empty rows that let the last line leave the bottom of the panel.
+const END_GAP_ROWS: usize = 5;
+
 struct Loaded {
     diff: FileDiff,
     /// Changed rows, in order.
@@ -29,7 +32,7 @@ struct Loaded {
     right: Vec<Spans>,
 }
 
-/// Viewer tab: a side-by-side diff, or a file of the working tree.
+/// Tab of the viewer: a side-by-side diff, or a file of the working tree.
 pub struct DiffPanel {
     model: Entity<RepoModel>,
     pub document: Document,
@@ -42,6 +45,9 @@ pub struct DiffPanel {
     scroll: UniformListScrollHandle,
     focus: FocusHandle,
     task: Option<Task<()>>,
+    is_visible: bool,
+    /// The working tree changed while the tab was hidden.
+    is_stale: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -66,25 +72,24 @@ impl DiffPanel {
             scroll: UniformListScrollHandle::new(),
             focus: cx.focus_handle(),
             task: None,
+            is_visible: true,
+            is_stale: false,
             _subscriptions: subscriptions,
         };
         panel.load(true, cx);
         panel
     }
 
-    pub fn show(&mut self, document: Document, cx: &mut Context<Self>) {
-        if self.document == document { return; }
-        self.document = document;
-        // rows of the previous file must not be picked for this one
-        self.loaded = None;
-        self.error = None;
-        self.horizontal = px(0.);
-        self.anchor = None;
-        self.load(true, cx);
-        cx.notify();
+    pub fn set_visible(&mut self, is_visible: bool, cx: &mut Context<Self>) {
+        self.is_visible = is_visible;
+        if is_visible && self.is_stale {
+            self.follow_worktree(cx);
+        }
     }
 
     fn follow_worktree(&mut self, cx: &mut Context<Self>) {
+        self.is_stale = !self.is_visible;
+        if self.is_stale { return; }
         match &mut self.document {
             Document::Diff { source: DiffSource::Worktree, change } => {
                 *change = self.model.read(cx).change_of(&change.path).cloned().unwrap_or_else(|| FileChange {
@@ -262,7 +267,8 @@ impl DiffPanel {
             .into_any_element()
     }
 
-    fn render_toolbar(&self, cx: &mut Context<Self>) -> Div {
+    /// What can be done with the document, for the header of the viewer.
+    pub fn render_tools(&self, cx: &mut Context<Self>) -> Div {
         let blocks: usize = self.loaded.as_ref().map_or(0, |loaded| loaded.diff.blocks.len());
         let position: String = match blocks {
             0 => String::new(),
@@ -270,7 +276,6 @@ impl DiffPanel {
             _ => format!("Change {} of {blocks}", self.block + 1),
         };
         let model: &RepoModel = self.model.read(cx);
-        let path: &str = self.document.path();
         let change: Option<FileChange> = match &self.document {
             Document::Diff { change, .. } => Some(change.clone()),
             Document::File { path } => model.change_of(path).cloned(),
@@ -291,8 +296,13 @@ impl DiffPanel {
             let inclusion: &Inclusion = model.inclusion(&change.path);
             (loaded.keys.iter().filter(|key| inclusion.contains(key)).count(), loaded.keys.len())
         });
-        toolbar()
-            .when(!is_file, |bar| {
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(4.))
+            .child(div().pr(px(4.)).text_color(rgb(TEXT_DIM)).child(position))
+            .when(blocks > 0 && !is_file, |bar| {
                 bar.child(
                     icon_button("previous-change", "arrow-up", "Previous change", self.block > 0).on_click(cx.listener(
                         |this, _, _, cx| {
@@ -306,19 +316,7 @@ impl DiffPanel {
                     icon_button("next-change", "arrow-down", "Next change", self.block + 1 < blocks)
                         .on_click(cx.listener(|this, _, _, cx| this.go_to_block(this.block + 1, cx))),
                 )
-                .child(separator())
             })
-            .child(div().pl(px(4.)).child(file_icon(self.document.file_name())))
-            .child(
-                div()
-                    .pl(px(4.))
-                    .min_w_0()
-                    .truncate()
-                    .text_color(change.as_ref().map_or(rgb(TEXT), |change| change_color(change.kind)))
-                    .child(path.to_owned()),
-            )
-            .child(div().flex_1())
-            .child(div().flex_none().pr(px(8.)).text_color(rgb(TEXT_DIM)).child(position))
             .when_some(picked, |bar, (included, count)| {
                 let is_all: bool = included == count;
                 let label: String = match included {
@@ -437,7 +435,6 @@ impl Render for DiffPanel {
             .flex_col()
             .size_full()
             .track_focus(&self.focus)
-            .child(self.render_toolbar(cx))
             .child(
                 div()
                     .relative()
@@ -459,7 +456,7 @@ impl Render for DiffPanel {
                         Some(notice) => body.child(empty_state(notice)),
                         None => body
                             .child(
-                                uniform_list("diff-rows", count, cx.processor(Self::render_rows))
+                                uniform_list("diff-rows", count + END_GAP_ROWS, cx.processor(Self::render_rows))
                                     .size_full()
                                     .track_scroll(&self.scroll),
                             )
