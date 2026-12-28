@@ -6,7 +6,7 @@ use super::layout::{SharedLayout, appearance, chosen_layout, is_simple, update_a
 use super::model::{Document, ModelEvent, RepoModel};
 use super::repo_view::RepoView;
 use super::settings_dialog::{SettingsDialog, notice_dot};
-use super::tab_strip::{Behavior, TabStrip};
+use super::tab_strip::{Behavior, TabStrip, move_item};
 use super::theme::*;
 use super::widgets::{button, close_button, dragged_label, icon, icon_button, menu_button, notify};
 use anyhow::Result;
@@ -185,7 +185,7 @@ impl Workspace {
                     tab.observers = vec![
                         cx.observe(&model, |_, _, cx| cx.notify()),
                         cx.subscribe_in(&model, window, |this, model, event, window, cx| {
-                            if matches!(event, ModelEvent::BecameRepository) {
+                            if matches!(event, ModelEvent::RepositoryChanged) {
                                 this.reopen(model, window, cx);
                             }
                         }),
@@ -221,18 +221,24 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Gives a folder that became a repository everything that comes with it.
+    /// Shows a folder again once it became a repository, or stopped being one.
     fn reopen(&mut self, model: &Entity<RepoModel>, window: &mut Window, cx: &mut Context<Self>) {
         let is_of_model = |tab: &Tab| tab.view.as_ref().is_some_and(|view| view.read(cx).model == *model);
         let Some(index) = self.tabs.iter().position(is_of_model) else { return };
         let documents: Vec<Document> =
             self.tabs[index].view.take().map_or_else(Vec::new, |view| view.read(cx).documents(cx));
+        let folder: PathBuf = self.tabs[index].path.clone();
         // the others are opened once they are shown
         if index != self.active { return; }
         self.activate(index, window, cx);
-        if let Some(view) = self.active_view().cloned() {
-            view.update(cx, |view, cx| view.open_documents(documents, cx));
-        }
+        // it can have become a part of the repository above it
+        let Some(view) = self.active_view().filter(|view| view.read(cx).model.read(cx).workdir == folder).cloned() else {
+            return;
+        };
+        let is_repository: bool = view.read(cx).model.read(cx).is_repository();
+        let is_shown = |document: &Document| is_repository || matches!(document, Document::File { .. });
+        let documents: Vec<Document> = documents.into_iter().filter(is_shown).collect();
+        view.update(cx, |view, cx| view.open_documents(documents, window, cx));
     }
 
     pub fn open(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
@@ -253,15 +259,7 @@ impl Workspace {
     }
 
     fn move_tab(&mut self, from: usize, to: usize, cx: &mut Context<Self>) {
-        if from >= self.tabs.len() || to >= self.tabs.len() { return; }
-        let tab: Tab = self.tabs.remove(from);
-        self.tabs.insert(to, tab);
-        self.active = match self.active {
-            active if active == from => to,
-            active if from < active && active <= to => active - 1,
-            active if to <= active && active < from => active + 1,
-            active => active,
-        };
+        self.active = move_item(&mut self.tabs, self.active, from, to);
         self.remember_tabs();
         cx.notify();
     }

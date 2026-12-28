@@ -5,13 +5,16 @@ use futures::channel::mpsc;
 use gpui::{App, AppContext as _, Context, Entity, EventEmitter, SharedString, Task};
 use mx_git_viewer::changelists::live::{FileLines, Link, PickedLines, Request, fingerprint};
 use mx_git_viewer::changelists::{Changelist, Changelists, Edit, Source, Store};
+use mx_git_viewer::filesystem::shell::{self, Copied};
+use mx_git_viewer::filesystem::{self, Pasted};
 use mx_git_viewer::git::details::{self, CommitDetails, Renames};
 use mx_git_viewer::git::diff::{self, DiffSource, FileDiff, LineNumbers, RowKey, RowSelection};
 use mx_git_viewer::git::log::{Filter, LogLoader, Scope, Snapshot};
 use mx_git_viewer::git::refs::RefKind;
 use mx_git_viewer::git::status::{self, ChangeKind, FileChange, Status};
 use mx_git_viewer::git::{ObjectId, command, init};
-use notify::Watcher as _;
+use notify::event::ModifyKind;
+use notify::{EventKind, Watcher as _};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -35,7 +38,7 @@ const FETCH_DELAY: Duration = Duration::from_millis(500);
 #[derive(Clone, Debug, PartialEq)]
 pub enum Document {
     Diff { source: DiffSource, change: FileChange },
-    /// A file of the working tree, read only.
+    /// A file of the working tree, that can be edited.
     File { path: String },
 }
 
@@ -73,11 +76,17 @@ pub enum ModelEvent {
     /// The filters were replaced to show the history of a file.
     FileHistory,
     Open(Document),
+    /// Same, at a line of the working tree counted from zero.
+    OpenAt(Document, usize),
+    /// A file or a folder was made in the working tree. Folders end with a slash.
+    Created(String),
+    /// Same, for one that has another path, or none anymore.
+    Moved { from: String, to: Option<String> },
     /// Something started or stopped loading.
     Activity,
     Notice { message: SharedString, is_error: bool },
-    /// The folder was not a repository, and now it is.
-    BecameRepository,
+    /// The folder became a repository, or is not one anymore.
+    RepositoryChanged,
 }
 
 /// What is only there in a repository.
@@ -152,6 +161,8 @@ pub struct RepoModel {
     pub selected: Option<ObjectId>,
     pub details: Option<Arc<CommitDetails>>,
     pub busy: Option<SharedString>,
+    /// Files are being copied, moved or deleted.
+    file_job: Option<SharedString>,
     /// Last time the remotes answered.
     pub fetched_at: Option<Instant>,
     looked_at: Option<Instant>,
@@ -232,6 +243,7 @@ impl RepoModel {
             selected: None,
             details: None,
             busy: None,
+            file_job: None,
             fetched_at: None,
             looked_at: None,
             fetch_failures: 0,
@@ -335,6 +347,7 @@ impl RepoModel {
     /// What is loading, the most important first.
     pub fn activity(&self) -> Option<SharedString> {
         if self.busy.is_some() { return self.busy.clone(); }
+        if self.file_job.is_some() { return self.file_job.clone(); }
         let labels: [(bool, &'static str); 6] = [
             (self.is_loading_log && !self.snapshot.complete, "Loading history…"),
             (self.is_reading_paths(), "Looking for commits…"),
@@ -406,6 +419,7 @@ impl RepoModel {
             return;
         }
         let loader: Arc<Mutex<LogLoader>> = repository.loader.clone();
+        let git_dir: PathBuf = repository.git_dir.clone();
         self.is_loading_log = true;
         cx.emit(ModelEvent::Activity);
         let scope: Scope = self.scope.clone();
@@ -425,7 +439,8 @@ impl RepoModel {
             let _ = this.update(cx, |this, cx| {
                 this.is_loading_log = false;
                 cx.emit(ModelEvent::Activity);
-                if let Err(error) = result {
+                // the status tells when there is no repository anymore
+                if let Err(error) = result && has_head_file(&git_dir) {
                     this.notice(format!("{error:#}"), true, cx);
                 }
                 if this.dirty.log {
@@ -603,7 +618,7 @@ impl RepoModel {
         });
         self.status_task = Some(cx.spawn(async move |this, cx| {
             if check.await {
-                let _ = this.update(cx, |_, cx| cx.emit(ModelEvent::BecameRepository));
+                let _ = this.update(cx, |_, cx| cx.emit(ModelEvent::RepositoryChanged));
             }
         }));
     }
@@ -621,18 +636,25 @@ impl RepoModel {
         self.is_loading_status = true;
         cx.emit(ModelEvent::Activity);
         let workdir: PathBuf = self.workdir.clone();
-        let read: Task<Result<(Status, Changelists, Vec<Stash>)>> = cx.background_executor().spawn(async move {
+        type Changes = (Status, Changelists, Vec<Stash>);
+        let read: Task<Result<Option<Changes>>> = cx.background_executor().spawn(async move {
+            // before anything else: there can be another repository above this folder
+            if is_repository_gone(&workdir, &git_dir) { return Ok(None); }
             let status: Status = status::read(&workdir, &git_dir)?;
             store.prune(&status.changes)?;
-            Ok((status, store.read()?, read_stashes(&workdir, &git_dir)))
+            Ok(Some((status, store.read()?, read_stashes(&workdir, &git_dir))))
         });
         self.status_task = Some(cx.spawn(async move |this, cx| {
-            let result: Result<(Status, Changelists, Vec<Stash>)> = read.await;
+            let result: Result<Option<Changes>> = read.await;
             let _ = this.update(cx, |this, cx| {
                 this.is_loading_status = false;
                 cx.emit(ModelEvent::Activity);
                 match result {
-                    Ok((status, changelists, stashes)) => {
+                    Ok(None) => {
+                        cx.emit(ModelEvent::RepositoryChanged);
+                        return;
+                    }
+                    Ok(Some((status, changelists, stashes))) => {
                         this.status = status;
                         this.has_status = true;
                         this.changelists = changelists;
@@ -965,6 +987,100 @@ impl RepoModel {
         })
     }
 
+    /// Changes files at the request of the user, without waiting for Git. `done` gets what `job` returned.
+    fn change_files<T: Send + 'static>(
+        &mut self,
+        label: &'static str,
+        job: impl FnOnce(&Path) -> Result<T> + Send + 'static,
+        done: impl FnOnce(T, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        if self.file_job.is_some() {
+            self.notice("Other files are still being changed", true, cx);
+            return;
+        }
+        self.file_job = Some(label.into());
+        cx.emit(ModelEvent::Activity);
+        let workdir: PathBuf = self.workdir.clone();
+        let work: Task<Result<T>> = cx.background_executor().spawn(async move { job(&workdir) });
+        cx.spawn(async move |this, cx| {
+            let result: Result<T> = work.await;
+            let _ = this.update(cx, |this, cx| {
+                this.file_job = None;
+                cx.emit(ModelEvent::Activity);
+                match result {
+                    Ok(value) => done(value, cx),
+                    Err(error) => this.notice(format!("{error:#}"), true, cx),
+                }
+                this.load_status(cx);
+            });
+        })
+        .detach();
+    }
+
+    /// Makes an empty file, or a folder, in a directory given with a trailing slash.
+    pub fn create_entry(&mut self, directory: String, name: String, is_folder: bool, cx: &mut Context<Self>) {
+        self.change_files(
+            if is_folder { "Creating the folder…" } else { "Creating the file…" },
+            move |workdir| match is_folder {
+                true => filesystem::create_folder(workdir, &directory, &name),
+                false => filesystem::create_file(workdir, &directory, &name),
+            },
+            move |path, cx| {
+                cx.emit(ModelEvent::Created(path.clone()));
+                if !is_folder {
+                    // ready to be written
+                    cx.emit(ModelEvent::OpenAt(Document::File { path }, 0));
+                }
+            },
+            cx,
+        );
+    }
+
+    pub fn rename_entry(&mut self, path: String, name: String, cx: &mut Context<Self>) {
+        let from: String = path.clone();
+        self.change_files(
+            "Renaming…",
+            move |workdir| filesystem::rename(workdir, &path, &name),
+            move |to, cx| cx.emit(ModelEvent::Moved { from, to: Some(to) }),
+            cx,
+        );
+    }
+
+    pub fn delete_entry(&mut self, path: String, cx: &mut Context<Self>) {
+        let from: String = path.clone();
+        self.change_files(
+            "Deleting…",
+            move |workdir| shell::recycle(&[native_path(workdir, &path)]),
+            move |(), cx| cx.emit(ModelEvent::Moved { from, to: None }),
+            cx,
+        );
+    }
+
+    /// Puts the files of the clipboard in a directory.
+    pub fn paste_files(&mut self, directory: String, cx: &mut Context<Self>) {
+        self.change_files(
+            "Pasting files…",
+            move |workdir| {
+                let copied: Copied = shell::copied_files().context("There is no file in the clipboard")?;
+                let pasted: Vec<Pasted> = filesystem::paste(workdir, &copied.paths, &directory, copied.is_cut)?;
+                if copied.is_cut {
+                    shell::forget_files();
+                }
+                Ok(pasted)
+            },
+            |pasted, cx| {
+                for Pasted { path, from } in pasted {
+                    if let Some(from) = from {
+                        cx.emit(ModelEvent::Moved { from, to: Some(path.clone()) });
+                    }
+                    cx.emit(ModelEvent::Created(path));
+                }
+            },
+            cx,
+        );
+    }
+
     pub fn git(&mut self, label: impl Into<SharedString>, args: &[&str], cx: &mut Context<Self>) {
         let args: Vec<String> = args.iter().map(|arg| (*arg).to_owned()).collect();
         self.execute(
@@ -1041,6 +1157,30 @@ impl RepoModel {
     pub fn has_head(&self) -> bool {
         self.snapshot.refs.head_target().is_some()
     }
+}
+
+/// Absolute path of a file, written the way Windows does.
+pub fn native_path(workdir: &Path, path: &str) -> PathBuf {
+    workdir.join(path.trim_end_matches('/').replace('/', std::path::MAIN_SEPARATOR_STR))
+}
+
+/// Every repository has this file, and it is among the first ones to go away with it.
+fn has_head_file(git_dir: &Path) -> bool {
+    git_dir.join("HEAD").is_file()
+}
+
+/// Whether the folder is not a repository anymore, once everything about it was deleted.
+fn is_repository_gone(workdir: &Path, git_dir: &Path) -> bool {
+    const PATIENCE: usize = 25;
+    let is_there = || workdir.join(".git").exists();
+    let was_inside: bool = git_dir.starts_with(workdir);
+    if has_head_file(git_dir) && (was_inside || is_there()) { return false; }
+    // files are deleted one by one
+    for _ in 0..PATIENCE {
+        if !is_there() { return true; }
+        std::thread::sleep(WATCH_DELAY);
+    }
+    false
 }
 
 /// None when the file is not the one the IDE has: it will tell again once both are the same.
@@ -1137,7 +1277,7 @@ fn without_verbatim_prefix(path: PathBuf) -> PathBuf {
 }
 
 /// New state of the plugin, or a request it is done with.
-fn is_link_event(path: &Path, kind: notify::EventKind) -> bool {
+fn is_link_event(path: &Path, kind: EventKind) -> bool {
     path.ends_with("ide/state.json") || (kind.is_remove() && path.parent().is_some_and(|parent| parent.ends_with("requests")))
 }
 
@@ -1167,6 +1307,8 @@ fn watch(
                     let first: String = inside.iter().next().map(|part| part.to_string_lossy().into_owned()).unwrap_or_default();
                     match first.as_str() {
                         "mx-git-viewer" => dirty.ide |= is_link_event(inside, event.kind),
+                        // the directory itself, which can be deleted
+                        "" => dirty.status |= event.kind.is_remove() || matches!(event.kind, EventKind::Modify(ModifyKind::Name(_))),
                         "refs" | "packed-refs" | "HEAD" | "config" => dirty.log = true,
                         "index" | "MERGE_HEAD" | "CHERRY_PICK_HEAD" | "REVERT_HEAD" | "rebase-merge" | "rebase-apply" => {
                             dirty.status = true;

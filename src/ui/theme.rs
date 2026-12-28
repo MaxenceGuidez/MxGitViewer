@@ -1,5 +1,7 @@
 use std::rc::Rc;
+use std::sync::Arc;
 use gpui::{App, Hsla, Pixels, Rgba, SharedString, hsla, px, rgb};
+use gpui_component::highlighter::HighlightTheme;
 use gpui_component::{Theme, ThemeConfig, ThemeRegistry, ThemeMode};
 use mx_git_viewer::git::status::ChangeKind;
 
@@ -126,6 +128,11 @@ pub fn install(cx: &mut App) -> anyhow::Result<()> {
         colors.scrollbar = gpui::transparent_black();
         colors.scrollbar_thumb = color(0x4b4d52);
         colors.scrollbar_thumb_hover = color(0x5d6066);
+        let mut highlights: HighlightTheme = (*theme.highlight_theme).clone();
+        highlights.style.editor_background = Some(color(ISLAND));
+        highlights.style.editor_gutter_background = Some(color(ISLAND));
+        highlights.style.editor_active_line = Some(color(0x212326));
+        theme.highlight_theme = Arc::new(highlights);
     });
     Ok(())
 }

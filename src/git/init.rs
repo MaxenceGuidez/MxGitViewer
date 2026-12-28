@@ -114,7 +114,7 @@ fn suggest(names: &[String]) -> Suggestion {
             None => name == marker,
         })
     };
-    let mut found: Vec<&Kind> = KINDS.iter().filter(|kind| kind.markers.iter().any(|marker| is_there(marker))).collect();
+    let mut found: Vec<&Kind> = KINDS.iter().filter(|kind| kind.markers.iter().any(&is_there)).collect();
     // Unity makes the files that .NET is recognized by
     if found.iter().any(|kind| kind.name == "Unity") {
         found.retain(|kind| kind.name != ".NET");

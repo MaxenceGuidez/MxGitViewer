@@ -320,7 +320,7 @@ pub fn file_label(change: &FileChange) -> Div {
         .child(change.file_name().to_owned())
 }
 
-/// "Open in…" and "Copy…" submenus of files, given by their relative path. The first one is opened.
+/// "Open in…" and "Copy path…" submenus of files, given by their relative path. The first one is opened.
 pub fn path_menus(
     menu: PopupMenu,
     workdir: PathBuf,
@@ -341,7 +341,7 @@ pub fn path_menus(
         menu.item(PopupMenuItem::new("Explorer").on_click(move |_, _, _| open_in_explorer(&shown)))
             .item(PopupMenuItem::new("Terminal").on_click(move |_, _, _| open_in_terminal(&entered)))
     })
-    .submenu("Copy…", window, cx, move |menu, _, _| {
+    .submenu("Copy path…", window, cx, move |menu, _, _| {
         let entry = |label: &'static str, text: &String| {
             let text: String = text.clone();
             PopupMenuItem::new(label).on_click(move |_, window, cx| copy(text.clone(), label, window, cx))

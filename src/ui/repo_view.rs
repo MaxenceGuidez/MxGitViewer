@@ -51,7 +51,13 @@ impl RepoView {
         let subscriptions: Vec<Subscription> = vec![
             cx.subscribe_in(&model, window, |this, _, event, window, cx| match event {
                 ModelEvent::Open(document) => {
-                    this.viewer.update(cx, |viewer, cx| viewer.open(document.clone(), cx));
+                    this.viewer.update(cx, |viewer, cx| viewer.open(document.clone(), window, cx));
+                }
+                ModelEvent::OpenAt(document, line) => {
+                    this.viewer.update(cx, |viewer, cx| viewer.open_at(document.clone(), *line, window, cx));
+                }
+                ModelEvent::Moved { from, to } => {
+                    this.viewer.update(cx, |viewer, cx| viewer.follow(from, to.as_deref(), cx));
                 }
                 ModelEvent::Reveal | ModelEvent::FileHistory => update_layout(cx, |layout| layout.set_open(Panel::History, true)),
                 ModelEvent::Notice { message, is_error } => notify(message.clone(), *is_error, window, cx),
@@ -88,9 +94,11 @@ impl RepoView {
         cx.notify();
     }
 
-    /// Opens files again, after the view of a plain folder gave way to the one of its repository.
-    pub fn open_documents(&self, documents: Vec<Document>, cx: &mut Context<Self>) {
-        self.viewer.update(cx, |viewer, cx| documents.into_iter().for_each(|document| viewer.open(document, cx)));
+    /// Opens files again, after the view of a plain folder and the one of its repository took the place of each other.
+    pub fn open_documents(&self, documents: Vec<Document>, window: &mut Window, cx: &mut Context<Self>) {
+        self.viewer.update(cx, |viewer, cx| {
+            documents.into_iter().for_each(|document| viewer.open(document, window, cx));
+        });
     }
 
     pub fn documents(&self, cx: &App) -> Vec<Document> {

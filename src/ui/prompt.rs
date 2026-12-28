@@ -1,5 +1,5 @@
 use super::theme::*;
-use super::widgets::{button, closes_from_title_bar, field};
+use super::widgets::{button, closes_from_title_bar, field, notify};
 use gpui::{
     App, AppContext as _, FocusHandle, Entity, InteractiveElement as _, IntoElement as _, ParentElement as _, SharedString, Styled as _, Window, div,
     prelude::FluentBuilder as _, px, rgb,
@@ -7,10 +7,12 @@ use gpui::{
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::WindowExt as _;
 use gpui_component::input::InputState;
+use std::ops::Range;
 use std::rc::Rc;
 
 type Answer = dyn Fn(String, &mut Window, &mut App);
 type Submit = dyn Fn(&mut Window, &mut App) -> bool;
+type Check = fn(&str) -> anyhow::Result<()>;
 
 /// A modal question with an optional text field.
 pub struct Prompt {
@@ -21,6 +23,8 @@ pub struct Prompt {
     alternative: Option<(SharedString, Rc<Answer>)>,
     is_danger: bool,
     allows_empty: bool,
+    selected: Option<Range<usize>>,
+    check: Option<Check>,
 }
 
 impl Prompt {
@@ -33,6 +37,8 @@ impl Prompt {
             alternative: None,
             is_danger: false,
             allows_empty: false,
+            selected: None,
+            check: None,
         }
     }
 
@@ -57,6 +63,18 @@ impl Prompt {
         self
     }
 
+    /// Bytes of the value to select, for the user to type over them.
+    pub fn select(mut self, range: Range<usize>) -> Self {
+        self.selected = Some(range);
+        self
+    }
+
+    /// The question stays until its answer passes. The reason why it does not is shown.
+    pub fn check(mut self, check: Check) -> Self {
+        self.check = Some(check);
+        self
+    }
+
     pub fn allow_empty(mut self) -> Self {
         self.allows_empty = true;
         self
@@ -67,6 +85,7 @@ pub fn open(prompt: Prompt, window: &mut Window, cx: &mut App, on_confirm: impl 
     let input: Option<Entity<InputState>> = prompt.input.map(|(placeholder, value)| {
         cx.new(|cx| InputState::new(window, cx).placeholder(placeholder).default_value(value))
     });
+    let check: Option<Check> = prompt.check;
     let allows_empty: bool = prompt.allows_empty || input.is_none();
     let submitting = |answer: Rc<Answer>| -> Rc<Submit> {
         let input: Option<Entity<InputState>> = input.clone();
@@ -74,6 +93,10 @@ pub fn open(prompt: Prompt, window: &mut Window, cx: &mut App, on_confirm: impl 
             let value: String =
                 input.as_ref().map(|input| input.read(cx).value().trim().to_owned()).unwrap_or_default();
             if value.is_empty() && !allows_empty { return false; }
+            if let Some(Err(error)) = check.map(|check| check(&value)) {
+                notify(format!("{error:#}"), true, window, cx);
+                return false;
+            }
             answer(value, window, cx);
             true
         })
@@ -132,7 +155,12 @@ pub fn open(prompt: Prompt, window: &mut Window, cx: &mut App, on_confirm: impl 
             )
     });
     if let Some(input) = focused {
-        input.update(cx, |input, cx| input.focus(window, cx));
+        input.update(cx, |input, cx| {
+            input.focus(window, cx);
+            if let Some(range) = prompt.selected {
+                input.set_selected_range(range, cx);
+            }
+        });
     } else if is_confirmed_by_enter {
         body.focus(window, cx);
     }

@@ -7,6 +7,7 @@ pub mod diff;
 pub mod files;
 pub mod graph;
 pub mod init;
+pub mod line_changes;
 pub mod log;
 pub mod refs;
 pub mod releases;

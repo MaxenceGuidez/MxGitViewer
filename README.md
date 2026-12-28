@@ -11,14 +11,19 @@ windows, without opening a project in an IDE.
 - Side-by-side diff with syntax highlighting and word-level changes
 - Images of about any format, in files and before and after a change: PNG, JPEG, GIF, WebP, AVIF, JPEG XL, SVG, TIFF, PSD,
   DDS, EXR and more, animated ones included. HEIC and the raw files of cameras use the codecs installed in Windows
-- Markdown files as formatted pages, with their images, their tables and links that open the files they lead to. One
-  button goes back to the source, and a diff can show both versions of the page
+- Markdown files as formatted pages, with their images, their tables and links that open the files they lead to. A
+  diff can show both versions of the page
+- Markdown files and SVG images as code, as they look, or both side by side
+- Files edited in place, saved as you type, without autocompletion
+- Changes since the last commit marked beside the line numbers: a click shows the old lines, goes to the next change,
+  rolls back or opens the diff
+- Files and folders created, renamed, copied, moved and deleted, with the clipboard of Windows and its recycle bin
 - Commit of whole files, blocks of changes or single lines
 - Changelists that can be dragged in any order, commit and push, rollback and stash
 - Files of the working directory, as a tree or a flat list, colored by Git status, with or without the hidden ones
 - One dialog to select files and directories, with a search: to find files, roll back, move to a changelist or filter the
   history
-- Files and diffs in tabs, in the middle of the window
+- Files and diffs in tabs that can be dragged in any order, in the middle of the window
 - Branch switcher with search in the title bar
 - Changelists shared with JetBrains IDEs through `.idea/workspace.xml`, or live with a plugin
 - Branches, tags and stashes: checkout, create, rename, delete, merge, rebase
@@ -44,7 +49,10 @@ windows, without opening a project in an IDE.
 | `Alt+0` | Show or hide the changes |
 | `Alt+9` | Show or hide the history |
 | `Ctrl+P` | Find files |
-| `Ctrl+F` | Search the history |
+| `Ctrl+F` | Search the history, or the file being edited |
+| `F2`, `Delete` | In the files, rename or delete |
+| `Ctrl+C`, `Ctrl+X`, `Ctrl+V` | In the files, copy, cut or paste them |
+| `Ctrl+S` | Save the open file now |
 | `Enter` or double click | In the history of a file, open what the commit changed in it |
 | `Ctrl+Enter` | Commit, from the message field |
 | `F5` | Refresh |
@@ -63,12 +71,19 @@ can be cleared.
 
 Any folder can be opened. Without a repository, only its files show. **Create repository** asks for a branch and an
 optional remote, suggests a `.gitignore` made for what the folder holds, and can commit every file right away. A folder
-opened here also notices when a repository is created in it by something else.
+opened here also notices when a repository is created in it, or deleted, by something else.
+
+## Edit a file
+
+Open it from the **Files** panel and type. It is saved half a second later, with the line endings and the encoding it
+had. When another application changes the file at the same time, nothing is overwritten: a bar asks which version to
+keep. Files that are not in Unicode, and those that are too large, can only be read.
 
 ## What is written in a repository
 
 Nothing that Git can see: the application keeps its data in `.git/mx-git-viewer`, so there is nothing to ignore. A
-plain folder stays untouched. Only two files can change outside of `.git`, on request: `.gitignore`, from a menu or when a
+plain folder stays untouched. Apart from the files that you edit, create, move or delete yourself, only two can change
+outside of `.git`, on request: `.gitignore`, from a menu or when a
 repository is created, and the `.idea/workspace.xml` of a JetBrains IDE when there is one and its changelists are edited.
 
 ## Commit a part of a file

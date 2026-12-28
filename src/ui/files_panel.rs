@@ -1,16 +1,16 @@
+use super::file_menu::{self, file_menu};
 use super::file_picker::{FilePicker, Files};
 use super::layout::{SharedLayout, is_simple, layout, update_layout};
 use super::model::{Document, ModelEvent, RepoModel};
 use super::theme::*;
-use super::widgets::{chevron, file_icon, icon, icon_button, panel_header, path_menus, separator, toggle_button, toolbar};
+use super::widgets::{chevron, file_icon, icon, icon_button, panel_header, separator, toggle_button, toolbar};
 use gpui::{
-    AnyElement, App, Context, Entity, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Render,
-    Rgba, StatefulInteractiveElement as _, Styled as _, Subscription, Task, UniformListScrollHandle, Window,
-    div, prelude::FluentBuilder as _, px, rgb, uniform_list,
+    AnyElement, App, Context, Entity, FocusHandle, InteractiveElement as _, IntoElement, KeyDownEvent,
+    ParentElement as _, Render, Rgba, ScrollStrategy, StatefulInteractiveElement as _, Styled as _, Subscription, Task,
+    UniformListScrollHandle, Window, div, prelude::FluentBuilder as _, px, rgb, uniform_list,
 };
-use gpui_component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
+use gpui_component::menu::ContextMenuExt as _;
 use gpui_component::scroll::Scrollbar;
-use mx_git_viewer::git::diff::DiffSource;
 use mx_git_viewer::git::files::{self, Entry};
 use mx_git_viewer::git::status::{ChangeKind, FileChange};
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -45,6 +45,11 @@ pub struct FilesPanel {
     changed_directories: FxHashSet<String>,
     rows: Vec<Row>,
     selected: Option<String>,
+    /// File to scroll to, once it is among the rows.
+    wanted: Option<String>,
+    focus: FocusHandle,
+    /// The mouse went down on a row, not beside them.
+    is_row_pressed: bool,
     is_visible: bool,
     is_stale: bool,
     refresh_task: Option<Task<()>>,
@@ -55,10 +60,11 @@ pub struct FilesPanel {
 impl FilesPanel {
     pub fn new(model: Entity<RepoModel>, cx: &mut Context<Self>) -> Self {
         let subscriptions: Vec<Subscription> = vec![
-            cx.subscribe(&model, |this, _, event, cx| {
-                if matches!(event, ModelEvent::StatusChanged) {
-                    this.refresh(cx);
-                }
+            cx.subscribe(&model, |this, _, event, cx| match event {
+                ModelEvent::StatusChanged => this.refresh(cx),
+                ModelEvent::Created(path) => this.reveal(path.clone(), cx),
+                ModelEvent::Moved { from, to } => this.follow(from, to.as_deref()),
+                _ => {}
             }),
             cx.observe_global::<SharedLayout>(|this, cx| {
                 if this.had_hidden != layout(cx).has_hidden_files {
@@ -84,6 +90,9 @@ impl FilesPanel {
             changed_directories: FxHashSet::default(),
             rows: Vec::new(),
             selected: None,
+            wanted: None,
+            focus: cx.focus_handle(),
+            is_row_pressed: false,
             is_visible: false,
             is_stale: true,
             refresh_task: None,
@@ -154,7 +163,41 @@ impl FilesPanel {
             self.push_directory("", 0, false, &mut rows);
         }
         self.rows = rows;
+        if let Some(row) = self.rows.iter().position(|row| Some(&row.path) == self.wanted.as_ref()) {
+            self.wanted = None;
+            self.scroll.scroll_to_item(row, ScrollStrategy::Nearest);
+        }
         cx.notify();
+    }
+
+    /// Selects a file that was just made, and opens the folders it is in.
+    fn reveal(&mut self, path: String, cx: &mut Context<Self>) {
+        let directory: &str = path.trim_end_matches('/').rfind('/').map_or("", |end| &path[..=end]);
+        self.open.extend(files::directories_of(directory).map(str::to_owned));
+        self.selected = Some(path.clone());
+        self.wanted = Some(path);
+        self.refresh(cx);
+    }
+
+    /// Keeps the selection and the open folders under their new names.
+    fn follow(&mut self, from: &str, to: Option<&str>) {
+        self.open = std::mem::take(&mut self.open).into_iter().filter_map(|path| moved(path, from, to)).collect();
+        self.selected = self.selected.take().and_then(|path| moved(path, from, to));
+    }
+
+    fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let is_secondary: bool = event.keystroke.modifiers.secondary(cx);
+        let selected: String = self.selected.clone().unwrap_or_default();
+        let has_selection: bool = !selected.is_empty();
+        match event.keystroke.key.as_str() {
+            "v" if is_secondary => file_menu::paste(&self.model, &selected, cx),
+            "c" if is_secondary && has_selection => file_menu::copy(&self.model, &selected, false, cx),
+            "x" if is_secondary && has_selection => file_menu::copy(&self.model, &selected, true, cx),
+            "delete" if has_selection => file_menu::ask_delete(&self.model, &selected, window, cx),
+            "f2" if has_selection => file_menu::ask_rename(&self.model, &selected, window, cx),
+            _ => return,
+        }
+        cx.stop_propagation();
     }
 
     fn push_files(&self, rows: &mut Vec<Row>) {
@@ -288,8 +331,9 @@ impl FilesPanel {
                         div().flex_1().min_w_0().truncate().text_color(rgb(TEXT_FAINT)).child(directory)
                     }))
                     .on_click(cx.listener(move |this, _, _, cx| this.click(&path, is_directory, cx)))
-                    .on_mouse_down(MouseButton::Right, cx.listener(move |this, _, _, cx| {
+                    .on_any_mouse_down(cx.listener(move |this, _, _, cx| {
                         this.selected = Some(context.clone());
+                        this.is_row_pressed = true;
                         cx.notify();
                     }))
                     .into_any_element()
@@ -312,38 +356,11 @@ pub fn find_files(model: &Entity<RepoModel>, window: &mut Window, cx: &mut App) 
     });
 }
 
-fn entry_menu(
-    menu: PopupMenu,
-    model: &Entity<RepoModel>,
-    path: &str,
-    window: &mut Window,
-    cx: &mut Context<PopupMenu>,
-) -> PopupMenu {
-    let is_directory: bool = path.ends_with('/');
-    let state: &RepoModel = model.read(cx);
-    let workdir: PathBuf = state.workdir.clone();
-    let open = |label: &'static str, document: Document| {
-        let model: Entity<RepoModel> = model.clone();
-        PopupMenuItem::new(label).on_click(move |_, _, cx| {
-            let document: Document = document.clone();
-            model.update(cx, |_, cx| cx.emit(ModelEvent::Open(document)));
-        })
-    };
-    let mut menu: PopupMenu = menu;
-    if !is_directory {
-        menu = menu.item(open("Open", Document::File { path: path.to_owned() }));
-        if let Some(change) = state.change_of(path) {
-            menu = menu.item(open("Show diff", Document::Diff { source: DiffSource::Worktree, change: change.clone() }));
-        }
-        menu = menu.separator();
-    }
-    if !state.is_repository() { return path_menus(menu, workdir, vec![path.to_owned()], window, cx); }
-    let model: Entity<RepoModel> = model.clone();
-    let filtered: String = path.to_owned();
-    let menu: PopupMenu = menu.item(PopupMenuItem::new("Show history").on_click(move |_, _, cx| {
-        model.update(cx, |model, cx| model.show_history(filtered.clone(), cx));
-    }));
-    path_menus(menu.separator(), workdir, vec![path.to_owned()], window, cx)
+/// Path of something after a move of `from`, which can be a folder it is in. None once it is deleted.
+pub fn moved(path: String, from: &str, to: Option<&str>) -> Option<String> {
+    let is_concerned: bool = path == from || (from.ends_with('/') && path.starts_with(from));
+    if !is_concerned { return Some(path); }
+    to.map(|to| format!("{to}{}", &path[from.len()..]))
 }
 
 impl Render for FilesPanel {
@@ -397,6 +414,14 @@ impl Render for FilesPanel {
             .child(
                 div()
                     .id("files")
+                    .track_focus(&self.focus)
+                    .on_key_down(cx.listener(Self::on_key))
+                    .on_any_mouse_down(cx.listener(|this, _, _, cx| {
+                        if !std::mem::take(&mut this.is_row_pressed) {
+                            this.selected = None;
+                            cx.notify();
+                        }
+                    }))
                     .relative()
                     .flex_1()
                     .min_h_0()
@@ -409,10 +434,8 @@ impl Render for FilesPanel {
                     .child(Scrollbar::vertical(&self.scroll))
                     .context_menu(move |menu, window, cx| {
                         let state: &Self = panel.read(cx);
-                        match state.selected.clone() {
-                            Some(path) => entry_menu(menu, &state.model.clone(), &path, window, cx),
-                            None => menu.label("Select a file"),
-                        }
+                        let path: String = state.selected.clone().unwrap_or_default();
+                        file_menu(menu, &state.model.clone(), &path, None, window, cx)
                     }),
             )
     }

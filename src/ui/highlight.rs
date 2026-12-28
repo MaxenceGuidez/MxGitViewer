@@ -36,6 +36,10 @@ impl Syntax {
         }
     }
 
+    pub fn has_blocks(self) -> bool {
+        matches!(self, Self::CLike | Self::Markup)
+    }
+
     /// Of a block of code, by the name or the extension of its language.
     pub fn of_language(language: &str) -> Self {
         let language: String = language.to_lowercase();
@@ -76,6 +80,15 @@ pub struct Highlighter {
 impl Highlighter {
     pub fn new(syntax: Syntax) -> Self {
         Self { syntax, in_block: false }
+    }
+
+    /// Starts on a line that is already in a block comment, or not.
+    pub fn inside(syntax: Syntax, in_block: bool) -> Self {
+        Self { syntax, in_block }
+    }
+
+    pub fn is_in_block(&self) -> bool {
+        self.in_block
     }
 
     pub fn line(&mut self, text: &str) -> Spans {

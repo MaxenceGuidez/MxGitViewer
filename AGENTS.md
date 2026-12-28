@@ -21,7 +21,11 @@ Speed is the main feature: judge every change by its cost at startup, on refresh
   - `contents.rs`: where each version of a file is, and its bytes, for what is not text
   - `files.rs`: directories and ignored paths of the working tree
   - `init.rs`: turns a folder into a repository, and suggests its `.gitignore`
+  - `line_changes.rs`: lines of a file that changed since the last commit, for the marks beside its text
   - `releases.rs`: versions of Git for Windows, read with `curl` and cached for a day
+- `src/filesystem/`: files of the user, no interface code: create, rename, paste
+  - `text.rs`: reads and saves a text without changing its encoding or line endings, and tells when the disk changed
+  - `shell.rs`: clipboard of files and recycle bin of Windows
 - `src/images/`: decodes pictures, no interface code; `EXTENSIONS` tells which files are some
 - `src/changelists/`: JetBrains changelists; `live.rs` talks to the plugin of a running IDE
 - `jetbrains-plugin/`: that plugin, in Java, built by `build.ps1` against an installed IDE
@@ -32,6 +36,8 @@ Speed is the main feature: judge every change by its cost at startup, on refresh
   - `repo_view.rs`: arranges the panels from `Layout`; `layout.rs` holds the current one and moves borders
   - `status_bar.rs`: path of the file on screen, and what is running
   - `viewer_panel.rs`: background of the window, tabs of files and diffs, each one a `DiffPanel`
+  - `file_editor.rs`: text of a file, with its marks, its saves and its conflicts, inside a `DiffPanel`
+  - `file_menu.rs`: right-click menu of a file, the same in the files and on the tabs
   - `image_view.rs`: draws pictures, in place of the text of a `DiffPanel`
   - `markdown_view.rs`: draws Markdown, in place of the text of a `DiffPanel`
   - `tab_strip.rs`: row of tabs that scrolls, shared by the title bar and the viewer
@@ -72,6 +78,19 @@ Speed is the main feature: judge every change by its cost at startup, on refresh
   losing them
 - Say "repository" in the interface, never "project", except for the projects of JetBrains IDEs
 - `Settings::erase` deletes everything the application stores: keep it in one of the two folders it knows
+
+## Editing files
+
+- No autocompletion: the editor only edits text
+- Every save compares the disk with the version last read, by its fingerprint. When it differs, the user chooses; never
+  overwrite. Edits that cannot be saved keep their tab open
+- Edits are saved after a short pause, and at once before their tab closes or the application quits
+- A file whose bytes would not come back the same is shown, not edited: `NotEditable` says why
+- Deleting goes to the recycle bin; renaming a tracked file goes through `git mv`
+- An entry of `file_menu` that cannot apply here is left out; one that cannot apply now is disabled
+- A `DiffPanel` shows its content through `View`: source, split or rendered. The selector floats over the text and moves
+  down with the bars of the editor
+- `ModelEvent::RepositoryChanged` opens the folder again when its `.git` appears or goes away
 
 ## Partial commits
 

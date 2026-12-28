@@ -6,10 +6,10 @@ use super::widgets::empty_state;
 use anyhow::{Context as _, Result, ensure};
 use gpui::{
     AnyElement, App, AppContext as _, ClickEvent, Context, Div, Entity, ImageCacheError, ImageSource, InteractiveElement as _,
-    IntoElement, ParentElement as _, Pixels, RenderImage, ScrollEvent, SharedString, SharedUri, StyleRefinement, Styled as _,
+    IntoElement, ListOffset, ParentElement as _, Pixels, RenderImage, ScrollEvent, SharedString, SharedUri, StyleRefinement, Styled as _,
     WeakEntity, Window, canvas, div, px, rgb,
 };
-use gpui_base::text::{CodeBlock, MarkdownExtensions};
+use gpui_base::text::{CaretAffinity, CodeBlock, MarkdownExtensions, MarkdownNode, markdown_ast::Node};
 use gpui_base::{TextView, TextViewState, TextViewStyle};
 use mx_git_viewer::git::ObjectId;
 use mx_git_viewer::git::contents::{self, Version};
@@ -23,6 +23,11 @@ const PAGE_FONT_SIZE: Pixels = px(15.);
 /// Longer lines are hard to follow.
 const PAGE_WIDTH: Pixels = px(860.);
 const MIN_MARGIN: Pixels = px(28.);
+
+/// Same room under the last line as in the source.
+const END_GAP: Pixels = px(100.);
+/// Stands for that room in the text, since the page has no margin that scrolls along.
+const END_MARK: &str = "<mx-end>";
 
 type Picture = Result<Arc<RenderImage>, ImageCacheError>;
 /// Pictures of a page by address, empty while they are read.
@@ -45,6 +50,13 @@ impl Source {
         let content: Vec<u8> = version.read(workdir)?;
         ensure!(content.len() <= MAX_SIZE, "This file is too large to be formatted. Its source can still be read.");
         Ok(Self { text: String::from_utf8_lossy(&content).into_owned(), commit })
+    }
+}
+
+impl Source {
+    /// Text of the working tree that is being edited. None when it is too large.
+    pub fn edited(text: String) -> Option<Self> {
+        (text.len() <= MAX_SIZE).then_some(Self { text, commit: None })
     }
 }
 
@@ -75,7 +87,14 @@ impl Pages {
         cx: &mut Context<T>,
     ) -> Self {
         let sides: [Option<Page>; 2] = sources.map(|source| source.map(|source| Page::new(source, cx)));
-        Self { model, path, sides, is_change, extensions: MarkdownExtensions::default().frontmatter(), width: px(0.) }
+        let extensions: MarkdownExtensions = MarkdownExtensions::default()
+            .frontmatter()
+            .block_parser(|node, _| match node {
+                Node::Html(html) if html.value == END_MARK => Some(MarkdownNode::new("end", ())),
+                _ => None,
+            })
+            .block_renderer("end", |_, _, _| div().h(END_GAP));
+        Self { model, path, sides, is_change, extensions, width: px(0.) }
     }
 
     /// Takes other versions of the same file, without moving in the pages that go on.
@@ -83,7 +102,7 @@ impl Pages {
         for (side, source) in self.sides.iter_mut().zip(sources) {
             match (side.as_mut(), source) {
                 (Some(page), Some(source)) if page.commit == source.commit => {
-                    page.text.update(cx, |text, cx| text.set_text(&source.text, cx));
+                    page.text.update(cx, |text, cx| text.set_text(&with_end(&source.text), cx));
                 }
                 (_, source) => {
                     if let Some(old) = std::mem::replace(side, source.map(|source| Page::new(source, cx))) {
@@ -92,6 +111,30 @@ impl Pages {
                 }
             }
         }
+    }
+
+    /// Brings what a place of the source gives to the top of the page.
+    pub fn scroll_to_source(&self, offset: usize, cx: &mut App) {
+        let Some(page) = &self.sides[1] else { return };
+        page.text.update(cx, |text, cx| {
+            text.set_hit_testable(true, cx);
+            if offset == 0 {
+                text.list_state().scroll_to(ListOffset::default());
+                cx.notify();
+                return;
+            }
+            if let Some(place) = text.bounds_for_source_offset(offset, CaretAffinity::Downstream) {
+                text.list_state().scroll_by(place.top() - text.bounds().top());
+                cx.notify();
+                return;
+            }
+            // out of sight, so its place is not known
+            let rendered = text.rendered_text();
+            let end: usize = rendered.source().len();
+            let Some(place) = rendered.range_for_source(offset.min(end)..end) else { return };
+            text.list_state().scroll_to_end();
+            let _ = text.reveal_range(place.start..place.start, cx);
+        });
     }
 
     /// Gives back the room that the pictures take on the graphics card.
@@ -189,7 +232,7 @@ impl Pages {
 
 impl Page {
     fn new(source: Source, cx: &mut App) -> Self {
-        let text: Entity<TextViewState> = cx.new(|cx| TextViewState::markdown(&source.text, cx));
+        let text: Entity<TextViewState> = cx.new(|cx| TextViewState::markdown(&with_end(&source.text), cx));
         Self { commit: source.commit, text, pictures: Pictures::default() }
     }
 
@@ -236,6 +279,22 @@ impl Page {
             })
         }
     }
+}
+
+/// Text of a page, followed by the room under it.
+fn with_end(text: &str) -> String {
+    let mut fence: Option<&str> = None;
+    for line in text.lines() {
+        let line: &str = line.trim_start_matches(' ');
+        let mark: &str = &line[..line.len() - line.trim_start_matches(['`', '~']).len()];
+        match fence {
+            Some(open) if line.trim_end() == mark && mark.starts_with(open) => fence = None,
+            None if mark.starts_with("```") || mark.starts_with("~~~") => fence = Some(mark),
+            _ => {}
+        }
+    }
+    // a block of code left open goes on until the end
+    format!("{text}\n{}\n\n{END_MARK}\n", fence.unwrap_or_default())
 }
 
 fn read_picture(

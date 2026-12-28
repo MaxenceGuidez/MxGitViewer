@@ -231,6 +231,19 @@ impl<T: 'static> TabStrip<T> {
     }
 }
 
+/// Moves an item of a list. Returns where the active one is afterwards.
+pub fn move_item<T>(items: &mut Vec<T>, active: usize, from: usize, to: usize) -> usize {
+    if from >= items.len() || to >= items.len() { return active; }
+    let item: T = items.remove(from);
+    items.insert(to, item);
+    match active {
+        active if active == from => to,
+        active if from < active && active <= to => active - 1,
+        active if to <= active && active < from => active + 1,
+        active => active,
+    }
+}
+
 /// Moves the row just enough to get a tab out of the shades. Tells whether it had to.
 fn bring(scroll: &ScrollHandle, index: usize) -> bool {
     let Some(tab) = scroll.bounds_for_item(index) else { return false };
@@ -242,4 +255,21 @@ fn bring(scroll: &ScrollHandle, index: usize) -> bool {
     if x == offset.x { return false; }
     scroll.set_offset(point(x, offset.y));
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_active_tab_stays_active_when_tabs_move() {
+        for active in 0..4 {
+            for (from, to) in (0..4).flat_map(|from| (0..4).map(move |to| (from, to))) {
+                let mut tabs: Vec<usize> = vec![0, 1, 2, 3];
+                let moved: usize = move_item(&mut tabs, active, from, to);
+                assert_eq!(tabs[moved], active, "{active} after {from} to {to}");
+                assert_eq!(tabs[to], from);
+            }
+        }
+    }
 }

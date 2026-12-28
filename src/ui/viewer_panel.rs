@@ -1,10 +1,12 @@
 use super::diff_panel::DiffPanel;
+use super::file_menu::file_menu;
+use super::files_panel::moved;
 use super::init_dialog::InitDialog;
 use super::layout::is_simple;
-use super::model::{Document, ModelEvent, RepoModel};
-use super::tab_strip::{Behavior, TabStrip};
+use super::model::{Document, RepoModel};
+use super::tab_strip::{Behavior, TabStrip, move_item};
 use super::theme::*;
-use super::widgets::{button, close_button, file_icon, icon, path_menus, toolbar};
+use super::widgets::{button, close_button, dragged_label, file_icon, icon, toolbar};
 use gpui::{
     AnyElement, App, AppContext as _, ClickEvent, Context, Entity, InteractiveElement as _, IntoElement, MouseButton,
     ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px, rgb,
@@ -14,8 +16,10 @@ use gpui_component::button::ButtonVariants as _;
 use gpui_component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
 use gpui_component::tooltip::Tooltip;
 use mx_git_viewer::git::diff::DiffSource;
-use mx_git_viewer::git::status::FileChange;
-use std::path::PathBuf;
+
+/// Position of the tab being moved.
+#[derive(Clone, Copy)]
+struct DraggedFile(usize);
 
 /// Background of the application: open files and diffs, one tab each.
 pub struct ViewerPanel {
@@ -71,12 +75,33 @@ impl ViewerPanel {
         cx.notify();
     }
 
-    pub fn open(&mut self, document: Document, cx: &mut Context<Self>) {
+    /// Same as `open`, at a line of the working tree.
+    pub fn open_at(&mut self, document: Document, line: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.open(document, window, cx);
+        self.tabs[self.active].update(cx, |tab, cx| tab.go_to_line(line, window, cx));
+    }
+
+    /// Keeps the tabs of files that moved, and closes the ones of files that were deleted.
+    pub fn follow(&mut self, from: &str, to: Option<&str>, cx: &mut Context<Self>) {
+        let mut closed: Vec<usize> = Vec::new();
+        for (index, tab) in self.tabs.iter().enumerate() {
+            let path: String = tab.read(cx).document.path().to_owned();
+            match moved(path.clone(), from, to) {
+                Some(new) if new != path => tab.update(cx, |tab, cx| tab.follow_file(new, cx)),
+                None if matches!(tab.read(cx).document, Document::File { .. }) => closed.push(index),
+                _ => {}
+            }
+        }
+        closed.into_iter().rev().for_each(|index| self.close(index, cx));
+        cx.notify();
+    }
+
+    pub fn open(&mut self, document: Document, window: &mut Window, cx: &mut Context<Self>) {
         let known: Option<usize> = self.tabs.iter().position(|tab| tab.read(cx).document.is_same(&document));
         self.active = known.unwrap_or_else(|| {
             let model: Entity<RepoModel> = self.model.clone();
             let position: usize = (self.active + 1).min(self.tabs.len());
-            let tab: Entity<DiffPanel> = cx.new(|cx| DiffPanel::new(model, document, cx));
+            let tab: Entity<DiffPanel> = cx.new(|cx| DiffPanel::new(model, document, window, cx));
             cx.observe(&tab, |_, _, cx| cx.notify()).detach();
             self.tabs.insert(position, tab);
             position
@@ -92,7 +117,11 @@ impl ViewerPanel {
     }
 
     fn close(&mut self, index: usize, cx: &mut Context<Self>) {
-        if index >= self.tabs.len() { return; }
+        let Some(tab) = self.tabs.get(index).cloned() else { return };
+        if !tab.update(cx, |tab, cx| tab.save_now(cx)) {
+            self.keep(index, cx);
+            return;
+        }
         self.tabs.remove(index);
         if index < self.active || self.active == self.tabs.len() {
             self.active = self.active.saturating_sub(1);
@@ -100,15 +129,38 @@ impl ViewerPanel {
         self.sync(cx);
     }
 
+    /// Shows a tab that cannot be closed, since its edits would be lost.
+    fn keep(&mut self, index: usize, cx: &mut Context<Self>) {
+        self.activate(index, cx);
+        let name: String = self.tabs[index].read(cx).document.file_name().to_owned();
+        self.model.update(cx, |model, cx| {
+            model.notice(format!("{name} could not be saved. Choose which version to keep, or undo your edits."), true, cx);
+        });
+    }
+
     pub fn close_active(&mut self, cx: &mut Context<Self>) {
         self.close(self.active, cx);
     }
 
     fn close_all(&mut self, except: Option<usize>, cx: &mut Context<Self>) {
-        let kept: Option<Entity<DiffPanel>> = except.and_then(|index| self.tabs.get(index).cloned());
-        self.tabs = kept.into_iter().collect();
+        let excepted: Option<Entity<DiffPanel>> = except.and_then(|index| self.tabs.get(index).cloned());
+        let closed = |tab: &Entity<DiffPanel>, cx: &mut Context<Self>| {
+            excepted.as_ref() != Some(tab) && tab.update(cx, |tab, cx| tab.save_now(cx))
+        };
+        let count: usize = self.tabs.len();
+        self.tabs = std::mem::take(&mut self.tabs).into_iter().filter(|tab| !closed(tab, cx)).collect();
         self.active = 0;
+        if count > 0 && self.tabs.len() > usize::from(excepted.is_some()) {
+            let index: usize = self.tabs.iter().position(|tab| Some(tab) != excepted.as_ref()).unwrap_or(0);
+            self.keep(index, cx);
+            return;
+        }
         self.sync(cx);
+    }
+
+    fn move_tab(&mut self, from: usize, to: usize, cx: &mut Context<Self>) {
+        self.active = move_item(&mut self.tabs, self.active, from, to);
+        cx.notify();
     }
 
     fn tab_menu(menu: PopupMenu, panel: &Entity<Self>, window: &mut Window, cx: &mut Context<PopupMenu>) -> PopupMenu {
@@ -117,42 +169,16 @@ impl ViewerPanel {
         let document: Document = tab.read(cx).document.clone();
         let is_only: bool = viewer.tabs.len() == 1;
         let model: Entity<RepoModel> = viewer.model.clone();
-        let state: &RepoModel = model.read(cx);
-        let path: String = document.path().to_owned();
-        let is_repository: bool = state.is_repository();
-        let workdir: PathBuf = state.workdir.clone();
-        let change: Option<FileChange> = state.change_of(&path).cloned();
-        let has_file: bool = workdir.join(&path).is_file();
-        let open = |label: &'static str, document: Option<Document>| {
-            let model: Entity<RepoModel> = model.clone();
-            PopupMenuItem::new(label).disabled(document.is_none()).on_click(move |_, _, cx| {
-                let Some(document) = document.clone() else { return };
-                model.update(cx, |_, cx| cx.emit(ModelEvent::Open(document)));
-            })
-        };
-        let other: PopupMenuItem = match document {
-            Document::File { .. } => {
-                open("Show diff", change.map(|change| Document::Diff { source: DiffSource::Worktree, change }))
-            }
-            Document::Diff { .. } => open("Show file", has_file.then(|| Document::File { path: path.clone() })),
-        };
         let entry = |label: &'static str, run: fn(&mut Self, &mut Context<Self>)| {
             let panel: Entity<Self> = panel.clone();
             PopupMenuItem::new(label).on_click(move |_, _, cx| panel.update(cx, run))
-        };
-        let history: PopupMenuItem = {
-            let model: Entity<RepoModel> = model.clone();
-            let path: String = path.clone();
-            PopupMenuItem::new("Show history")
-                .on_click(move |_, _, cx| model.update(cx, |model, cx| model.show_history(path.clone(), cx)))
         };
         let menu: PopupMenu = menu
             .item(entry("Close", |panel, cx| panel.close(panel.context, cx)))
             .item(entry("Close others", |panel, cx| panel.close_all(Some(panel.context), cx)).disabled(is_only))
             .item(entry("Close all", |panel, cx| panel.close_all(None, cx)))
-            .separator()
-            .when(is_repository, |menu| menu.item(other).item(history).separator());
-        path_menus(menu, workdir, vec![path], window, cx)
+            .separator();
+        file_menu(menu, &model, document.path(), Some(&document), window, cx)
     }
 
     fn color_of(&self, document: &Document, cx: &App) -> gpui::Rgba {
@@ -182,6 +208,7 @@ impl ViewerPanel {
         let document: &Document = &tab.read(cx).document;
         let is_active: bool = index == self.active;
         let name: String = document.file_name().to_owned();
+        let label: String = name.clone();
         let glyph: AnyElement = glyph_of(document);
         let tooltip: String = match document {
             Document::File { path } => path.clone(),
@@ -226,6 +253,9 @@ impl ViewerPanel {
                     })),
             )
             .on_click(cx.listener(move |this, _, _, cx| this.activate(index, cx)))
+            .on_drag(DraggedFile(index), move |_, _, _, cx| cx.new(|_| dragged_label(label.clone())))
+            .drag_over::<DraggedFile>(|style, _, _, _| style.bg(rgb(SELECTION)))
+            .on_drop(cx.listener(move |this, moved: &DraggedFile, _, cx| this.move_tab(moved.0, index, cx)))
             .on_aux_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
                 if event.is_middle_click() {
                     this.close(index, cx);
@@ -268,7 +298,7 @@ fn render_folder(model: &Entity<RepoModel>, cx: &App) -> gpui::Div {
                 .font_weight(gpui::FontWeight::SEMIBOLD)
                 .child("This folder is not a repository yet"),
         )
-        .child(text("Its files can be read here. With a repository, you also get"))
+        .child(text("Its files can be opened and edited here. With a repository, you also get"))
         .child(text("their history, their changes, branches and remotes."))
         .child(
             div().pt(px(12.)).child(
