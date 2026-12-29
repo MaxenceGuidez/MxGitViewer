@@ -120,16 +120,21 @@ pub fn search_field(state: &Entity<InputState>) -> Input {
     field(state).cleanable(true).prefix(icon("search", px(14.), rgb(TEXT_DIM)))
 }
 
-/// Refs under one name, with a label of each color over the others.
-pub fn ref_label(colors: impl IntoIterator<Item = u32>, name: impl IntoElement) -> Div {
+/// A label of each color, one over the other.
+pub fn ref_icons(colors: impl IntoIterator<Item = u32>) -> Div {
     let tags = colors.into_iter().enumerate().map(|(index, color)| {
         icon("tag", px(13.), rgb(color)).when(index > 0, |tag| tag.ml(px(-6.)))
     });
+    div().flex().flex_none().children(tags)
+}
+
+/// Refs under one name.
+pub fn ref_label(colors: impl IntoIterator<Item = u32>, name: impl IntoElement) -> Div {
     div()
         .flex()
         .items_center()
         .gap(px(4.))
-        .child(div().flex().flex_none().children(tags))
+        .child(ref_icons(colors))
         .child(div().max_w(px(200.)).truncate().child(name))
 }
 

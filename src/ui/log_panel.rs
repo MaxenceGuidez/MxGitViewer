@@ -9,17 +9,18 @@ use super::prompt::{self, Prompt};
 use super::rewriting::{ask_drop, ask_reset, ask_reword, entry, open_rebase, refusal, restore, revert_args, undo_commit, NOT_IN_BRANCH};
 use super::theme::*;
 use super::time;
-use super::widgets::{Refusable as _, close_button, copy, empty_state, field_toggle, icon, icon_button, menu_button, ref_label, search_field, separator, toggle_button, toolbar};
+use super::widgets::{Refusable as _, close_button, copy, empty_state, field_toggle, icon, icon_button, menu_button, ref_icons, ref_label, search_field, separator, toggle_button, toolbar};
 use gpui::{
     AnyElement, App, AppContext as _, Context, Div, Entity, FocusHandle, Focusable, InteractiveElement as _, IntoElement,
     KeyDownEvent, MouseButton, MouseDownEvent, ParentElement as _, Pixels, Point, Render, ScrollHandle, ScrollStrategy, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, UniformListScrollHandle, Window, div,
+    Stateful, StatefulInteractiveElement as _, Styled as _, Subscription, UniformListScrollHandle, Window, div,
     point, prelude::FluentBuilder as _, px, rgb, uniform_list,
 };
 use gpui_component::button::Button;
 use gpui_component::input::{InputEvent, InputState};
 use gpui_component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_component::scroll::Scrollbar;
+use gpui_component::tooltip::Tooltip;
 use mx_git_viewer::git::diff::DiffSource;
 use mx_git_viewer::git::log::{Commit, Filter, Scope, Snapshot};
 use mx_git_viewer::git::refs::{Head, RefKind, Reference};
@@ -29,9 +30,13 @@ use std::ops::Range;
 
 const AUTHOR_WIDTH: f32 = 140.;
 const DATE_WIDTH: f32 = 128.;
-/// Narrower lists drop the author, then the date, to keep the subjects readable.
+/// Narrower lists drop the author, then the names of the refs, then the date, to keep the subjects readable.
 const AUTHOR_MIN_LIST_WIDTH: f32 = 560.;
+const REFS_MIN_LIST_WIDTH: f32 = 480.;
 const DATE_MIN_LIST_WIDTH: f32 = 400.;
+const REFS_MAX_WIDTH: f32 = 360.;
+/// Part of the list that the refs of a commit can take.
+const REFS_MAX_SHARE: f32 = 0.4;
 const PAGE: isize = 20;
 const DAY: i64 = 24 * 60 * 60;
 
@@ -501,7 +506,7 @@ impl LogPanel {
                             .when(head == Some(id), |subject| subject.font_weight(gpui::FontWeight::BOLD))
                             .child(snapshot.subject(commit).to_owned()),
                     )
-                    .children(decorations(snapshot, index, head == Some(id)))
+                    .children(decorations(snapshot, index, head == Some(id), list_width))
                     .when(list_width >= AUTHOR_MIN_LIST_WIDTH, |row| {
                         let author: String = snapshot.author(commit).name.clone();
                         row.child(div().flex_none().w(px(AUTHOR_WIDTH)).truncate().child(author))
@@ -604,8 +609,8 @@ fn authors_by_activity(snapshot: &Snapshot) -> Vec<String> {
     names.into_iter().take(60).map(|(name, _)| name.to_owned()).collect()
 }
 
-/// Labels of the refs pointing at a commit, `origin & main` when in sync.
-fn decorations(snapshot: &Snapshot, commit: u32, is_head: bool) -> Option<Div> {
+/// Labels of the refs pointing at a commit, `origin & main` when in sync. Whole names show under the mouse.
+fn decorations(snapshot: &Snapshot, commit: u32, is_head: bool, list_width: f32) -> Option<Stateful<Div>> {
     let refs: Option<&Vec<u32>> = snapshot.decorations.get(&commit);
     let is_detached: bool = is_head && snapshot.refs.current_branch().is_none();
     if refs.is_none() && !is_detached { return None; }
@@ -648,12 +653,16 @@ fn decorations(snapshot: &Snapshot, commit: u32, is_head: bool) -> Option<Div> {
         }
     }
     const SHOWN: usize = 3;
+    const SHORT_NAME: usize = 8;
+    let has_names: bool = list_width >= REFS_MIN_LIST_WIDTH;
     let hidden: usize = labels.len().saturating_sub(SHOWN);
+    let names: String = labels.iter().map(|(_, name)| name.as_str()).collect::<Vec<&str>>().join(", ");
     Some(
         div()
+            .id(("refs", commit))
             .flex()
             .flex_none()
-            .max_w(px(360.))
+            .max_w(px(REFS_MAX_WIDTH.min(list_width * REFS_MAX_SHARE)))
             .items_center()
             .gap(px(8.))
             .text_color(rgb(TEXT_DIM))
@@ -663,9 +672,15 @@ fn decorations(snapshot: &Snapshot, commit: u32, is_head: bool) -> Option<Div> {
                     .min_w_0()
                     .overflow_hidden()
                     .gap(px(8.))
-                    .children(labels.into_iter().take(SHOWN).map(|(colors, name)| ref_label(colors, name))),
+                    .children(labels.into_iter().take(SHOWN).map(|(colors, name)| match has_names {
+                        // the long names make room for the short ones
+                        true if name.chars().count() > SHORT_NAME => ref_label(colors, name).min_w_0(),
+                        true => ref_label(colors, name).flex_none(),
+                        false => ref_icons(colors),
+                    })),
             )
-            .when(hidden > 0, |labels| labels.child(div().flex_none().child(format!("+{hidden}")))),
+            .when(hidden > 0, |labels| labels.child(div().flex_none().child(format!("+{hidden}"))))
+            .tooltip(move |window, cx| Tooltip::new(names.clone()).build(window, cx)),
     )
 }
 

@@ -10,7 +10,7 @@ use futures::StreamExt as _;
 use futures::channel::mpsc;
 use gpui::{
     AnyElement, App, Bounds, ClickEvent, ContentMask, Context, Entity, EventEmitter, InteractiveElement as _, IntoElement,
-    MouseMoveEvent, ParentElement as _, Pixels, Point, Render, ScrollEvent, SharedString, StatefulInteractiveElement as _,
+    MouseMoveEvent, ParentElement as _, Pixels, Point, Render, ScrollEvent, SharedString, Size, StatefulInteractiveElement as _,
     Styled as _, Subscription, Task, TextAlign, TextRun, TruncateFrom, Window, anchored, canvas, deferred, div, fill, point,
     prelude::FluentBuilder as _, px, rgb, rgba, size,
 };
@@ -29,8 +29,6 @@ const DATE_LEFT: Pixels = px(10.);
 const NAME_LEFT: Pixels = px(86.);
 /// Between the column and the line numbers.
 const GAP: Pixels = px(4.);
-/// Part of a row that can be cut without cutting what is written in it.
-const FREE_ABOVE: Pixels = px(3.);
 /// Time on a commit after which it is described.
 const CARD_DELAY: Duration = Duration::from_millis(350);
 /// Strength of the background of the oldest commit, compared with the latest.
@@ -225,8 +223,8 @@ impl BlameColumn {
     }
 
     /// The column is beside the text, which does not get the wheel there.
-    fn scroll(&mut self, event: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let delta: Pixels = event.delta.pixel_delta(window.line_height()).y;
+    fn scroll(&mut self, event: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let delta: Pixels = event.delta.pixel_delta(LINE_HEIGHT).y;
         self.state.update(cx, |state, cx| {
             let offset: Point<Pixels> = state.scroll_offset();
             state.set_scroll_offset(point(offset.x, (offset.y + delta).min(px(0.))), cx);
@@ -253,7 +251,6 @@ impl BlameColumn {
     }
 
     fn paint(&mut self, area: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        let mut above: Option<u32> = None;
         let write = |text: SharedString, left: Pixels, row: Bounds<Pixels>, color: u32, window: &mut Window, cx: &mut App| {
             if text.is_empty() { return; }
             let run: TextRun = TextRun {
@@ -268,15 +265,9 @@ impl BlameColumn {
             let _ = line.paint(point(area.left() + left, row.top()), row.size.height, TextAlign::Left, None, window, cx);
         };
         let rows: Vec<(Bounds<Pixels>, Option<u32>)> = self.rows(cx);
-        for (index, &(row, rank)) in rows.iter().enumerate() {
-            // the next line says it when this one is cut by the top of the text
-            let is_cut: bool = row.top() + FREE_ABOVE < area.top();
-            let is_left_to_next: bool = is_cut && rows.get(index + 1).is_some_and(|(_, next)| *next == rank);
-            let is_first: bool = above != rank && !is_left_to_next;
-            if !is_left_to_next {
-                above = rank;
-            }
-            let Some(rank) = rank else { continue };
+        // the lines of a commit that follow each other say it once
+        for lines in rows.chunk_by(|(_, above), (_, below)| above == below) {
+            let (&[(first, Some(rank)), ..], &[.., (last, _)]) = (lines, lines) else { continue };
             let is_hovered: bool = self.hovered == Some(rank);
             let tint: gpui::Rgba = match is_hovered {
                 true => rgb(SELECTION),
@@ -285,11 +276,11 @@ impl BlameColumn {
                     gpui::Rgba { a: latest.a * (FAINTEST + (1. - FAINTEST) * self.blame.freshness(rank)), ..latest }
                 }
             };
-            let band: Bounds<Pixels> =
-                Bounds::new(point(area.left(), row.top()), size(area.size.width - GAP, row.size.height));
-            window.paint_quad(fill(band, tint));
-            // the lines of a commit that follow each other say it once
-            if !is_first { continue; }
+            let band: Size<Pixels> = size(area.size.width - GAP, last.bottom() - first.top());
+            window.paint_quad(fill(Bounds::new(point(area.left(), first.top()), band), tint));
+            // stays at the top of the text until the last line pushes it away
+            let top: Pixels = first.top().max(area.top()).min(last.top());
+            let row: Bounds<Pixels> = Bounds::new(point(first.left(), top), first.size);
             let Some(time) = self.blame.origin(rank).map(|origin| origin.time) else { continue };
             let color: u32 = if is_hovered { TEXT } else { TEXT_DIM };
             let name: SharedString = self.name_of(rank, cx);
