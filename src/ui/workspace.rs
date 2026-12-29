@@ -6,6 +6,7 @@ use super::init_dialog::InitDialog;
 use super::layout::{SharedLayout, appearance, chosen_layout, is_simple, update_appearance, update_layout};
 use super::model::{Document, ModelEvent, RepoModel};
 use super::repo_view::RepoView;
+use super::help_dialog::HelpDialog;
 use super::settings_dialog::{SettingsDialog, notice_dot};
 use super::tab_strip::{Behavior, TabStrip, move_item};
 use super::theme::*;
@@ -76,6 +77,9 @@ impl Workspace {
             // works on the page without any repository, where nothing has the focus
             cx.observe_keystrokes(|_, event, window, cx| {
                 let keystroke: &gpui::Keystroke = &event.keystroke;
+                if keystroke.key == "f1" {
+                    HelpDialog::open(window, cx);
+                }
                 if keystroke.key == "m" && keystroke.modifiers.shift && keystroke.modifiers.secondary(cx) {
                     switch_interface(window, cx);
                 }
@@ -554,9 +558,14 @@ impl Workspace {
         };
         div()
             .relative()
+            .flex()
             .flex_none()
             .mr(px(6.))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(
+                icon_button("help", "circle-question-mark", "Help (F1)", true)
+                    .on_click(|_, window, cx| HelpDialog::open(window, cx)),
+            )
             .child(
                 icon_button("settings", "settings", notice.unwrap_or("Settings"), true)
                     .on_click(move |_, window, cx| {

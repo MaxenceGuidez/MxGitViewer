@@ -1,7 +1,7 @@
 use super::theme::{ROW_HEIGHT, WINDOW, lane_color};
 use gpui::{
-    AnyElement, App, Bounds, Hsla, IntoElement as _, PathBuilder, Pixels, Point, Styled as _, UniformListDecoration,
-    Window, canvas, fill, point, px, rgb, size,
+    AnyElement, App, BorderStyle, Bounds, Hsla, IntoElement as _, PathBuilder, Pixels, Point, Styled as _,
+    UniformListDecoration, Window, canvas, fill, point, px, quad, rgb, size,
 };
 use mx_git_viewer::git::graph::{Edge, RowGraph};
 use mx_git_viewer::git::log::Snapshot;
@@ -11,7 +11,8 @@ use std::sync::Arc;
 
 const LANE_WIDTH: f32 = 15.;
 const LEFT_MARGIN: f32 = 15.;
-const NODE_RADIUS: f32 = 4.;
+pub const NODE_RADIUS: f32 = 4.;
+const RING_RADIUS: f32 = 8.;
 const LINE_WIDTH: f32 = 1.5;
 /// Wider graphs are clipped so that subjects stay readable.
 const MAX_LANES: u16 = 14;
@@ -257,16 +258,30 @@ fn paint_node(origin: Point<Pixels>, row: usize, column: u16, color: Hsla, is_he
     paint_disc(center, NODE_RADIUS, color, window);
 }
 
-fn paint_disc(center: Point<Pixels>, radius: f32, color: Hsla, window: &mut Window) {
-    let bounds: Bounds<Pixels> =
-        Bounds::new(center - point(px(radius), px(radius)), size(px(radius * 2.), px(radius * 2.)));
-    window.paint_quad(fill(bounds, color).corner_radii(px(radius)));
+pub fn paint_disc(center: Point<Pixels>, radius: f32, color: Hsla, window: &mut Window) {
+    paint_circle(center, radius, color, 0., color, window);
 }
 
 /// Tells where the user is.
-fn paint_ring(center: Point<Pixels>, color: Hsla, window: &mut Window) {
-    paint_disc(center, NODE_RADIUS + 3.5, color, window);
-    paint_disc(center, NODE_RADIUS + 2., rgb(WINDOW).into(), window);
+pub fn paint_ring(center: Point<Pixels>, color: Hsla, window: &mut Window) {
+    paint_circle(center, RING_RADIUS, rgb(WINDOW).into(), LINE_WIDTH, color, window);
+}
+
+/// Whole pixels of the screen, or a side would be thinner than the others.
+fn paint_circle(
+    center: Point<Pixels>,
+    radius: f32,
+    background: Hsla,
+    border: f32,
+    border_color: Hsla,
+    window: &mut Window,
+) {
+    let scale: f32 = window.scale_factor();
+    let snap = |length: Pixels| px((f32::from(length) * scale).round() / scale);
+    let (radius, border): (Pixels, Pixels) = (snap(px(radius)), snap(px(border)));
+    let corner: Point<Pixels> = point(snap(center.x) - radius, snap(center.y) - radius);
+    let bounds: Bounds<Pixels> = Bounds::new(corner, size(radius * 2., radius * 2.));
+    window.paint_quad(quad(bounds, radius, background, border, border_color, BorderStyle::Solid));
 }
 
 #[cfg(test)]

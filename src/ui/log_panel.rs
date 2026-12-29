@@ -7,7 +7,7 @@ use super::model::{Document, ModelEvent, RepoModel};
 use super::prompt::{self, Prompt};
 use super::theme::*;
 use super::time;
-use super::widgets::{close_button, copy, empty_state, field_toggle, icon, icon_button, menu_button, search_field, separator, toggle_button, toolbar};
+use super::widgets::{close_button, copy, empty_state, field_toggle, icon, icon_button, menu_button, ref_label, search_field, separator, toggle_button, toolbar};
 use gpui::{
     AnyElement, App, AppContext as _, Context, Div, Entity, FocusHandle, Focusable, InteractiveElement as _, IntoElement,
     KeyDownEvent, MouseButton, MouseDownEvent, ParentElement as _, Pixels, Point, Render, ScrollHandle, ScrollStrategy, SharedString,
@@ -493,7 +493,7 @@ impl LogPanel {
                             .when(head == Some(id), |subject| subject.font_weight(gpui::FontWeight::BOLD))
                             .child(snapshot.subject(commit).to_owned()),
                     )
-                    .children(snapshot.decorations.get(&index).map(|refs| decorations(snapshot, refs)))
+                    .children(decorations(snapshot, index, head == Some(id)))
                     .when(list_width >= AUTHOR_MIN_LIST_WIDTH, |row| {
                         let author: String = snapshot.author(commit).name.clone();
                         row.child(div().flex_none().w(px(AUTHOR_WIDTH)).truncate().child(author))
@@ -597,15 +597,25 @@ fn authors_by_activity(snapshot: &Snapshot) -> Vec<String> {
 }
 
 /// Labels of the refs pointing at a commit, `origin & main` when in sync.
-fn decorations(snapshot: &Snapshot, refs: &[u32]) -> Div {
-    let refs: Vec<&Reference> = refs.iter().map(|&position| &snapshot.refs.all[position as usize]).collect();
+fn decorations(snapshot: &Snapshot, commit: u32, is_head: bool) -> Option<Div> {
+    let refs: Option<&Vec<u32>> = snapshot.decorations.get(&commit);
+    let is_detached: bool = is_head && snapshot.refs.current_branch().is_none();
+    if refs.is_none() && !is_detached { return None; }
+    let refs: Vec<&Reference> =
+        refs.into_iter().flatten().map(|&position| &snapshot.refs.all[position as usize]).collect();
     let is_current = |reference: &Reference| {
         reference.kind == RefKind::Local && snapshot.refs.current_branch() == Some(reference.name.as_str())
     };
     let mut labels: Vec<(Vec<u32>, String)> = Vec::new();
     let mut paired: Vec<&str> = Vec::new();
-    for reference in refs.iter().filter(|reference| reference.kind == RefKind::Local) {
-        let color: u32 = if is_current(reference) { YELLOW } else { REF_GREEN };
+    if is_detached {
+        labels.push((vec![YELLOW], "HEAD".into()));
+    }
+    let mut locals: Vec<&Reference> = refs.iter().copied().filter(|reference| reference.kind == RefKind::Local).collect();
+    locals.sort_by_key(|reference| !is_current(reference));
+    for reference in locals {
+        let mut colors: Vec<u32> = vec![REF_GREEN];
+        colors.extend(is_current(reference).then_some(YELLOW));
         let upstream: Option<&&Reference> = refs.iter().find(|other| {
             other.kind == RefKind::Remote && other.name.split_once('/').is_some_and(|(_, name)| name == reference.name)
         });
@@ -613,9 +623,10 @@ fn decorations(snapshot: &Snapshot, refs: &[u32]) -> Div {
             Some(upstream) => {
                 paired.push(&upstream.name);
                 let remote: &str = upstream.name.split('/').next().unwrap_or_default();
-                labels.push((vec![PURPLE, color], format!("{remote} & {}", reference.name)));
+                colors.insert(0, PURPLE);
+                labels.push((colors, format!("{remote} & {}", reference.name)));
             }
-            None => labels.push((vec![color], reference.name.clone())),
+            None => labels.push((colors, reference.name.clone())),
         }
     }
     for reference in &refs {
@@ -623,32 +634,31 @@ fn decorations(snapshot: &Snapshot, refs: &[u32]) -> Div {
             RefKind::Remote if !paired.contains(&reference.name.as_str()) => {
                 labels.push((vec![PURPLE], reference.name.clone()));
             }
-            RefKind::Tag => labels.push((vec![0x9aa0a8], reference.name.clone())),
-            RefKind::Stash => labels.push((vec![0x9aa0a8], "stash".into())),
+            RefKind::Tag => labels.push((vec![TAG_GREY], reference.name.clone())),
+            RefKind::Stash => labels.push((vec![TAG_GREY], "stash".into())),
             _ => {}
         }
     }
     const SHOWN: usize = 3;
     let hidden: usize = labels.len().saturating_sub(SHOWN);
-    div()
-        .flex()
-        .flex_none()
-        .max_w(px(360.))
-        .overflow_hidden()
-        .items_center()
-        .gap(px(8.))
-        .text_color(rgb(TEXT_DIM))
-        .children(labels.into_iter().take(SHOWN).map(|(colors, name)| {
-            div()
-                .flex()
-                .items_center()
-                .gap(px(4.))
-                .child(div().flex().children(colors.into_iter().enumerate().map(|(index, color)| {
-                    icon("tag", px(13.), rgb(color)).when(index > 0, |tag| tag.ml(px(-6.)))
-                })))
-                .child(div().max_w(px(200.)).truncate().child(name))
-        }))
-        .when(hidden > 0, |labels| labels.child(format!("+{hidden}")))
+    Some(
+        div()
+            .flex()
+            .flex_none()
+            .max_w(px(360.))
+            .items_center()
+            .gap(px(8.))
+            .text_color(rgb(TEXT_DIM))
+            .child(
+                div()
+                    .flex()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .gap(px(8.))
+                    .children(labels.into_iter().take(SHOWN).map(|(colors, name)| ref_label(colors, name))),
+            )
+            .when(hidden > 0, |labels| labels.child(div().flex_none().child(format!("+{hidden}")))),
+    )
 }
 
 fn commit_menu(menu: PopupMenu, model: &Entity<RepoModel>, cx: &App) -> PopupMenu {

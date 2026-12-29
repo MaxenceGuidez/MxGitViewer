@@ -15,7 +15,7 @@ use gpui::{
     canvas, deferred, div, fill, point, prelude::FluentBuilder as _, px, relative, rgb, rgba, size,
 };
 use gpui_base::input::{DiagnosticColors, InputEditorStyle, SearchMatcher};
-use gpui_component::ActiveTheme as _;
+use gpui_component::{ActiveTheme as _, Sizable as _};
 use gpui_component::button::ButtonVariants as _;
 use gpui_component::input::{
     Copy, Cut, Editor, EditorState, Escape, FoldRange, GutterColumn, GutterStyle, HighlightStyleResolver, InputEdit, InputEvent,
@@ -1127,6 +1127,15 @@ fn mark_bounds(state: &EditorState, change: &LineChange, left: Pixels) -> Option
     Some(Bounds::from_corners(point(left, top), point(left + WIDE_MARK_WIDTH, bottom)))
 }
 
+/// Mark of lines as high as `area`, for the help.
+pub fn paint_mark_sample(kind: LineChangeKind, area: Bounds<Pixels>, window: &mut Window) {
+    let mark: Bounds<Pixels> = match kind {
+        LineChangeKind::Deleted => Bounds::new(point(area.left(), area.center().y), size(WIDE_MARK_WIDTH, px(0.))),
+        _ => area,
+    };
+    paint_mark(kind, mark, false, area, window);
+}
+
 fn paint_mark(kind: LineChangeKind, bounds: Bounds<Pixels>, is_wide: bool, area: Bounds<Pixels>, window: &mut Window) {
     let color: gpui::Rgba = rgb(color_of(kind));
     if kind != LineChangeKind::Deleted {
@@ -1167,6 +1176,8 @@ impl Render for FileEditor {
             .appearance(false)
             .bordered(false)
             .readonly(!is_editable)
+            // no room above the first line, where the mouse would leave the gutter
+            .xsmall()
             .gutter_style(numbers)
             .h(relative(1.))
             .font_family(MONO_FONT)

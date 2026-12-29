@@ -7,13 +7,13 @@ use super::markdown_view::{Page, Pages, Source, Twins, is_markdown};
 use super::model::{Document, ModelEvent, RepoModel};
 use super::search_bar::Searchable as _;
 use super::theme::*;
-use super::widgets::{empty_state, icon, icon_button, weight};
+use super::widgets::{banner, empty_state, icon, icon_button, weight};
 use crate::memory;
 use anyhow::{Context as _, Result};
 use gpui::{
     AnyElement, AnyWindowHandle, App, AppContext as _, Context, Div, Entity, FocusHandle, Focusable, InteractiveElement as _,
     IntoElement, ParentElement as _, Pixels, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
-    Task, Window, div, prelude::FluentBuilder as _, px, rgb, rgba,
+    Task, Window, div, prelude::FluentBuilder as _, px, rgb,
 };
 use gpui_component::resizable::{h_resizable, resizable_panel};
 use gpui_component::tooltip::Tooltip;
@@ -21,6 +21,7 @@ use mx_git_viewer::filesystem::text::{self, TextFile};
 use mx_git_viewer::git::ObjectId;
 use mx_git_viewer::git::contents::{self, Version};
 use mx_git_viewer::git::diff::{self, DiffSource};
+use mx_git_viewer::git::files;
 use mx_git_viewer::git::line_changes::Committed;
 use mx_git_viewer::git::status::{ChangeKind, FileChange};
 use mx_git_viewer::images;
@@ -99,6 +100,7 @@ enum Visual {
 struct Content {
     body: Option<Body>,
     visual: Option<Result<Visual>>,
+    is_ignored: bool,
 }
 
 /// Tab of the viewer: a side-by-side diff, or a file of the working tree.
@@ -122,6 +124,8 @@ pub struct DiffPanel {
     task: Option<Task<()>>,
     page_task: Option<Task<()>>,
     is_visible: bool,
+    /// Left out of Git by its `.gitignore`.
+    pub is_ignored: bool,
     /// The working tree changed while the tab was hidden.
     is_stale: bool,
     _subscriptions: Vec<Subscription>,
@@ -170,6 +174,7 @@ impl DiffPanel {
             task: None,
             page_task: None,
             is_visible: true,
+            is_ignored: false,
             is_stale: false,
             _subscriptions: subscriptions,
         };
@@ -286,7 +291,12 @@ impl DiffPanel {
                     Visual::Pages(sources, twins)
                 })
             });
-            Ok(Content { body, visual })
+            let is_known: bool = change.is_some() || matches!(&body, Some(Body::File(_, _, Some(_))));
+            let is_ignored: bool = matches!(document, Document::File { .. })
+                && has_versions
+                && !is_known
+                && files::is_ignored(&workdir, document.path());
+            Ok(Content { body, visual, is_ignored })
         });
         let window: AnyWindowHandle = self.window;
         self.task = Some(cx.spawn(async move |this, cx| {
@@ -303,7 +313,8 @@ impl DiffPanel {
         self.error = None;
         self.visual_error = None;
         let visual: Option<Result<Visual>> = match result {
-            Ok(Content { body, visual }) => {
+            Ok(Content { body, visual, is_ignored }) => {
+                self.is_ignored = is_ignored;
                 match body {
                     Some(Body::File(file, role, committed)) => self.show_file(file, role, committed, saves, window, cx),
                     Some(Body::Diff(versions)) => self.show_diff(*versions, saves, window, cx),
@@ -568,6 +579,15 @@ impl DiffPanel {
         }
     }
 
+    fn render_banner(&self, cx: &App) -> Option<Div> {
+        if self.document.is_outside() {
+            let place: &str = if self.model.read(cx).is_repository() { "repository" } else { "folder" };
+            return Some(banner("triangle-alert", format!("This file is outside of the {place}"), ORANGE, ORANGE_TINT));
+        }
+        let Some(Sheet::Diff(diff)) = &self.sheet else { return None };
+        Some(banner("info", diff.read(cx).sameness()?, LINK, BLUE_TINT))
+    }
+
     fn render_visual(&self, cx: &App) -> AnyElement {
         if let Some(error) = &self.visual_error { return empty_state(error.clone()).into_any_element(); }
         if let Some(pictures) = &self.pictures { return pictures.render().into_any_element(); }
@@ -672,24 +692,8 @@ impl Render for DiffPanel {
         };
         view.flex()
             .flex_col()
-            .when(self.document.is_outside(), |view| view.child(outside_banner(self.model.read(cx).is_repository())))
+            .children(self.render_banner(cx))
             .child(div().relative().flex_1().min_h_0().child(content).children(self.render_selector(cx)))
     }
 }
 
-/// Tells that Git knows nothing about the file.
-fn outside_banner(is_repository: bool) -> Div {
-    let place: &str = if is_repository { "repository" } else { "folder" };
-    div()
-        .flex()
-        .flex_none()
-        .items_center()
-        .h(CONTROL_HEIGHT)
-        .px(px(12.))
-        .gap(px(7.))
-        .bg(rgba(ORANGE_TINT))
-        .text_size(SMALL_FONT_SIZE)
-        .text_color(rgb(ORANGE))
-        .child(icon("triangle-alert", px(13.), rgb(ORANGE)))
-        .child(format!("This file is outside of the {place}"))
-}

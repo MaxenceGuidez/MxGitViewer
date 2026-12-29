@@ -55,6 +55,8 @@ Speed is the main feature: judge every change by its cost at startup, on refresh
   - `tab_strip.rs`: row of tabs that scrolls, shared by the title bar and the viewer
   - `workspace.rs`: title bar and open projects; `branch_picker.rs`: its list of branches
   - `settings_dialog.rs`: pages of the settings; add one to `Page`
+  - `help_dialog.rs`: meaning of the icons and colors, and the shortcuts. Every new one goes there too. `paged_dialog.rs`
+    is the frame that it shares with the settings
   - `file_picker.rs`: dialog to select files, for anything that needs some; `tree.rs` gives rows to every tree
   - `inclusion.rs`: part of a file that goes into the next commit
 - `examples/bench_log.rs`: engine benchmark
@@ -113,6 +115,7 @@ Speed is the main feature: judge every change by its cost at startup, on refresh
 - A folded block never hides what the user goes to: the search and the marks of changes open it
 - `Ctrl+F` searches the history when it has the focus or when nothing else can be searched, the open file otherwise
 - `Ctrl+F` and `Ctrl+R` act on the section that has the focus, the one that can be edited otherwise
+- A diff without any change still shows both sides, under a banner. `widgets::banner` draws every one of them
 - The left side of a diff is never written. The right side is the file itself when the diff is about local changes, and as
   read-only as the left one when it is about a commit
 - An entry of `file_menu` that cannot apply here is left out; one that cannot apply now is disabled
@@ -122,8 +125,8 @@ Speed is the main feature: judge every change by its cost at startup, on refresh
 - Every text is searched with the same bar and the same matcher, one per section. The replace bar only shows over a text
   that can be edited, and pictures have no bar
 - A file from outside of the repository is a `Document::File` with its whole path: `is_outside` tells. Git, the history
-  and the watcher know nothing about it, so it is read again when its tab or the window comes back. Its tab is orange,
-  with a banner over its content
+  and the watcher know nothing about it, so it is read again when its tab or the window comes back. The
+  background of its tab is orange, with a banner over its content
 
 ## Drops
 

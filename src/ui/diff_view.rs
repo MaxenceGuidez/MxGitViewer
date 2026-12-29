@@ -39,7 +39,7 @@ const LEFT_OUT_OPACITY: f32 = 0.5;
 /// Rows over a change that the panel goes to before it was drawn.
 const ROWS_ABOVE: usize = 8;
 
-const COMMITTED: NotEditable = NotEditable("This version is read-only");
+const COMMITTED: NotEditable = NotEditable("This view is read-only");
 
 /// A diff and the texts of its sides, the one before first. A new or deleted file only has one.
 pub struct Versions {
@@ -56,7 +56,7 @@ impl Versions {
         }
         let shown = |text: String| (TextFile::shown(text), Role::Side(Some(COMMITTED)));
         if *source != DiffSource::Worktree {
-            if let Some(notice) = diff.notice { return Ok(Err(notice)); }
+            if let Some(notice) = diff.notice { return Self::without_changes(workdir, source, change, notice); }
             return Ok(Ok(Self { sides: [diff.side(0).map(shown), diff.side(1).map(shown)], diff }));
         }
         let is_new: bool = matches!(change.kind, ChangeKind::Added | ChangeKind::Untracked);
@@ -86,12 +86,35 @@ impl Versions {
         let diff: FileDiff = diff::between(before.as_deref().unwrap_or_default(), &file.text);
         Ok(Ok(Self { sides: [before.map(shown), after], diff }))
     }
+
+    /// Sides of a change of a commit that git shows no line of, unless they are not texts.
+    fn without_changes(
+        workdir: &Path,
+        source: &DiffSource,
+        change: &FileChange,
+        notice: &'static str,
+    ) -> Result<Result<Self, &'static str>> {
+        let mut texts: [Option<String>; 2] = [None, None];
+        for (text, version) in texts.iter_mut().zip(contents::versions(workdir, source, change)?) {
+            let Some(version) = version else { continue };
+            let content: Vec<u8> = version.read(workdir)?;
+            if diff::notice_of(&content).is_some() { return Ok(Err(notice)); }
+            *text = Some(text_of(&content));
+        }
+        let [before, after]: [&str; 2] = texts.each_ref().map(|text| text.as_deref().unwrap_or_default());
+        let diff: FileDiff = diff::between(before, after);
+        Ok(Ok(Self { sides: texts.map(|text| text.map(|text| (TextFile::shown(text), Role::Side(Some(COMMITTED))))), diff }))
+    }
+}
+
+fn text_of(content: &[u8]) -> String {
+    text::parse(content).map_or_else(|_| TextFile::show(content).text, |file| file.text)
 }
 
 fn committed(workdir: &Path, source: &DiffSource, change: &FileChange) -> Result<Option<String>> {
     let [before, _]: [Option<Version>; 2] = contents::versions(workdir, source, change)?;
     let content: Option<Vec<u8>> = before.map(|version| version.read(workdir)).transpose()?;
-    Ok(content.map(|content| text::parse(&content).map_or_else(|_| TextFile::show(&content).text, |file| file.text)))
+    Ok(content.map(|content| text_of(&content)))
 }
 
 /// Blank rows beside a line.
@@ -331,6 +354,16 @@ impl DiffView {
     /// Editor of a side, the one before first.
     pub fn editor(&self, side: usize) -> Option<&Entity<FileEditor>> {
         self.panes[side].as_ref().map(|pane| &pane.editor)
+    }
+
+    /// What there is to say when both sides are the same.
+    pub fn sameness(&self) -> Option<&'static str> {
+        let has_both: bool = self.panes.iter().all(Option::is_some);
+        if !has_both || !self.shown.borrow().diff.blocks.is_empty() { return None; }
+        Some(match self.change.old_path {
+            Some(_) => "File was renamed, its contents are identical",
+            None => "Contents are identical",
+        })
     }
 
     /// Takes what was read again. `saves` tells whether the file was written since. Returns false when it was read too
@@ -592,7 +625,8 @@ impl DiffView {
         let shown = self.shown.borrow();
         let blocks: usize = shown.diff.blocks.len();
         let position: String = match blocks {
-            0 => "Contents are identical".to_owned(),
+            // the banner tells
+            0 => String::new(),
             1 => "1 change".to_owned(),
             _ => format!("Change {} of {blocks}", self.block + 1),
         };

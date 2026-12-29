@@ -4,7 +4,8 @@ use super::theme::*;
 use gpui::{
     AnyElement, App, ClickEvent, ClipboardItem, Context, DispatchPhase, Div, ElementId, Entity, Hsla, InteractiveElement as _, IntoElement,
     MouseDownEvent, MouseExitEvent, MouseMoveEvent, ParentElement as _, Pixels, Render, SharedString, Stateful,
-    StatefulInteractiveElement as _, Styled, Svg, WeakEntity, Window, canvas, div, prelude::FluentBuilder as _, px, rgb, svg,
+    StatefulInteractiveElement as _, Styled, Svg, WeakEntity, Window, canvas, div, prelude::FluentBuilder as _, px, rgb,
+    rgba, svg,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Input, InputState};
@@ -71,6 +72,35 @@ pub fn field(state: &Entity<InputState>) -> Input {
 
 pub fn search_field(state: &Entity<InputState>) -> Input {
     field(state).cleanable(true).prefix(icon("search", px(14.), rgb(TEXT_DIM)))
+}
+
+/// Refs under one name, with a label of each color over the others.
+pub fn ref_label(colors: impl IntoIterator<Item = u32>, name: impl Into<SharedString>) -> Div {
+    let tags = colors.into_iter().enumerate().map(|(index, color)| {
+        icon("tag", px(13.), rgb(color)).when(index > 0, |tag| tag.ml(px(-6.)))
+    });
+    div()
+        .flex()
+        .items_center()
+        .gap(px(4.))
+        .child(div().flex().flex_none().children(tags))
+        .child(div().max_w(px(200.)).truncate().child(name.into()))
+}
+
+/// Line over a content, which says something about the whole of it.
+pub fn banner(glyph: &str, text: impl Into<SharedString>, color: u32, tint: u32) -> Div {
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .h(CONTROL_HEIGHT)
+        .px(px(12.))
+        .gap(px(7.))
+        .bg(rgba(tint))
+        .text_size(SMALL_FONT_SIZE)
+        .text_color(rgb(color))
+        .child(icon(glyph, px(13.), rgb(color)))
+        .child(text.into())
 }
 
 /// Size of a file, in the units of the Explorer.

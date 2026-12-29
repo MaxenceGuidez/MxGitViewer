@@ -3,7 +3,7 @@ use gpui::{
     SharedString, Style, TransformationMatrix, Window, px, rgb, size,
 };
 use mx_git_viewer::images;
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use std::panic::Location;
 use std::sync::LazyLock;
 
@@ -646,6 +646,73 @@ fn find_lower(name: &[u8]) -> Option<Icon> {
     memchr::memchr_iter(b'.', name).find_map(|dot| extensions.get(&name[dot + 1..])).or(start).copied()
 }
 
+/// A drawing with every name and extension that it stands for.
+pub struct FileKind {
+    icon: Icon,
+    keys: Vec<String>,
+    /// The same ones, to display.
+    pub names: SharedString,
+}
+
+impl FileKind {
+    pub fn icon(&self) -> AnyElement {
+        FileIcon(self.icon).into_any_element()
+    }
+}
+
+static KINDS: LazyLock<Vec<FileKind>> = LazyLock::new(|| {
+    let mut places: FxHashMap<Vec<(&str, u32)>, usize> = FxHashMap::default();
+    let mut kinds: Vec<(Icon, Vec<String>)> = Vec::new();
+    let mut add = |icon: Icon, keys: Vec<String>| {
+        let look: Vec<(&str, u32)> = icon.iter().map(|layer| (layer.path, layer.color)).collect();
+        let place: usize = *places.entry(look).or_insert(kinds.len());
+        match kinds.get_mut(place) {
+            Some((_, known)) => known.extend(keys),
+            None => kinds.push((icon, keys)),
+        }
+    };
+    let dotted = |extensions: &[&str]| extensions.iter().map(|extension| format!(".{extension}")).collect();
+    for (icon, extensions) in EXTENSIONS {
+        add(icon, dotted(extensions));
+    }
+    let known: &Table = &TABLES.extensions;
+    let pictures: Vec<&str> = images::EXTENSIONS
+        .iter()
+        .copied()
+        .filter(|extension| known.get(extension.as_bytes()).is_some_and(|icon| std::ptr::eq(*icon, PICTURE)))
+        .collect();
+    add(PICTURE, dotted(&pictures));
+    for (icon, names) in NAMES {
+        add(icon, names.iter().map(|name| (*name).to_owned()).collect());
+    }
+    add(PLAIN, vec!["any other file".to_owned()]);
+    kinds
+        .into_iter()
+        .map(|(icon, mut keys)| {
+            let mut seen: FxHashSet<String> = FxHashSet::default();
+            keys.retain(|key| seen.insert(key.clone()));
+            let names: SharedString = keys.join("  ").into();
+            FileKind { icon, keys, names }
+        })
+        .collect()
+});
+
+/// Every drawing, or the ones that a part of a name in lowercase finds, the closest ones first.
+pub fn search(query: &str) -> Vec<&'static FileKind> {
+    let query: &str = query.trim().trim_start_matches('*');
+    if query.is_empty() { return KINDS.iter().collect(); }
+    let rank = |key: &String| match key.find(query)? {
+        _ if key.trim_start_matches('.') == query.trim_start_matches('.') => Some(0),
+        0 => Some(1),
+        1 if key.starts_with('.') => Some(1),
+        _ => Some(2),
+    };
+    let mut found: Vec<(i32, &FileKind)> =
+        KINDS.iter().filter_map(|kind| Some((kind.keys.iter().filter_map(rank).min()?, kind))).collect();
+    found.sort_by_key(|(rank, _)| *rank);
+    found.into_iter().map(|(_, kind)| kind).collect()
+}
+
 /// Paints the layers without an element for each of them.
 struct FileIcon(Icon);
 
@@ -709,12 +776,23 @@ pub fn file_icon(name: &str) -> AnyElement {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rustc_hash::FxHashSet;
 
     /// Last drawing of an icon, the one that tells the type.
     fn drawing(name: &str) -> &'static str {
         let path: &str = find(name).last().unwrap().path;
         path.strip_prefix("icons/files/").and_then(|path| path.strip_suffix(".svg")).unwrap()
+    }
+
+    #[test]
+    fn every_drawing_is_listed_once_and_found() {
+        let looks: FxHashSet<Vec<(&str, u32)>> =
+            KINDS.iter().map(|kind| kind.icon.iter().map(|layer| (layer.path, layer.color)).collect()).collect();
+        assert_eq!(looks.len(), KINDS.len());
+        assert!(KINDS.iter().all(|kind| !kind.keys.is_empty()));
+        assert!(search("rs")[0].keys.contains(&".rs".to_owned()));
+        assert!(search("*.rs")[0].keys.contains(&".rs".to_owned()));
+        assert!(search("cargo.toml")[0].keys.contains(&"cargo.toml".to_owned()));
+        assert!(search("no such type").is_empty());
     }
 
     #[test]

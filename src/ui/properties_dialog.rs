@@ -11,7 +11,6 @@ use gpui::{
     SharedString, StatefulInteractiveElement as _, Styled as _, Task, Window, div, prelude::FluentBuilder as _, px, rgb,
 };
 use gpui_component::WindowExt as _;
-use gpui_component::button::ButtonVariants as _;
 use mx_git_viewer::filesystem::properties::{self, Content, Properties, Total};
 use mx_git_viewer::filesystem::shell;
 use mx_git_viewer::git::ObjectId;
@@ -305,8 +304,7 @@ impl Render for PropertiesDialog {
                         button("windows-properties", "Windows properties")
                             .outline()
                             .on_click(move |_, _, _| shell::show_properties(&shown)),
-                    )
-                    .child(button("close-properties", "Close").primary().on_click(|_, window, cx| window.close_dialog(cx))),
+                    ),
             )
     }
 }

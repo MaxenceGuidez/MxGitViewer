@@ -1,8 +1,9 @@
 use super::git_updates::GitUpdates;
 use super::layout::{SharedLayout, appearance, update_appearance, update_layout};
+use super::paged_dialog;
 use super::theme::*;
 use super::prompt::{self, Prompt};
-use super::widgets::{button, closes_from_title_bar, empty_state, icon, search_field};
+use super::widgets::{button, empty_state, icon};
 use gpui::{
     AnyElement, App, AppContext as _, Context, Div, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Render, Stateful,
     StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, prelude::FluentBuilder as _, px, relative, rgb,
@@ -90,36 +91,15 @@ impl SettingsDialog {
             let page: Page = if updates.read(cx).needs_attention() { Page::Git } else { Page::Appearance };
             Self { search, page, updates, on_erase: Rc::new(on_erase), _subscriptions: subscriptions }
         });
-        window.open_dialog(cx, move |view, _, _| {
-            view.title(div().text_size(px(14.)).font_weight(gpui::FontWeight::SEMIBOLD).child("Settings"))
-                .w(px(980.))
-                .margin_top(px(70.))
-                .bg(rgb(RAISED))
-                // enter belongs to the search field
-                .on_ok(|_, _, _| false)
-                .child(dialog.clone())
-        });
+        paged_dialog::open("Settings", dialog, window, cx);
     }
 
     fn render_entry(&self, page: Page, cx: &mut Context<Self>) -> AnyElement {
-        let is_shown: bool = page == self.page;
         let has_notice: bool = match page {
             Page::Appearance | Page::Reset => false,
             Page::Git => self.updates.read(cx).needs_attention(),
         };
-        div()
-            .id(page.name())
-            .flex()
-            .flex_none()
-            .items_center()
-            .h(CONTROL_HEIGHT)
-            .px(px(10.))
-            .gap(px(8.))
-            .rounded(CONTROL_RADIUS)
-            .when(is_shown, |row| row.bg(rgb(SELECTION)))
-            .when(!is_shown, |row| row.hover(|style| style.bg(rgb(CONTROL_HOVER))))
-            .child(icon(page.icon(), px(15.), rgb(TEXT_DIM)))
-            .child(div().flex_1().child(page.name()))
+        paged_dialog::entry(page.name(), page.icon(), page == self.page)
             .when(has_notice, |row| row.child(notice_dot()))
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.page = page;
@@ -328,25 +308,7 @@ impl Render for SettingsDialog {
             Page::Reset => self.render_reset(),
         };
         let entries: Vec<AnyElement> = found.iter().map(|&page| self.render_entry(page, cx)).collect();
-        div()
-            .flex()
-            .h(px(560.))
-            .pt(px(6.))
-            .gap(px(16.))
-            .occlude()
-            .child(closes_from_title_bar())
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_none()
-                    .w(px(190.))
-                    .gap(px(4.))
-                    .child(div().pb(px(6.)).child(search_field(&self.search)))
-                    .children(entries),
-            )
-            .child(div().flex_none().w(px(1.)).h_full().bg(rgb(CONTROL_BORDER)))
-            .child(div().flex_1().min_w_0().h_full().child(content))
+        paged_dialog::render(&self.search, entries, content)
     }
 }
 

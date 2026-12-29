@@ -6,8 +6,8 @@ use super::theme::*;
 use super::time;
 use super::tree::{Node, TreeRow, flat_rows, tree_rows};
 use super::widgets::{
-    button, chevron, copy, dragged_label, empty_state, file_label, icon, icon_button, path_menus, toggle_button,
-    toolbar,
+    button, chevron, copy, dragged_label, empty_state, file_label, icon, icon_button, path_menus, ref_label,
+    toggle_button, toolbar,
 };
 use gpui::{
     AnyElement, App, AppContext as _, Context, Div, DragMoveEvent, Entity, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
@@ -20,6 +20,7 @@ use mx_git_viewer::git::ObjectId;
 use mx_git_viewer::settings::Panel;
 use mx_git_viewer::git::details::{CommitDetails, Person};
 use mx_git_viewer::git::diff::DiffSource;
+use mx_git_viewer::git::refs::Refs;
 use mx_git_viewer::git::status::FileChange;
 use rustc_hash::FxHashSet;
 use std::ops::Range;
@@ -196,6 +197,18 @@ impl DetailsPanel {
             .collect()
     }
 
+    /// Every branch and tag that points at a commit.
+    fn labels(&self, id: &ObjectId, cx: &App) -> Vec<Div> {
+        let refs: &Refs = &self.model.read(cx).snapshot.refs;
+        let head: Option<Div> = (refs.head_target() == Some(*id)).then(|| ref_label([YELLOW], "HEAD"));
+        let others = refs
+            .all
+            .iter()
+            .filter(|reference| reference.target == *id)
+            .map(|reference| ref_label([ref_color(reference.kind)], reference.name.clone()));
+        head.into_iter().chain(others).collect()
+    }
+
     fn render_information(&self, details: &CommitDetails, cx: &mut Context<Self>) -> Stateful<Div> {
         let (subject, body) = details.message.split_once('\n').unwrap_or((&details.message, ""));
         let hash: String = details.id.to_string();
@@ -222,7 +235,11 @@ impl DetailsPanel {
                 div().text_color(rgb(TEXT_DIM)).child(format!("{}, {}", author.name, time::full(author.time, " at "))),
             );
         }
+        let labels: Vec<Div> = self.labels(&details.id, cx);
         information
+            .when(!labels.is_empty(), |panel| {
+                panel.child(div().flex().flex_wrap().gap_x(px(10.)).gap_y(px(4.)).children(labels))
+            })
             .child(
                 div()
                     .flex()

@@ -27,6 +27,7 @@ windows, without opening a project in an IDE.
   `Shift` moves. In the middle of the window, they open, even from outside of the repository: their tab is orange
 - Files dragged to other applications, from the files, the changes, a commit or a tab. They are copied, `Shift` moves them,
   and the ones of a commit leave as they were in it
+- Help with the meaning of every icon and color, and the types of files that each icon stands for
 - Properties of any file or folder: size, dates, encoding, last commit
 - Commit of whole files, blocks of changes or single lines
 - Changelists that can be dragged in any order, commit and push, rollback and stash
@@ -55,6 +56,7 @@ windows, without opening a project in an IDE.
 
 | Shortcut | Action |
 | --- | --- |
+| `F1` | Help: what the icons and the colors mean, and every shortcut |
 | `Alt+1` | Show or hide the files |
 | `Alt+0` | Show or hide the changes |
 | `Alt+9` | Show or hide the history |

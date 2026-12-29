@@ -191,11 +191,13 @@ impl ViewerPanel {
         file_menu(menu, &model, document.path(), Some(&document), window, cx)
     }
 
-    fn color_of(&self, document: &Document, cx: &App) -> gpui::Rgba {
-        match document {
+    /// Color of the name of a tab. The files from outside have their own background instead.
+    fn color_of(&self, tab: &DiffPanel, cx: &App) -> gpui::Rgba {
+        match &tab.document {
             Document::Diff { source: DiffSource::Commit { .. }, change } => change_color(change.kind),
-            _ if document.is_outside() => rgb(ORANGE),
-            _ => self.model.read(cx).change_of(document.path()).map_or(rgb(TEXT), |change| change_color(change.kind)),
+            document if document.is_outside() => rgb(TEXT),
+            _ if tab.is_ignored => rgb(IGNORED),
+            document => self.model.read(cx).change_of(document.path()).map_or(rgb(TEXT), |change| change_color(change.kind)),
         }
     }
 
@@ -211,7 +213,7 @@ impl ViewerPanel {
             .items_center()
             .gap(px(7.))
             .child(glyph_of(document))
-            .child(div().flex_1().min_w_0().truncate().text_color(self.color_of(document, cx)).child(name))
+            .child(div().flex_1().min_w_0().truncate().text_color(self.color_of(tab.read(cx), cx)).child(name))
             .into_any_element()
     }
 
@@ -234,7 +236,7 @@ impl ViewerPanel {
                 format!("{}, {origin}", change.path)
             }
         };
-        let color: gpui::Rgba = self.color_of(document, cx);
+        let color: gpui::Rgba = self.color_of(tab.read(cx), cx);
         div()
             .id(("file-tab", tab.entity_id()))
             .group("file-tab")

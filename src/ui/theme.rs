@@ -3,6 +3,7 @@ use std::sync::Arc;
 use gpui::{App, Hsla, Pixels, Rgba, SharedString, hsla, px, rgb};
 use gpui_component::highlighter::HighlightTheme;
 use gpui_component::{Theme, ThemeConfig, ThemeRegistry, ThemeMode};
+use mx_git_viewer::git::refs::RefKind;
 use mx_git_viewer::git::status::ChangeKind;
 
 pub const WINDOW: u32 = 0x26282c;
@@ -29,12 +30,15 @@ pub const IN_HEAD_HOVER: u32 = 0x2d3344;
 pub const GREEN: u32 = 0x73bd79;
 pub const RED: u32 = 0xe0716c;
 pub const YELLOW: u32 = 0xf5d273;
+/// Contents that are the same on both sides.
+pub const BLUE_TINT: u32 = 0x70aeff24;
 /// Files from outside of the repository.
 pub const ORANGE: u32 = 0xe8a25c;
 pub const ORANGE_TINT: u32 = 0xe8a25c1c;
 pub const ORANGE_ACTIVE: u32 = 0x4a3a2b;
 pub const PURPLE: u32 = 0xb086e8;
 pub const REF_GREEN: u32 = 0x5da963;
+pub const TAG_GREY: u32 = 0x9aa0a8;
 
 pub const DIFF_ADDED: u32 = 0x1f3427;
 pub const DIFF_REMOVED: u32 = 0x3a2326;
@@ -70,6 +74,15 @@ pub fn change_color(kind: ChangeKind) -> Rgba {
         ChangeKind::Conflicted => RED,
         ChangeKind::Untracked => 0xd5756c,
     })
+}
+
+/// Color of the label of a ref. `YELLOW` tells where the user is.
+pub fn ref_color(kind: RefKind) -> u32 {
+    match kind {
+        RefKind::Local => REF_GREEN,
+        RefKind::Remote => PURPLE,
+        RefKind::Tag | RefKind::Stash => TAG_GREY,
+    }
 }
 
 /// Lane colors: the first one is the main branch, others are spread around it.

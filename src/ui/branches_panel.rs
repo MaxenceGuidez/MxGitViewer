@@ -86,7 +86,7 @@ impl BranchesPanel {
                     let leaf: &str = reference.name.rsplit('/').next().unwrap_or(&reference.name);
                     let glyph: (&'static str, u32) = match kind {
                         _ if is_current => ("tag", YELLOW),
-                        RefKind::Tag => ("tag", 0x9aa0a8),
+                        RefKind::Tag => ("tag", TAG_GREY),
                         _ if matches!(leaf, "main" | "master") => ("star", YELLOW),
                         _ => ("git-branch", TEXT_DIM),
                     };
