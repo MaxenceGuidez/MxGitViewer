@@ -1268,6 +1268,12 @@ impl RepoModel {
         self.bring("Fetching…", &["fetch", "--all", "--prune"], cx);
     }
 
+    /// Last commit of the current branch that is on the server, as of the last fetch.
+    pub fn pushed(&self) -> Option<ObjectId> {
+        let name: &str = self.status.upstream.as_deref()?;
+        self.snapshot.refs.find(RefKind::Remote, name).map(|reference| reference.target)
+    }
+
     pub fn pull(&mut self, cx: &mut Context<Self>) {
         self.bring("Pulling…", &["pull", "--no-edit"], cx);
     }

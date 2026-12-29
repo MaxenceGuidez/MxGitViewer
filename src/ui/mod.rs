@@ -12,7 +12,6 @@ mod file_icons;
 mod file_menu;
 mod file_picker;
 mod files_panel;
-mod git_updates;
 mod graph_view;
 mod highlight;
 mod help_dialog;
@@ -35,10 +34,12 @@ mod tab_strip;
 mod theme;
 mod time;
 mod tree;
+mod updates;
 mod viewer_panel;
 mod widgets;
 mod workspace;
 
+use futures::channel::mpsc::UnboundedReceiver;
 use gpui::{App, AppContext as _, Bounds, Entity, WindowBounds, WindowOptions, point, px, size};
 use gpui_component::{Root, TitleBar};
 use model::Early;
@@ -46,7 +47,8 @@ use mx_git_viewer::settings::Settings;
 use std::path::PathBuf;
 use workspace::Workspace;
 
-pub fn run(requested: Option<PathBuf>) {
+/// `folders` comes from the applications that start while this one is open.
+pub fn run(requested: Option<PathBuf>, folders: Option<UnboundedReceiver<Option<PathBuf>>>) {
     let settings: Settings = Settings::load();
     let first: Option<PathBuf> = requested.clone().or_else(|| settings.first_open().cloned());
     let early: Option<Early> = first.map(Early::open);
@@ -81,6 +83,9 @@ pub fn run(requested: Option<PathBuf>) {
             window.set_window_title("MxGitViewer");
             drops::install(window, cx);
             let workspace: Entity<Workspace> = cx.new(|cx| Workspace::new(settings, requested, window, cx));
+            if let Some(folders) = folders {
+                workspace.update(cx, |_, cx| Workspace::follow(folders, window, cx));
+            }
             cx.new(|cx| Root::new(workspace, window, cx))
         })
         .detach();

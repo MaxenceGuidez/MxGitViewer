@@ -139,6 +139,19 @@ impl Snapshot {
             .is_some_and(|word| word & (1 << (commit_index % 64)) != 0)
     }
 
+    /// Whether a commit is reachable from another one, itself included.
+    pub fn holds(&self, tip: &ObjectId, id: &ObjectId) -> bool {
+        let (Some(start), Some(end)) = (self.row_of(tip), self.row_of(id)) else { return false };
+        if start > end { return false; }
+        // a commit always comes before its parents
+        let mut reached: rustc_hash::FxHashSet<u32> = std::iter::once(self.order[start]).collect();
+        for index in &self.order[start..end] {
+            if !reached.remove(index) { continue; }
+            reached.extend(self.commits[*index as usize].parents(&self.extra_parents));
+        }
+        reached.contains(&self.order[end])
+    }
+
     pub fn row_of(&self, id: &ObjectId) -> Option<usize> {
         self.order.iter().position(|&index| self.commits[index as usize].id == *id)
     }

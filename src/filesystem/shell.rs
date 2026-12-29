@@ -17,17 +17,22 @@ mod platform {
     use anyhow::{Context as _, Result, ensure};
     use std::os::windows::ffi::{OsStrExt as _, OsStringExt as _};
     use std::path::{Path, PathBuf};
-    use windows_sys::Win32::Foundation::{GlobalFree, HGLOBAL};
+    use windows_sys::Win32::Foundation::{CloseHandle, GlobalFree, HGLOBAL};
     use windows_sys::Win32::System::DataExchange::{
         CloseClipboard, EmptyClipboard, GetClipboardData, IsClipboardFormatAvailable, OpenClipboard, RegisterClipboardFormatW,
         SetClipboardData,
     };
     use windows_sys::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock};
     use windows_sys::Win32::System::Ole::{CF_HDROP, DROPEFFECT_COPY, DROPEFFECT_MOVE};
+    use windows_sys::Win32::System::Threading::{INFINITE, WaitForSingleObject};
+    use windows_sys::Win32::UI::Shell::{
+        SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW,
+    };
     use windows_sys::Win32::UI::Shell::{
         DROPFILES, DragQueryFileW, FO_DELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, FOF_WANTNUKEWARNING,
         SHFILEOPSTRUCTW, SHFileOperationW, SHOP_FILEPATH, SHObjectProperties,
     };
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
     /// Paths one after the other, each with a zero at its end, and another one after the last.
     fn list_of(paths: &[PathBuf]) -> Vec<u16> {
@@ -45,6 +50,26 @@ mod platform {
         let status: i32 = unsafe { SHFileOperationW(&mut operation) };
         ensure!(status == 0, "Cannot delete {}. It may be in use.", paths[0].display());
         ensure!(operation.fAnyOperationsAborted == 0, "Nothing was deleted");
+        Ok(())
+    }
+
+    pub fn run(program: &Path) -> Result<()> {
+        let file: Vec<u16> = program.as_os_str().encode_wide().chain([0]).collect();
+        let mut execution: SHELLEXECUTEINFOW = SHELLEXECUTEINFOW {
+            cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
+            fMask: SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC,
+            lpFile: file.as_ptr(),
+            nShow: SW_SHOWNORMAL,
+            ..Default::default()
+        };
+        // SAFETY: the structure and the path, which ends with a zero, outlive the call
+        if unsafe { ShellExecuteExW(&mut execution) } == 0 { return Err(std::io::Error::last_os_error().into()); }
+        if execution.hProcess.is_null() { return Ok(()); }
+        // SAFETY: the handle belongs to this function, which closes it once
+        unsafe {
+            WaitForSingleObject(execution.hProcess, INFINITE);
+            CloseHandle(execution.hProcess);
+        }
         Ok(())
     }
 
@@ -159,6 +184,10 @@ mod platform {
         bail!("Deleting files is only available on Windows")
     }
 
+    pub fn run(_program: &Path) -> Result<()> {
+        bail!("Running an installer is only available on Windows")
+    }
+
     pub fn copy_files(_copied: &Copied) -> Result<()> {
         bail!("Copying files is only available on Windows")
     }
@@ -179,6 +208,11 @@ mod platform {
 /// Moves files and folders to the recycle bin.
 pub fn recycle(paths: &[PathBuf]) -> Result<()> {
     platform::recycle(paths)
+}
+
+/// Runs a program the way a double click does, so that Windows can ask for its permissions, and waits until it closes.
+pub fn run(program: &Path) -> Result<()> {
+    platform::run(program)
 }
 
 /// Puts files in the clipboard, for this application and the others.

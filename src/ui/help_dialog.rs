@@ -27,6 +27,7 @@ enum Page {
     Branches,
     Colors,
     Editor,
+    Git,
     Files,
     Shortcuts,
 }
@@ -48,6 +49,9 @@ enum Sample {
     Guide,
     Box { is_checked: bool, is_partial: bool },
     Keys(&'static [&'static str]),
+    /// What does it outside of the application.
+    Command(&'static str),
+    Nothing,
 }
 
 struct Topic {
@@ -106,6 +110,141 @@ const BRANCHES: &[Section] = &[
             ),
             topic(solid(IN_HEAD), "Blue row", "The current branch contains this commit"),
             topic(Sample::Text(TEXT_FAINT), "Faint message", "A merge, which joins two branches"),
+        ],
+    },
+];
+
+const GIT: &[Section] = &[
+    Section {
+        title: "Basics",
+        topics: &[
+            topic(
+                Sample::Command("git init"),
+                "Repository",
+                "A folder whose history Git keeps, in its hidden .git folder",
+            ),
+            topic(
+                Sample::Command("git commit"),
+                "Commit",
+                "A snapshot of your files, with a message. The history is made of them",
+            ),
+            topic(Sample::Nothing, "Hash", "Identifier of a commit. Its first characters are enough, such as 1e8ba15f"),
+            topic(
+                Sample::Command("git branch"),
+                "Branch",
+                "A name on the last commit of a line of work, which moves with each new one",
+            ),
+            topic(Sample::Nothing, "HEAD", "Where you are: the next commit goes after this one"),
+            topic(
+                Sample::Command("git checkout"),
+                "Checkout",
+                "Puts your files as they are on a branch or in a commit",
+            ),
+            topic(
+                Sample::Nothing,
+                "Detached HEAD",
+                "You are on a commit without any branch. Create one there before you commit, or that work gets lost",
+            ),
+            topic(Sample::Command("git tag"), "Tag", "A name that stays on its commit, such as a version"),
+        ],
+    },
+    Section {
+        title: "Before a commit",
+        topics: &[
+            topic(Sample::Command("git diff"), "Diff", "What changed between two versions"),
+            topic(Sample::Nothing, "Untracked", "New file that Git does not follow yet. Unversioned means the same"),
+            topic(
+                Sample::Command("git add"),
+                "Index, staged",
+                "What is ready for the next commit. Here, the boxes of the changes take care of it",
+            ),
+            topic(Sample::Nothing, ".gitignore", "File that lists what Git leaves out"),
+            topic(
+                Sample::Nothing,
+                "Changelist",
+                "Group of changes to commit apart from the others. It comes from JetBrains, not from Git",
+            ),
+            topic(Sample::Command("git stash"), "Stash", "Puts your changes aside, to bring them back later"),
+        ],
+    },
+    Section {
+        title: "With the server",
+        topics: &[
+            topic(
+                Sample::Command("git remote"),
+                "Remote",
+                "Copy of the repository on a server. The first one is named origin",
+            ),
+            topic(Sample::Command("git clone"), "Clone", "Copies a whole repository from a server"),
+            topic(
+                Sample::Command("git fetch"),
+                "Fetch",
+                "Reads what is new on the server, without touching your files",
+            ),
+            topic(Sample::Command("git pull"), "Pull", "Fetches, then brings what is new into your branch"),
+            topic(Sample::Command("git push"), "Push", "Sends your commits to the server"),
+            topic(Sample::Nothing, "Upstream", "Branch of the server that yours pulls from and pushes to"),
+            topic(
+                Sample::Command("git push --force"),
+                "Force push",
+                "Replaces the branch of the server with yours. What others pushed there meanwhile is lost",
+            ),
+        ],
+    },
+    Section {
+        title: "Undo",
+        topics: &[
+            topic(
+                Sample::Command("git restore"),
+                "Rollback",
+                "Brings files back to the last commit. Your changes to them are lost. JetBrains gave it this name",
+            ),
+            topic(
+                Sample::Command("git revert"),
+                "Revert",
+                "Adds a commit that does the opposite of another one. Only that one is undone, the later ones stay",
+            ),
+            topic(
+                Sample::Command("git reset --soft HEAD~1"),
+                "Undo commit",
+                "Takes the last commit away and keeps its changes, to commit them again",
+            ),
+            topic(
+                Sample::Command("git reset --soft"),
+                "Reset, keep changes",
+                "Moves the branch back to a commit. What the later ones changed waits to be committed again",
+            ),
+            topic(
+                Sample::Command("git reset --mixed"),
+                "Mixed reset",
+                "The same with nothing staged, which makes no difference here",
+            ),
+            topic(
+                Sample::Command("git reset --hard"),
+                "Reset, discard changes",
+                "Moves the branch back to a commit. What the later ones changed is lost, and so is what is not committed",
+            ),
+        ],
+    },
+    Section {
+        title: "Bring work together",
+        topics: &[
+            topic(
+                Sample::Command("git merge"),
+                "Merge",
+                "Brings another branch into yours, with a commit that joins both",
+            ),
+            topic(
+                Sample::Command("git rebase"),
+                "Rebase",
+                "Takes your commits and puts them after the ones of another branch, for a history in one line",
+            ),
+            topic(
+                Sample::Command("git cherry-pick"),
+                "Cherry-pick",
+                "Copies a single commit of another branch into yours",
+            ),
+            topic(Sample::Nothing, "Conflict", "Both sides changed the same lines: you choose what to keep"),
         ],
     },
 ];
@@ -219,10 +358,11 @@ const SHORTCUTS: &[Section] = &[
 ];
 
 impl Page {
-    const ALL: [Self; 5] = [Self::Branches, Self::Colors, Self::Editor, Self::Files, Self::Shortcuts];
+    const ALL: [Self; 6] = [Self::Branches, Self::Git, Self::Colors, Self::Editor, Self::Files, Self::Shortcuts];
 
     fn name(self) -> &'static str {
         match self {
+            Self::Git => "Words of Git",
             Self::Branches => "Branches and history",
             Self::Colors => "Colors",
             Self::Files => "File types",
@@ -233,6 +373,7 @@ impl Page {
 
     fn icon(self) -> &'static str {
         match self {
+            Self::Git => "book-open",
             Self::Branches => "git-branch",
             Self::Colors => "palette",
             Self::Files => "files",
@@ -243,6 +384,7 @@ impl Page {
 
     fn sections(self) -> &'static [Section] {
         match self {
+            Self::Git => GIT,
             Self::Branches => BRANCHES,
             Self::Colors => COLORS,
             Self::Files => &[],
@@ -253,7 +395,10 @@ impl Page {
 
     /// Width of the samples.
     fn sample_width(self) -> Pixels {
-        if self == Self::Shortcuts { px(190.) } else { px(90.) }
+        match self {
+            Self::Shortcuts | Self::Git => px(190.),
+            _ => px(90.),
+        }
     }
 }
 
@@ -267,7 +412,11 @@ impl Section {
 
 impl Topic {
     fn matches(&self, title: &str, query: &str) -> bool {
-        let keys: &[&str] = if let Sample::Keys(keys) = self.sample { keys } else { &[] };
+        let keys: &[&str] = match &self.sample {
+            Sample::Keys(keys) => keys,
+            Sample::Command(command) => std::slice::from_ref(command),
+            _ => &[],
+        };
         let words: String = format!("{title} {} {} {}", self.name, self.text, keys.join(" ")).to_lowercase();
         query.split_whitespace().all(|word| words.contains(word))
     }
@@ -402,6 +551,13 @@ fn render_sample(sample: Sample, index: usize) -> AnyElement {
                     .child(*key)
             }))
             .into_any_element(),
+        Sample::Command(command) => div()
+            .font_family(MONO_FONT)
+            .text_size(SMALL_FONT_SIZE)
+            .text_color(rgb(LINK))
+            .child(command)
+            .into_any_element(),
+        Sample::Nothing => div().into_any_element(),
     }
 }
 
@@ -423,7 +579,8 @@ fn render_page(page: Page, query: &str, scroll: &ScrollHandle) -> AnyElement {
             div()
                 .flex()
                 .flex_col()
-                .gap(px(3.))
+                // texts of several lines need some air
+                .gap(px(if page == Page::Git { 9. } else { 3. }))
                 .child(div().pb(px(5.)).font_weight(gpui::FontWeight::SEMIBOLD).child(section.title))
                 .children(rows),
         )

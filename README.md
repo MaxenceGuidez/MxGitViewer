@@ -3,6 +3,14 @@
 A fast native Git client for Windows with the look and the workflow of the JetBrains **Git** and **Commit** tool
 windows, without opening a project in an IDE.
 
+## Install
+
+Download [MxGitViewer-Setup.exe](https://github.com/MaxenceGuidez/MxGitViewer/releases/latest/download/MxGitViewer-Setup.exe)
+and open it. It installs for you only, without an administrator, and can add **Open with MxGitViewer** to the menu of
+folders. The installer is not signed: Windows shows a warning the first time, with **More info**, then **Run anyway**.
+
+Git for Windows is needed too. Without it, **Settings > Git** offers to install it.
+
 ## Features
 
 - History graph with search (text, regex, hash) and branch, author, date and path filters
@@ -28,7 +36,7 @@ windows, without opening a project in an IDE.
   `Shift` moves. In the middle of the window, they open, even from outside of the repository: their tab is orange
 - Files dragged to other applications, from the files, the changes, a commit or a tab. They are copied, `Shift` moves them,
   and the ones of a commit leave as they were in it
-- Help with the meaning of every icon and color, and the types of files that each icon stands for
+- Help with the words of Git and their commands, the meaning of every icon and color, and the types of files that each icon stands for
 - Properties of any file or folder: size, dates, encoding, last commit
 - Commit of whole files, blocks of changes or single lines
 - Changelists that can be dragged in any order, commit and push, rollback and stash
@@ -39,7 +47,7 @@ windows, without opening a project in an IDE.
 - Branch switcher with search in the title bar
 - Changelists shared with JetBrains IDEs through `.idea/workspace.xml`, or live with a plugin
 - Branches, tags and stashes: checkout, create, rename, delete, merge, rebase
-- Cherry-pick, revert, reset, fetch, pull and push
+- Cherry-pick, revert, undo, reset, fetch, pull and push. Undoing what is already pushed warns first
 - Remotes checked in the background, so that the commits to pull and to push are always up to date
 - Conflicts: accept yours or theirs, mark as resolved, continue or abort
 - Status bar with the path of the open file, and whatever is running
@@ -48,6 +56,7 @@ windows, without opening a project in an IDE.
   and their sizes the same everywhere or own to each repository
 - Settings with the versions of Git for Windows: what is installed, what is new, release notes and installation
 - Settings that go back to defaults, or an application that starts over from nothing, in one click
+- One window: a folder opened from the Explorer joins the tabs of the one that is there
 - Several repositories in tabs, opened or cloned, refreshed automatically when files change
 - Folders that are not repositories open too, and become one from the application
 - Panels placed like in JetBrains IDEs: drag the button of a panel to the top left, the bottom left or the top right.
@@ -113,10 +122,10 @@ front, then every minute. That becomes every five minutes while another window i
 minimized. A remote that does not answer is asked less and less often. This never asks for a password: the **Fetch**
 button does, and so does **Pull**. Their tooltips tell when the remotes were checked for the last time.
 
-## Git updates
+## Updates of MxGitViewer and Git
 
-The **Settings** button gets a dot when a new version is out. Versions come from the releases of Git for Windows on
-GitHub, checked at most once a day.
+The **Settings** button gets a dot when a new version of either is out. Versions come from their releases on GitHub,
+checked at most once a day. To update itself, MxGitViewer closes, installs the new version and opens again.
 Installers are downloaded from there on request only, and checked against their published SHA-256 before they open.
 
 ## Build
@@ -128,6 +137,19 @@ cargo build --release
 ```
 
 The application is `target\release\mx-git-viewer.exe`. It takes an optional folder.
+
+The installer needs [Inno Setup 7](https://jrsoftware.org/isinfo.php), only on the computer that builds it:
+
+```powershell
+winget install JRSoftware.InnoSetup.7
+powershell -ExecutionPolicy Bypass -File installer\build.ps1
+```
+
+To publish a version, change `version` in `Cargo.toml`, commit, push, then:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File installer\build.ps1 -Publish -Notes "What is new"
+```
 
 ## Changelists and running IDEs
 

@@ -1,7 +1,6 @@
 use super::branch_picker::BranchPicker;
 use super::clone_dialog::CloneDialog;
 use super::drops::{self, Answer};
-use super::git_updates::GitUpdates;
 use super::init_dialog::InitDialog;
 use super::layout::{SharedLayout, appearance, chosen_layout, is_simple, update_appearance, update_layout};
 use super::model::{Document, ModelEvent, RepoModel};
@@ -10,8 +9,11 @@ use super::help_dialog::HelpDialog;
 use super::settings_dialog::{SettingsDialog, notice_dot};
 use super::tab_strip::{Behavior, TabStrip, move_item};
 use super::theme::*;
+use super::updates::{Product, Updates};
 use super::widgets::{button, close_button, dragged_label, icon, icon_button, menu_button, notify};
 use anyhow::Result;
+use futures::StreamExt as _;
+use futures::channel::mpsc::UnboundedReceiver;
 use gpui::{
     AnyElement, App, AppContext as _, ClickEvent, Context, DismissEvent, Div, DragMoveEvent, Entity, ExternalPaths,
     Focusable as _, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
@@ -59,7 +61,8 @@ pub struct Workspace {
     settings: Settings,
     tabs: Vec<Tab>,
     active: usize,
-    updates: Entity<GitUpdates>,
+    /// Versions of Git and of the application.
+    updates: [Entity<Updates>; 2],
     /// Open while it exists.
     branch_picker: Option<(Entity<BranchPicker>, Subscription)>,
     is_repository_menu_open: bool,
@@ -70,9 +73,10 @@ pub struct Workspace {
 
 impl Workspace {
     pub fn new(settings: Settings, requested: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let updates: Entity<GitUpdates> = cx.new(GitUpdates::new);
+        let updates: [Entity<Updates>; 2] = [Product::Git, Product::Application].map(|product| cx.new(|cx| Updates::new(product, cx)));
         let subscriptions: Vec<Subscription> = vec![
-            cx.observe(&updates, |_, _, cx| cx.notify()),
+            cx.observe(&updates[0], |_, _, cx| cx.notify()),
+            cx.observe(&updates[1], |_, _, cx| cx.notify()),
             cx.observe_global::<SharedLayout>(Self::keep_layout),
             // works on the page without any repository, where nothing has the focus
             cx.observe_keystrokes(|_, event, window, cx| {
@@ -121,6 +125,22 @@ impl Workspace {
             None => workspace.activate(active, window, cx),
         }
         workspace
+    }
+
+    /// Opens the folders that applications started later were asked for, in this window.
+    pub fn follow(mut folders: UnboundedReceiver<Option<PathBuf>>, window: &mut Window, cx: &mut Context<Self>) {
+        cx.spawn_in(window, async move |this, cx| {
+            while let Some(folder) = folders.next().await {
+                let updated = this.update_in(cx, |this, window, cx| {
+                    window.activate_window();
+                    if let Some(folder) = folder {
+                        this.open(&folder, window, cx);
+                    }
+                });
+                if updated.is_err() { break; }
+            }
+        })
+        .detach();
     }
 
     /// Saves the layout once it stops changing.
@@ -549,13 +569,10 @@ impl Workspace {
     }
 
     fn render_settings(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let updates: Entity<GitUpdates> = self.updates.clone();
+        let updates: [Entity<Updates>; 2] = self.updates.clone();
         let workspace: Entity<Self> = cx.entity();
-        let notice: Option<&'static str> = match updates.read(cx) {
-            updates if !updates.needs_attention() => None,
-            updates if updates.installed.is_none() => Some("Settings: Git was not found on this computer"),
-            _ => Some("Settings: a new version of Git is available"),
-        };
+        let notice: Option<String> = updates.iter().find_map(|updates| updates.read(cx).notice());
+        let tooltip: String = notice.as_ref().map_or_else(|| "Settings".to_owned(), |notice| format!("Settings: {notice}"));
         div()
             .relative()
             .flex()
@@ -567,7 +584,7 @@ impl Workspace {
                     .on_click(|_, window, cx| HelpDialog::open(window, cx)),
             )
             .child(
-                icon_button("settings", "settings", notice.unwrap_or("Settings"), true)
+                icon_button("settings", "settings", tooltip, true)
                     .on_click(move |_, window, cx| {
                         let workspace: Entity<Self> = workspace.clone();
                         SettingsDialog::open(updates.clone(), window, cx, move |window, cx| {

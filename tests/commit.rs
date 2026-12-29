@@ -324,3 +324,25 @@ fn lists_directories_and_ignored_paths() {
     ignored.sort();
     assert_eq!(ignored, ["src/run.log", "target/"]);
 }
+
+#[test]
+fn tells_which_commits_a_branch_holds() {
+    let directory: tempfile::TempDir = repository();
+    let root: &Path = directory.path();
+    let committed = |name: &str| -> gix::ObjectId {
+        command::run(root, &["commit", "-q", "--allow-empty", "-m", name]).unwrap();
+        command::run(root, &["rev-parse", "HEAD"]).unwrap().parse().unwrap()
+    };
+    let base: gix::ObjectId = committed("base");
+    let old: gix::ObjectId = committed("old");
+    command::run(root, &["checkout", "-q", "-b", "side", &base.to_string()]).unwrap();
+    let side: gix::ObjectId = committed("side");
+    command::run(root, &["checkout", "-q", "main"]).unwrap();
+    let last: gix::ObjectId = committed("last");
+
+    let mut history: Snapshot = Snapshot::default();
+    LogLoader::open(root).unwrap().load(&Scope::default(), |snapshot| history = snapshot).unwrap();
+    assert!(history.holds(&last, &last) && history.holds(&last, &old) && history.holds(&last, &base));
+    assert!(history.holds(&side, &base));
+    assert!(!history.holds(&last, &side) && !history.holds(&side, &old) && !history.holds(&old, &last));
+}

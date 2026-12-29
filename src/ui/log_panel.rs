@@ -662,7 +662,12 @@ fn decorations(snapshot: &Snapshot, commit: u32, is_head: bool) -> Option<Div> {
     )
 }
 
-fn commit_menu(menu: PopupMenu, model: &Entity<RepoModel>, cx: &App) -> PopupMenu {
+fn commit_menu(
+    menu: PopupMenu,
+    model: &Entity<RepoModel>,
+    window: &mut Window,
+    cx: &mut Context<PopupMenu>,
+) -> PopupMenu {
     let state: &RepoModel = model.read(cx);
     if state.is_on_changes {
         let has_tracked: bool = tracked(&state.status.changes).next().is_some();
@@ -679,10 +684,10 @@ fn commit_menu(menu: PopupMenu, model: &Entity<RepoModel>, cx: &App) -> PopupMen
     }
     let Some(id) = state.selected else { return menu };
     let hash: String = id.to_string();
-    let short: String = hash[..8].to_owned();
     let is_head: bool = state.snapshot.refs.head_target() == Some(id);
-    let has_parent: bool = state.details.as_ref().is_some_and(|details| details.id == id && !details.parents.is_empty());
-    let is_merge: bool = state.details.as_ref().is_some_and(|details| details.id == id && details.parents.len() > 1);
+    let in_head: bool = state.snapshot.row_of(&id).is_some_and(|row| state.snapshot.in_head(state.snapshot.order[row]));
+    let parents: usize = state.details.as_ref().filter(|details| details.id == id).map_or(0, |details| details.parents.len());
+    let is_merge: bool = parents > 1;
     let target: String = match &state.snapshot.refs.head {
         Head::Branch(name) => name.clone(),
         _ => "HEAD".into(),
@@ -714,46 +719,86 @@ fn commit_menu(menu: PopupMenu, model: &Entity<RepoModel>, cx: &App) -> PopupMen
             });
         })
     };
-    let hard_reset: PopupMenuItem = {
-        let model: Entity<RepoModel> = model.clone();
-        let hash: String = hash.clone();
-        let target: String = target.clone();
-        PopupMenuItem::new(format!("Hard reset {target} to here (discard changes)")).on_click(move |_, window, cx| {
-            let model: Entity<RepoModel> = model.clone();
-            let hash: String = hash.clone();
-            let prompt: Prompt = Prompt::new(format!("Hard reset {target}?"), "Reset")
-                .message(format!("{target} moves to {}. Uncommitted changes to tracked files are permanently lost.", &hash[..8]))
-                .danger();
-            prompt::open(prompt, window, cx, move |_, _, cx| {
-                model.update(cx, |model, cx| model.git("Resetting…", &["reset", "--hard", &hash], cx));
-            });
-        })
+    let reset: PopupMenuItem = {
+        let (model, target): (Entity<RepoModel>, String) = (model.clone(), target.clone());
+        PopupMenuItem::new(format!("Reset {target} to here"))
+            .disabled(is_head)
+            .on_click(move |_, window, cx| ask_reset(&model, id, &target, window, cx))
     };
-    let copied: String = hash.clone();
-    let revert: Vec<&str> =
-        if is_merge { vec!["revert", "--no-edit", "-m", "1", &hash] } else { vec!["revert", "--no-edit", &hash] };
+    let undo: PopupMenuItem = {
+        let model: Entity<RepoModel> = model.clone();
+        PopupMenuItem::new("Undo commit").on_click(move |_, window, cx| undo_commit(&model, id, window, cx))
+    };
+    let hashes: [(&'static str, String); 2] = [("Full hash", hash.clone()), ("Short hash", hash[..8].to_owned())];
     let is_simple: bool = is_simple(cx);
-    menu.item(PopupMenuItem::new("Copy revision number").on_click(move |_, window, cx| {
-        copy(copied.clone(), "Revision number", window, cx);
-    }))
-    .separator()
-    .when(!is_simple, |menu| {
-        menu.item(git("Cherry-pick", "Cherry-picking…", &["cherry-pick", &hash]))
-            .item(git(&format!("Checkout revision {short}"), "Checking out…", &["checkout", "--detach", &hash]))
-    })
-    .item(git("Revert commit", "Reverting…", &revert))
-    .when(is_head && has_parent, |menu| {
-        menu.item(git("Undo commit, keep changes", "Undoing…", &["reset", "--soft", "HEAD~1"]))
-    })
-    .when(!is_simple, |menu| {
-        menu.separator()
-            .item(git(&format!("Soft reset {target} to here (keep staged)"), "Resetting…", &["reset", "--soft", &hash]))
-            .item(git(&format!("Mixed reset {target} to here (keep files)"), "Resetting…", &["reset", "--mixed", &hash]))
-            .item(hard_reset)
+    menu.submenu("Copy…", window, cx, move |menu, _, _| {
+        hashes.iter().cloned().fold(menu, |menu, (label, text)| {
+            menu.item(PopupMenuItem::new(label).on_click(move |_, window, cx| copy(text.clone(), label, window, cx)))
+        })
     })
     .separator()
     .item(new_branch)
-    .when(!is_simple, |menu| menu.item(new_tag))
+    .when(!is_simple, |menu| {
+        menu.item(new_tag)
+            .item(git("Checkout", "Checking out…", &["checkout", "--detach", &hash]).disabled(is_head))
+    })
+    .separator()
+    .when(!is_simple, |menu| {
+        // a merge has two sides, git does not know which one to copy
+        menu.item(git("Cherry-pick", "Cherry-picking…", &["cherry-pick", &hash]).disabled(in_head || is_merge))
+    })
+    .item(git("Revert this commit", "Reverting…", &revert_args(&hash, is_merge)).disabled(!in_head))
+    .when(is_head && parents > 0, |menu| menu.item(undo))
+    .when(!is_simple, |menu| menu.item(reset))
+}
+
+fn revert_args(hash: &str, is_merge: bool) -> Vec<&str> {
+    if is_merge { vec!["revert", "--no-edit", "-m", "1", hash] } else { vec!["revert", "--no-edit", hash] }
+}
+
+/// Takes the last commit back, and asks first when others may have it.
+fn undo_commit(model: &Entity<RepoModel>, id: ObjectId, window: &mut Window, cx: &mut App) {
+    const UNDO: [&str; 3] = ["reset", "--soft", "HEAD~1"];
+    let state: &RepoModel = model.read(cx);
+    if state.pushed().is_none() || state.status.ahead > 0 {
+        model.update(cx, |model, cx| model.git("Undoing…", &UNDO, cx));
+        return;
+    }
+    let is_merge: bool = state.details.as_ref().is_some_and(|details| details.id == id && details.parents.len() > 1);
+    let (undone, reverted): (Entity<RepoModel>, Entity<RepoModel>) = (model.clone(), model.clone());
+    let prompt: Prompt = Prompt::new("Undo a commit that is pushed?", "Undo")
+        .message(
+            "It is already on the server: undone here only, it comes back with the next pull. Reverting adds a commit that \
+             does the opposite, for everyone.",
+        )
+        .alternative("Revert instead", move |_, _, cx| {
+            let hash: String = id.to_string();
+            reverted.update(cx, |model, cx| model.git("Reverting…", &revert_args(&hash, is_merge), cx));
+        });
+    prompt::open(prompt, window, cx, move |_, _, cx| {
+        undone.update(cx, |model, cx| model.git("Undoing…", &UNDO, cx));
+    });
+}
+
+/// `target` is the name of what moves: the current branch, or HEAD.
+fn ask_reset(model: &Entity<RepoModel>, id: ObjectId, target: &str, window: &mut Window, cx: &mut App) {
+    let state: &RepoModel = model.read(cx);
+    let loses_pushed: bool = state.pushed().is_some_and(|pushed| pushed != id && state.snapshot.holds(&pushed, &id));
+    let resetting = |mode: &'static str| {
+        let model: Entity<RepoModel> = model.clone();
+        move |_: String, _: &mut Window, cx: &mut App| {
+            model.update(cx, |model, cx| model.git("Resetting…", &["reset", mode, &id.to_string()], cx));
+        }
+    };
+    let warning: &str =
+        if loses_pushed { " Some of these commits are already on the server: the next pull brings them back." } else { "" };
+    let prompt: Prompt = Prompt::new(format!("Reset {target} to {}?", id.to_hex_with_len(8)), "Keep changes")
+        .message(format!(
+            "The commits after this one leave {target}. Keep what they changed, to commit it again, or discard it for good, \
+             along with your uncommitted changes.{warning}",
+        ))
+        .alternative("Discard changes", resetting("--hard"));
+    prompt::open(prompt, window, cx, resetting("--soft"));
 }
 
 impl Focusable for LogPanel {
@@ -800,7 +845,7 @@ impl Render for LogPanel {
                         )
                         .child(Scrollbar::vertical(&self.scroll))
                     })
-                    .context_menu(move |menu, _, cx| commit_menu(menu, &menu_model, cx)),
+                    .context_menu(move |menu, window, cx| commit_menu(menu, &menu_model, window, cx)),
             )
     }
 }

@@ -3,6 +3,8 @@
 mod memory;
 mod ui;
 
+use futures::channel::mpsc::UnboundedReceiver;
+use mx_git_viewer::instance::{self, Instance};
 use std::path::PathBuf;
 
 #[global_allocator]
@@ -10,5 +12,10 @@ static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 fn main() {
     let requested: Option<PathBuf> = std::env::args_os().nth(1).map(PathBuf::from);
-    ui::run(requested);
+    let folders: Option<UnboundedReceiver<Option<PathBuf>>> = match instance::start(requested.as_deref()) {
+        Instance::HandedOver => return,
+        Instance::First(folders) => Some(folders),
+        Instance::Unknown => None,
+    };
+    ui::run(requested, folders);
 }

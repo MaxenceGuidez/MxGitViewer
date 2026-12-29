@@ -9,17 +9,55 @@ use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::scroll::Scrollbar;
 use gpui_component::text::TextView;
 use gpui_component::Disableable as _;
-use mx_git_viewer::git::releases::{self, Installer, Release, Version};
+use mx_git_viewer::filesystem::shell;
+use mx_git_viewer::git::releases::{self, Feed, Installer, Release, Version};
 use mx_git_viewer::settings::Settings;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 const FIRST_CHECK: Duration = Duration::from_secs(3);
 const CHECK_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
 
-/// Settings page about Git: the installed version, and the ones that can replace it.
-pub struct GitUpdates {
-    pub installed: Option<Version>,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Product {
+    Git,
+    Application,
+}
+
+impl Product {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Git => "Git",
+            Self::Application => "MxGitViewer",
+        }
+    }
+
+    fn icon(self) -> &'static str {
+        match self {
+            Self::Git => "git-branch",
+            Self::Application => "download",
+        }
+    }
+
+    fn feed(self) -> &'static Feed {
+        match self {
+            Self::Git => &releases::GIT,
+            Self::Application => &releases::APPLICATION,
+        }
+    }
+
+    fn installed(self) -> Option<Version> {
+        match self {
+            Self::Git => Version::installed(),
+            Self::Application => Version::parse(env!("CARGO_PKG_VERSION")),
+        }
+    }
+}
+
+/// Page of the settings about a product: the installed version, and the ones that can replace it.
+pub struct Updates {
+    product: Product,
+    installed: Option<Version>,
     has_checked: bool,
     releases: Vec<Release>,
     error: Option<SharedString>,
@@ -27,14 +65,15 @@ pub struct GitUpdates {
     selected: Option<Version>,
     /// Bytes received so far.
     download: Option<(Version, u64)>,
+    is_installing: bool,
     message: Option<SharedString>,
     list_scroll: ScrollHandle,
     notes_scroll: ScrollHandle,
     _task: Task<()>,
 }
 
-impl GitUpdates {
-    pub fn new(cx: &mut Context<Self>) -> Self {
+impl Updates {
+    pub fn new(product: Product, cx: &mut Context<Self>) -> Self {
         let task: Task<()> = cx.spawn(async move |this, cx| {
             // leave the startup to the repository
             cx.background_executor().timer(FIRST_CHECK).await;
@@ -43,6 +82,7 @@ impl GitUpdates {
             }
         });
         Self {
+            product,
             installed: None,
             has_checked: false,
             releases: Vec::new(),
@@ -50,6 +90,7 @@ impl GitUpdates {
             is_checking: false,
             selected: None,
             download: None,
+            is_installing: false,
             message: None,
             list_scroll: ScrollHandle::new(),
             notes_scroll: ScrollHandle::new(),
@@ -61,11 +102,12 @@ impl GitUpdates {
         if self.is_checking { return; }
         self.is_checking = true;
         cx.notify();
+        let product: Product = self.product;
         let read = cx.background_executor().spawn(async move {
-            let installed: Option<Version> = Version::installed();
+            let installed: Option<Version> = product.installed();
             let releases: Result<Vec<Release>> = Settings::directory()
                 .context("There is no folder for the application data")
-                .and_then(|directory| releases::read(&directory.join("git-releases.json"), installed, is_forced));
+                .and_then(|directory| releases::read(product.feed(), &directory, installed, is_forced));
             (installed, releases)
         });
         cx.spawn(async move |this, cx| {
@@ -88,13 +130,16 @@ impl GitUpdates {
     }
 
     /// Latest version, when it is newer than the installed one.
-    pub fn available(&self) -> Option<Version> {
+    fn available(&self) -> Option<Version> {
         let latest: Version = self.releases.first()?.version;
         self.installed.is_none_or(|installed| installed < latest).then_some(latest)
     }
 
-    pub fn needs_attention(&self) -> bool {
-        self.has_checked && (self.installed.is_none() || self.available().is_some())
+    /// What the user should know without opening the page.
+    pub fn notice(&self) -> Option<String> {
+        if !self.has_checked { return None; }
+        if self.installed.is_none() { return Some(format!("{} was not found on this computer", self.product.name())); }
+        self.available().map(|_| format!("a new version of {} is available", self.product.name()))
     }
 
     /// Starts over from the latest version.
@@ -112,11 +157,13 @@ impl GitUpdates {
     }
 
     fn install(&mut self, version: Version, installer: Installer, cx: &mut Context<Self>) {
-        if self.download.is_some() { return; }
+        if self.download.is_some() || self.is_installing { return; }
         self.download = Some((version, 0));
         self.message = None;
         cx.notify();
-        let name: String = format!("Git-{}.exe", version.to_string().replace(['(', ')'], "").replace(' ', "-"));
+        let product: Product = self.product;
+        let number: String = version.to_string().replace(['(', ')'], "").replace(' ', "-");
+        let name: String = format!("{}-{number}.exe", product.name());
         let file: PathBuf = std::env::temp_dir().join("MxGitViewer").join(name);
         let target: PathBuf = file.clone();
         let download: Task<Result<()>> =
@@ -138,16 +185,46 @@ impl GitUpdates {
         cx.spawn(async move |this, cx| {
             let result: Result<()> = download.await;
             drop(progress);
-            let _ = this.update(cx, |this, cx| {
+            let is_downloaded: bool = result.is_ok();
+            let updated = this.update(cx, |this, cx| {
                 this.download = None;
-                this.message = Some(match result.and_then(|()| launch(&file)) {
-                    Ok(()) => "The installer is open. This page follows the new version once it is done.".into(),
+                this.is_installing = is_downloaded;
+                this.message = Some(match result {
+                    Ok(()) if product == Product::Application => "The application closes, and opens again up to date.".into(),
+                    Ok(()) => "The installer is open. This page changes once it is done.".into(),
                     Err(error) => format!("{error:#}").into(),
                 });
                 cx.notify();
             });
+            if updated.is_err() || !is_downloaded { return; }
+            if product == Product::Application {
+                let _ = this.update(cx, |this, cx| this.replace_application(&file, cx));
+                return;
+            }
+            let (closed, closing) = futures::channel::oneshot::channel::<Result<()>>();
+            // for minutes: not on a thread that the rest of the application needs
+            std::thread::spawn(move || closed.send(shell::run(&file)));
+            let result: Result<()> = closing.await.unwrap_or(Ok(()));
+            let _ = this.update(cx, |this, cx| {
+                this.is_installing = false;
+                this.message = result.err().map(|error| format!("Cannot open the installer: {error:#}").into());
+                this.check(false, cx);
+                cx.notify();
+            });
         })
         .detach();
+    }
+
+    /// Files in use cannot be replaced: the installer opens the application again.
+    fn replace_application(&mut self, installer: &Path, cx: &mut Context<Self>) {
+        match std::process::Command::new(installer).args(["/SILENT", "/CLOSEAPPLICATIONS"]).spawn() {
+            Ok(_) => cx.quit(),
+            Err(error) => {
+                self.is_installing = false;
+                self.message = Some(format!("Cannot open the installer: {error}").into());
+                cx.notify();
+            }
+        }
     }
 
     fn render_version(&self, index: usize, release: &Release, cx: &mut Context<Self>) -> AnyElement {
@@ -191,7 +268,7 @@ impl GitUpdates {
                 div()
                     .pb(px(8.))
                     .text_color(rgb(TEXT_DIM))
-                    .child(format!("Git {}, released on {}", release.version, release.date)),
+                    .child(format!("{} {}, released on {}", self.product.name(), release.version, release.date)),
             )
             .child(TextView::markdown(SharedString::from(release.page.clone()), release.notes.clone()))
             .into_any_element()
@@ -211,7 +288,7 @@ impl GitUpdates {
             }
             (None, None) => String::new(),
         };
-        let is_disabled: bool = self.download.is_some() || target.is_none() || is_installed;
+        let is_disabled: bool = self.download.is_some() || self.is_installing || target.is_none() || is_installed;
         div()
             .flex()
             .items_center()
@@ -250,18 +327,15 @@ impl GitUpdates {
     }
 }
 
-/// Opens the installer the way a double click does, so that Windows can ask for its permissions.
-fn launch(installer: &std::path::Path) -> Result<()> {
-    std::process::Command::new("explorer.exe").arg(installer).spawn().context("Cannot open the installer")?;
-    Ok(())
-}
-
-impl Render for GitUpdates {
+impl Render for Updates {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let installed: String =
-            self.installed.map_or_else(|| "Git is not installed".to_owned(), |version| format!("You have Git {version}"));
+        let name: &str = self.product.name();
+        let installed: String = match self.installed {
+            Some(version) => format!("You have {name} {version}"),
+            None => format!("{name} is not installed"),
+        };
         let state: String = match (self.available(), self.releases.is_empty()) {
-            (Some(latest), _) => format!("Git {latest} is available"),
+            (Some(latest), _) => format!("{name} {latest} is available"),
             (None, false) => "This is the latest version".into(),
             (None, true) => String::new(),
         };
@@ -270,9 +344,10 @@ impl Render for GitUpdates {
         let notes: AnyElement = match (self.shown(), &self.error) {
             (Some(release), _) => self.render_notes(release),
             (None, Some(error)) => empty_state(error.clone()).into_any_element(),
+            (None, None) if self.has_checked => empty_state("No version is published yet").into_any_element(),
             (None, None) => empty_state("Looking for versions…").into_any_element(),
         };
-        let message: Option<SharedString> = self.message.clone().or_else(|| self.error.clone());
+        let message: Option<SharedString> = self.message.clone().or_else(|| self.error.clone().filter(|_| !self.releases.is_empty()));
         div()
             .flex()
             .flex_col()
@@ -283,7 +358,7 @@ impl Render for GitUpdates {
                     .flex()
                     .items_center()
                     .gap(px(8.))
-                    .child(icon("git-branch", px(15.), rgb(TEXT_DIM)))
+                    .child(icon(self.product.icon(), px(15.), rgb(TEXT_DIM)))
                     .child(installed)
                     .child(div().text_color(rgb(if self.available().is_some() { LINK } else { GREEN })).child(state)),
             )

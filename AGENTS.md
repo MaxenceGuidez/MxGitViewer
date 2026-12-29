@@ -26,14 +26,17 @@ Speed is the main feature: judge every change by its cost at startup, on refresh
   - `ignore.rs`: adds paths to `.gitignore`, and stops following the ones that are versioned
   - `init.rs`: turns a folder into a repository, and suggests its `.gitignore`
   - `line_changes.rs`: lines of a file that changed since the last commit, for the marks beside its text
-  - `releases.rs`: versions of Git for Windows, read with `curl` and cached for a day
+  - `releases.rs`: versions of Git for Windows and of the application on GitHub, one `Feed` each, read with `curl` and
+    cached for a day
 - `src/filesystem/`: files of the user, no interface code: create, rename, paste
   - `text.rs`: reads and saves a text without changing its encoding or line endings, and tells when the disk changed
-  - `shell.rs`: clipboard of files and recycle bin of Windows
+  - `shell.rs`: clipboard of files and recycle bin of Windows, and installers that ask for permissions
   - `properties.rs`: what the "Properties" dialog tells about a file or a folder
 - `src/images/`: decodes pictures, no interface code; `EXTENSIONS` tells which files are some
 - `src/changelists/`: JetBrains changelists; `live.rs` talks to the plugin of a running IDE
 - `jetbrains-plugin/`: that plugin, in Java, built by `build.ps1` against an installed IDE
+- `src/instance.rs`: gives the folder of an application that starts to the one already open, through a named pipe
+- `installer/`: `setup.iss` for Inno Setup, and `build.ps1`, which builds it and publishes a version
 - `src/memory.rs`: gives the memory of large documents back to the system
 - `src/settings.rs`: what is saved for the user. `Layout` is the panels and their sizes, `Appearance` the choices of the
   settings; `known` repositories are never displayed, they only tell `erase` where to look
@@ -56,7 +59,8 @@ Speed is the main feature: judge every change by its cost at startup, on refresh
   - `tab_strip.rs`: row of tabs that scrolls, shared by the title bar and the viewer
   - `workspace.rs`: title bar and open projects; `branch_picker.rs`: its list of branches
   - `settings_dialog.rs`: pages of the settings; add one to `Page`
-  - `help_dialog.rs`: meaning of the icons and colors, and the shortcuts. Every new one goes there too. `paged_dialog.rs`
+  - `updates.rs`: page of the versions of a `Product`, Git or the application, and their installation
+  - `help_dialog.rs`: words of Git, icons, colors and shortcuts. Every new one goes there too. `paged_dialog.rs`
     is the frame that it shares with the settings
   - `file_picker.rs`: dialog to select files, for anything that needs some; `tree.rs` gives rows to every tree
   - `inclusion.rs`: part of a file that goes into the next commit
@@ -89,7 +93,12 @@ Speed is the main feature: judge every change by its cost at startup, on refresh
   compares both
 - Read what can be large with `memory::on_own_thread`, and call `memory::give_back` once it is dropped: the allocator
   keeps the pages otherwise
-- Ask for confirmation before any action that loses work
+- Ask for confirmation before any action that loses work, or that takes back what is pushed: `RepoModel::pushed` and
+  `Snapshot::holds` tell
+- Name actions after the words of Git, the same everywhere, with the ones of JetBrains only where Git has none
+- One window for the installed application. Development builds open beside it, with the same settings
+- The executable stands alone: `.cargo/config.toml` links the C runtime in it
+- `AppId` of `setup.iss` and the name of the installer never change: updates and the download link depend on them
 
 - Texts of the interface are in sentence case, "Commit and push". "…" ends the name of a submenu, "Open in…", and of
   what is running, "Pulling…", never the name of a button or of an entry that opens a dialog
@@ -188,4 +197,5 @@ cargo test
 cargo build --release
 cargo run --release --example bench_log -- C:\path\to\repository
 powershell -ExecutionPolicy Bypass -File jetbrains-plugin\build.ps1
+powershell -ExecutionPolicy Bypass -File installer\build.ps1
 ```

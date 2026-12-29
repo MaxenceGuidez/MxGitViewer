@@ -1,8 +1,8 @@
-use super::git_updates::GitUpdates;
 use super::layout::{SharedLayout, appearance, update_appearance, update_layout};
 use super::paged_dialog;
 use super::theme::*;
 use super::prompt::{self, Prompt};
+use super::updates::Updates;
 use super::widgets::{button, empty_state, icon};
 use gpui::{
     AnyElement, App, AppContext as _, Context, Div, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Render, Stateful,
@@ -24,16 +24,18 @@ const ERASE_WARNING: &str = "These are deleted for good:\n\n\
 enum Page {
     Appearance,
     Git,
+    Application,
     Reset,
 }
 
 impl Page {
-    const ALL: [Self; 3] = [Self::Appearance, Self::Git, Self::Reset];
+    const ALL: [Self; 4] = [Self::Appearance, Self::Git, Self::Application, Self::Reset];
 
     fn name(self) -> &'static str {
         match self {
             Self::Appearance => "Appearance",
             Self::Git => "Git",
+            Self::Application => "Updates",
             Self::Reset => "Reset",
         }
     }
@@ -42,6 +44,7 @@ impl Page {
         match self {
             Self::Appearance => "palette",
             Self::Git => "git-branch",
+            Self::Application => "download",
             Self::Reset => "rotate-ccw",
         }
     }
@@ -51,6 +54,7 @@ impl Page {
         match self {
             Self::Appearance => "appearance design interface simple simplified complete mode layout repositories repository tabs menu dropdown git actions center right panels size shared same own",
             Self::Git => "git version update release installer download",
+            Self::Application => "mxgitviewer application version update release installer download new",
             Self::Reset => "reset restore default clear erase delete all data cache settings",
         }
     }
@@ -66,30 +70,37 @@ type Erase = dyn Fn(&mut Window, &mut App);
 pub struct SettingsDialog {
     search: Entity<InputState>,
     page: Page,
-    updates: Entity<GitUpdates>,
+    git: Entity<Updates>,
+    application: Entity<Updates>,
     on_erase: Rc<Erase>,
     _subscriptions: Vec<Subscription>,
 }
 
 impl SettingsDialog {
     pub fn open(
-        updates: Entity<GitUpdates>,
+        [git, application]: [Entity<Updates>; 2],
         window: &mut Window,
         cx: &mut App,
         on_erase: impl Fn(&mut Window, &mut App) + 'static,
     ) {
-        updates.update(cx, GitUpdates::reopen);
+        git.update(cx, Updates::reopen);
+        application.update(cx, Updates::reopen);
         let dialog: Entity<Self> = cx.new(|cx| {
             let search: Entity<InputState> = cx.new(|cx| InputState::new(window, cx).placeholder("Search settings"));
             let subscriptions: Vec<Subscription> =
                 vec![
                 cx.observe(&search, |_, _, cx| cx.notify()),
-                cx.observe(&updates, |_, _, cx| cx.notify()),
+                cx.observe(&git, |_, _, cx| cx.notify()),
+                cx.observe(&application, |_, _, cx| cx.notify()),
                 cx.observe_global::<SharedLayout>(|_, cx| cx.notify()),
             ];
             // a notice leads to its page
-            let page: Page = if updates.read(cx).needs_attention() { Page::Git } else { Page::Appearance };
-            Self { search, page, updates, on_erase: Rc::new(on_erase), _subscriptions: subscriptions }
+            let page: Page = match () {
+                () if git.read(cx).notice().is_some() => Page::Git,
+                () if application.read(cx).notice().is_some() => Page::Application,
+                () => Page::Appearance,
+            };
+            Self { search, page, git, application, on_erase: Rc::new(on_erase), _subscriptions: subscriptions }
         });
         paged_dialog::open("Settings", dialog, window, cx);
     }
@@ -97,7 +108,8 @@ impl SettingsDialog {
     fn render_entry(&self, page: Page, cx: &mut Context<Self>) -> AnyElement {
         let has_notice: bool = match page {
             Page::Appearance | Page::Reset => false,
-            Page::Git => self.updates.read(cx).needs_attention(),
+            Page::Git => self.git.read(cx).notice().is_some(),
+            Page::Application => self.application.read(cx).notice().is_some(),
         };
         paged_dialog::entry(page.name(), page.icon(), page == self.page)
             .when(has_notice, |row| row.child(notice_dot()))
@@ -304,7 +316,8 @@ impl Render for SettingsDialog {
         let content: AnyElement = match self.page {
             _ if found.is_empty() => empty_state("Nothing found").into_any_element(),
             Page::Appearance => render_appearance(cx),
-            Page::Git => self.updates.clone().into_any_element(),
+            Page::Git => self.git.clone().into_any_element(),
+            Page::Application => self.application.clone().into_any_element(),
             Page::Reset => self.render_reset(),
         };
         let entries: Vec<AnyElement> = found.iter().map(|&page| self.render_entry(page, cx)).collect();
