@@ -52,7 +52,7 @@ jobs:
           persist-credentials: false
       - name: Install Rust
         run: rustup default ([regex]::Match((Get-Content Cargo.toml -Raw), 'rust-version = "(.+)"').Groups[1].Value)
-      - run: cargo test --locked
+      - run: cargo test --locked --no-fail-fast
 
   build:
     needs: check

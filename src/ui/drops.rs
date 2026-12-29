@@ -315,6 +315,9 @@ mod platform {
                 ReleaseStgMedium(&mut medium);
                 given
             };
+            // Windows gives back the whole name of a folder written with its short one
+            let [given, files]: [Vec<PathBuf>; 2] = [&given[..], &files[..]]
+                .map(|paths| paths.iter().map(|path| path.canonicalize().unwrap()).collect());
             std::fs::remove_dir_all(&folder).unwrap();
             assert_eq!(given, files);
         }
