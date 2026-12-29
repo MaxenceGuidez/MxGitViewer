@@ -56,6 +56,9 @@ impl RepoView {
                 ModelEvent::OpenAt(document, line) => {
                     this.viewer.update(cx, |viewer, cx| viewer.open_at(document.clone(), *line, window, cx));
                 }
+                ModelEvent::Blame(path) => {
+                    this.viewer.update(cx, |viewer, cx| viewer.open_blame(path.clone(), window, cx));
+                }
                 ModelEvent::Moved { from, to } => {
                     this.viewer.update(cx, |viewer, cx| viewer.follow(from, to.as_deref(), cx));
                 }

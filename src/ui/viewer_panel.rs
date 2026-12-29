@@ -71,6 +71,10 @@ impl ViewerPanel {
         self.tabs.get(self.active).is_some_and(|tab| tab.read(cx).is_loading())
     }
 
+    pub fn is_blaming(&self, cx: &App) -> bool {
+        self.tabs.get(self.active).is_some_and(|tab| tab.read(cx).is_blaming(cx))
+    }
+
     /// Only the tab on screen follows the working tree.
     fn sync(&mut self, cx: &mut Context<Self>) {
         for (index, tab) in self.tabs.iter().enumerate() {
@@ -84,6 +88,11 @@ impl ViewerPanel {
     pub fn open_at(&mut self, document: Document, line: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.open(document, window, cx);
         self.tabs[self.active].update(cx, |tab, cx| tab.go_to_line(line, window, cx));
+    }
+
+    pub fn open_blame(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.open(Document::File { path }, window, cx);
+        self.tabs[self.active].update(cx, |tab, cx| tab.show_blame(cx));
     }
 
     /// Keeps the tabs of files that moved, and closes the ones of files that were deleted.

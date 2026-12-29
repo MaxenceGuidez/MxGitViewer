@@ -54,11 +54,13 @@ impl StatusBar {
     fn activity(&self, cx: &App) -> Option<SharedString> {
         let model: &RepoModel = self.model.read(cx);
         let is_opening: bool = self.viewer.read(cx).is_loading(cx);
+        let is_blaming: bool = self.viewer.read(cx).is_blaming(cx);
         let is_listing: bool = self.files.read(cx).is_loading();
         model
             .busy
             .clone()
             .or_else(|| is_opening.then(|| "Opening the file…".into()))
+            .or_else(|| is_blaming.then(|| "Reading the blame…".into()))
             .or_else(|| model.activity())
             .or_else(|| is_listing.then(|| "Reading files…".into()))
     }

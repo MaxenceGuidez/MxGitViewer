@@ -88,9 +88,13 @@ pub enum ModelEvent {
     Reveal,
     /// The filters were replaced to show the history of a file.
     FileHistory,
+    /// The filters are not the ones that were chosen in the history any more.
+    FilterReplaced,
     Open(Document),
     /// Same, at a line of the working tree counted from zero.
     OpenAt(Document, usize),
+    /// Open a file with who wrote each of its lines.
+    Blame(String),
     /// Files or folders were made in the working tree. Folders end with a slash.
     Created(Vec<String>),
     /// Same, for one that has another path, or none anymore.
@@ -755,6 +759,15 @@ impl RepoModel {
     pub fn reveal(&mut self, id: ObjectId, cx: &mut Context<Self>) {
         self.select(id, cx);
         cx.emit(ModelEvent::Reveal);
+    }
+
+    /// Same, taking away the filters that would hide the commit.
+    pub fn reveal_past_filters(&mut self, id: ObjectId, cx: &mut Context<Self>) {
+        if self.snapshot.row_of(&id).is_some() && self.visible_row_of(&id).is_none() {
+            self.set_filter(Filter::default(), cx);
+            cx.emit(ModelEvent::FilterReplaced);
+        }
+        self.reveal(id, cx);
     }
 
     /// Tells about the files of a plain folder, and whether it is still one.

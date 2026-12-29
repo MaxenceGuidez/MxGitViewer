@@ -14,6 +14,8 @@ Git for Windows is needed too. Without it, **Settings > Git** offers to install 
 ## Features
 
 - History graph with search (text, regex, hash) and branch, author, date and path filters
+- Blame: who wrote each line of a file, when and in which commit, beside its text. It follows your edits, and a click shows
+  the commit in the history
 - Complete history of a file, followed through its renames: right-click its tab or its row, then **Show history**
 - Commit details with changed files, as a tree or a flat list
 - Side-by-side diff with syntax highlighting and word-level changes. The current version is edited right there, the old one

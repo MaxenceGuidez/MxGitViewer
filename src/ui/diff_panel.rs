@@ -3,18 +3,18 @@
 use super::diff_view::{DiffView, DiffViewEvent, Versions};
 use super::file_editor::{FileEditor, FileEditorEvent, Role};
 use super::image_view::{self, Picture, Pictures};
-use super::layout::{SharedLayout, appearance};
+use super::layout::{SharedLayout, appearance, is_simple};
 use super::markdown_view::{Page, Pages, Source, Twins, is_markdown};
 use super::merge_view::{MergeView, MergeViewEvent, view_buttons};
 use super::model::{Document, ModelEvent, RepoModel};
 use super::search_bar::Searchable as _;
 use super::theme::*;
-use super::widgets::{banner, empty_state, icon, icon_button, text_link, weight};
+use super::widgets::{banner, empty_state, icon, icon_button, text_link, toggle_button, weight};
 use crate::memory;
 use anyhow::{Context as _, Result};
 use gpui::{
     AnyElement, AnyWindowHandle, App, AppContext as _, Context, Div, Entity, FocusHandle, Focusable, InteractiveElement as _,
-    IntoElement, ParentElement as _, Pixels, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
+    IntoElement, ParentElement as _, Pixels, Render, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Subscription,
     Task, Window, div, prelude::FluentBuilder as _, px, rgb,
 };
 use gpui_component::resizable::{h_resizable, resizable_panel};
@@ -137,6 +137,8 @@ pub struct DiffPanel {
     conflicts: ConflictView,
     /// Line of the working tree to go to, once the content is read.
     wanted: Option<usize>,
+    /// Its blame shows, once the content is read.
+    wants_blame: bool,
     focus: FocusHandle,
     /// Editors are made once their file is read, away from any window.
     window: AnyWindowHandle,
@@ -161,10 +163,10 @@ impl DiffPanel {
                     this.follow_worktree(cx);
                 }
             }),
-            cx.subscribe(&model, |this, _, event, cx| {
-                if matches!(event, ModelEvent::StatusChanged) {
-                    this.follow_worktree(cx);
-                }
+            cx.subscribe(&model, |this, _, event, cx| match event {
+                ModelEvent::StatusChanged => this.follow_worktree(cx),
+                ModelEvent::LogChanged if this.is_visible => this.follow_blame(cx),
+                _ => {}
             }),
             cx.observe(&model, |_, _, cx| cx.notify()),
             cx.observe_global::<SharedLayout>(Self::follow_settings),
@@ -193,6 +195,7 @@ impl DiffPanel {
             unmerged: None,
             conflicts: appearance(cx).conflicts,
             wanted: None,
+            wants_blame: false,
             focus,
             window: window.window_handle(),
             task: None,
@@ -224,6 +227,34 @@ impl DiffPanel {
         if let Some(editor) = self.editor(cx).filter(|_| !is_visible) {
             editor.update(cx, |editor, cx| editor.save(cx));
         }
+        if is_visible && !was_visible {
+            self.follow_blame(cx);
+        }
+    }
+
+    fn follow_blame(&self, cx: &mut Context<Self>) {
+        if let Some(Sheet::File(editor)) = &self.sheet {
+            editor.update(cx, |editor, cx| editor.follow_blame(cx));
+        }
+    }
+
+    /// Shows who wrote each line, beside the text.
+    pub fn show_blame(&mut self, cx: &mut Context<Self>) {
+        if self.view == View::Preview {
+            self.set_view(View::Editor, cx);
+        }
+        let Some(Sheet::File(editor)) = &self.sheet else {
+            self.wants_blame = true;
+            return;
+        };
+        match editor.read(cx).blame_refusal() {
+            Some(refusal) => self.model.update(cx, |model, cx| model.notice(refusal, false, cx)),
+            None => editor.update(cx, |editor, cx| editor.set_blamed(true, cx)),
+        }
+    }
+
+    pub fn is_blaming(&self, cx: &App) -> bool {
+        matches!(&self.sheet, Some(Sheet::File(editor)) if editor.read(cx).is_blaming(cx))
     }
 
     /// Saves the edits of a tab about to be closed. Returns whether nothing would be lost.
@@ -434,6 +465,9 @@ impl DiffPanel {
         })
         .detach();
         self.sheet = Some(Sheet::File(editor));
+        if std::mem::take(&mut self.wants_blame) {
+            self.show_blame(cx);
+        }
     }
 
     fn show_diff(&mut self, versions: Versions, saves: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -588,10 +622,25 @@ impl DiffPanel {
             }
             _ => None,
         };
+        let editor: Option<&Entity<FileEditor>> = match &self.sheet {
+            Some(Sheet::File(editor)) if self.drawn != View::Preview => Some(editor),
+            _ => None,
+        };
+        let blame: Option<Stateful<Div>> = editor.filter(|_| model.is_repository() && !self.document.is_outside()).and_then(|editor| {
+            let (is_on, refusal): (bool, Option<&str>) = (editor.read(cx).is_blamed(), editor.read(cx).blame_refusal());
+            if is_simple(cx) && !is_on { return None; }
+            let editor: Entity<FileEditor> = editor.clone();
+            Some(match refusal {
+                Some(refusal) => icon_button("blame", "user-round-pen", format!("Blame: {}", refusal.to_lowercase()), false),
+                None => toggle_button("blame", "user-round-pen", "Blame: who wrote each line", is_on)
+                    .on_click(move |_, _, cx| editor.update(cx, |editor, cx| editor.set_blamed(!is_on, cx))),
+            })
+        });
         div()
             .flex()
             .flex_none()
             .items_center()
+            .children(blame)
             .when_some(other, |bar, (glyph, tooltip, document)| {
                 bar.child(icon_button("other-view", glyph, tooltip.to_owned(), true).on_click(cx.listener(
                     move |this, _, _, cx| {

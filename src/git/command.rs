@@ -1,7 +1,7 @@
 use super::diff::{self, RowSelection};
 use super::status::FileChange;
 use anyhow::{Context as _, Result, bail};
-use std::io::Write as _;
+use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
@@ -91,6 +91,37 @@ pub fn read(workdir: &Path, args: &[&str]) -> Result<Vec<u8>> {
 /// Same as [`read`], with what the command reads from stdin.
 pub fn read_with(workdir: &Path, args: &[&str], input: &str) -> Result<Vec<u8>> {
     check(args, execute(workdir, args, Some(input.as_bytes()), Target::Nothing)?)
+}
+
+/// Same as [`read`], line by line while the command runs. Returns false once `each` does, which ends the command.
+pub(super) fn read_lines(workdir: &Path, args: &[&str], mut each: impl FnMut(&str) -> bool) -> Result<bool> {
+    let mut child: std::process::Child = command(workdir)
+        .args(args)
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .context("Cannot start git. Is it installed and in PATH?")?;
+    let mut errors: std::process::ChildStderr = child.stderr.take().context("stderr is piped")?;
+    let errors: std::thread::JoinHandle<Vec<u8>> = std::thread::spawn(move || {
+        let mut text: Vec<u8> = Vec::new();
+        let _ = errors.read_to_end(&mut text);
+        text
+    });
+    let mut output: BufReader<std::process::ChildStdout> = BufReader::new(child.stdout.take().context("stdout is piped")?);
+    let mut line: Vec<u8> = Vec::new();
+    while output.read_until(b'\n', &mut line)? > 0 {
+        if !each(String::from_utf8_lossy(&line).trim_end_matches('\n')) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Ok(false);
+        }
+        line.clear();
+    }
+    let status: std::process::ExitStatus = child.wait()?;
+    check(args, Output { status, stdout: Vec::new(), stderr: errors.join().unwrap_or_default() })?;
+    Ok(true)
 }
 
 /// Runs a command that changes the repository.

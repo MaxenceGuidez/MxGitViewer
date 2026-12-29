@@ -25,14 +25,12 @@ pub fn short(seconds: i64, today: Date) -> String {
     }
 }
 
+pub fn date(seconds: i64) -> String {
+    let time: ZonedDateTime = local(seconds);
+    format!("{:02}/{:02}/{}", time.day(), time.month(), time.year())
+}
+
 pub fn full(seconds: i64, separator: &str) -> String {
     let time: ZonedDateTime = local(seconds);
-    format!(
-        "{:02}/{:02}/{}{separator}{:02}:{:02}",
-        time.day(),
-        time.month(),
-        time.year(),
-        time.hour(),
-        time.minute()
-    )
+    format!("{}{separator}{:02}:{:02}", date(seconds), time.hour(), time.minute())
 }

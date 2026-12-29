@@ -13,6 +13,7 @@ Speed is the main feature: judge every change by its cost at startup, on refresh
 
 - `src/git/`: Git engine, no interface code
   - `log.rs`: streams the history, keeps commits as plain records with their text in one arena
+  - `blame.rs`: commit of each line of a file, reported while `git blame` finds them
   - `graph.rs`: lane layout; checkpoints every 256 rows, rows computed on demand
   - `cache.rs`: on-disk log cache, `.git/mx-git-viewer/log.cache`
   - `command.rs`: every call to the `git` executable
@@ -55,6 +56,7 @@ Speed is the main feature: judge every change by its cost at startup, on refresh
   - `merge_view.rs`: a file in conflict in three `FileEditor`s: yours, the result, theirs
   - `file_editor.rs`: one text, with its marks, its saves and its conflicts. Its `Role` tells whether it is a file or a side
     of a diff, and why it cannot be edited
+  - `blame_column.rs`: the blame beside the text of a `FileEditor`
   - `file_icons.rs`: icon of every type of file, from its name; drawings are masks of one color in `assets/icons/files`
   - `search_bar.rs`: the only search and replace bar. Each text and each page has its own, through `Searchable`
   - `drops.rs`: files dragged from other applications and to them, between Windows and GPUI
@@ -172,6 +174,9 @@ Speed is the main feature: judge every change by its cost at startup, on refresh
 - The gutter follows JetBrains: numbers, folding arrows, marks of changes, separator, text
 - `outline.rs` finds the blocks from the brackets, comments, tags, titles or indentation of a text, without parsing its
   language. Texts over 128 KB are read in the background
+- The blame is the one of the last commit, brought to the text on screen through `FileEditor::changes`: edits never run
+  `git blame` again, only another commit does. Lines that are not committed have nothing
+- The cursor of an editor notifies each time it blinks: what observes its state compares before it closes or reads anything
 - A folded block never hides what the user goes to: the search and the marks of changes open it
 - `Ctrl+F` searches the history when it has the focus or when nothing else can be searched, the open file otherwise
 - `Ctrl+F` and `Ctrl+R` act on the section that has the focus, the one that can be edited otherwise

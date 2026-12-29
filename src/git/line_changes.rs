@@ -43,6 +43,16 @@ impl LineChange {
     }
 }
 
+/// Line that one of the new text comes from, unless it changed. `changes` are in order.
+pub fn line_before(changes: &[LineChange], line: usize) -> Option<usize> {
+    let above: usize = changes.partition_point(|change| change.after.end <= line);
+    if changes.get(above).is_some_and(|change| change.after.contains(&line)) { return None; }
+    match above.checked_sub(1).map(|last| &changes[last]) {
+        Some(last) => Some(line - last.after.end + last.before.end),
+        None => Some(line),
+    }
+}
+
 /// Committed version of a file that is being edited.
 #[derive(Clone, Debug)]
 pub struct Committed {
@@ -155,6 +165,14 @@ mod tests {
         let kinds: Vec<LineChangeKind> = changes.iter().map(LineChange::kind).collect();
         assert_eq!(kinds, [LineChangeKind::Modified, LineChangeKind::Deleted, LineChangeKind::Added]);
         assert!(changes[1].touches(2) && changes[1].touches(3) && !changes[1].touches(4));
+    }
+
+    #[test]
+    fn lines_that_did_not_change_know_where_they_come_from() {
+        let changes: Vec<LineChange> = between("a\nb\nc\nd\ne", "new\na\nB\nc\ne\nlast");
+        let places: Vec<Option<usize>> = (0..6).map(|line| line_before(&changes, line)).collect();
+        assert_eq!(places, [None, Some(0), None, Some(2), Some(4), None]);
+        assert_eq!(line_before(&[], 7), Some(7));
     }
 
     #[test]

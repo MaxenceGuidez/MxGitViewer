@@ -3,6 +3,7 @@
 
 use super::file_icons::file_icon;
 use super::files_panel::MAX_OPENED;
+use super::layout::is_simple;
 use super::model::{Document, ModelEvent, RepoModel, native_path};
 use super::prompt::{self, Prompt};
 use super::theme::FOLDER;
@@ -13,6 +14,7 @@ use mx_git_viewer::filesystem::shell::{self, Copied};
 use mx_git_viewer::filesystem;
 use mx_git_viewer::git::diff::DiffSource;
 use mx_git_viewer::git::status::{ChangeKind, FileChange};
+use mx_git_viewer::images::is_image;
 use std::path::PathBuf;
 
 /// `path` ends with a slash for a folder, and is empty for the one of the repository. `shown` is the document of the tab
@@ -71,6 +73,12 @@ pub fn file_menu(
             .item(entry("Show history", no_history, |model, path, _, cx| {
                 model.update(cx, |model, cx| model.show_history(path.to_owned(), cx));
             }))
+            // the tab of a file has a button for it
+            .when(!is_folder && !is_file_shown && !is_image(path) && !is_simple(cx), |menu| {
+                menu.item(entry("Show blame", missing.or(no_history), |model, path, _, cx| {
+                    model.update(cx, |_, cx| cx.emit(ModelEvent::Blame(path.to_owned())));
+                }))
+            })
             .separator();
     }
     if is_in_list {

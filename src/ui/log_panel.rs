@@ -56,6 +56,10 @@ impl LogPanel {
             cx.subscribe_in(&model, window, |this, _, event, window, cx| match event {
                 ModelEvent::LogChanged | ModelEvent::StatusChanged => this.place_changes(cx),
                 ModelEvent::Reveal => this.scroll_to_selection(ScrollStrategy::Center, cx),
+                ModelEvent::FilterReplaced => {
+                    this.since_label = None;
+                    this.search.update(cx, |search, cx| search.set_value("", window, cx));
+                }
                 ModelEvent::FileHistory => {
                     this.since_label = None;
                     this.search.update(cx, |search, cx| search.set_value("", window, cx));

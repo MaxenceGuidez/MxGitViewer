@@ -1,4 +1,5 @@
 mod cache;
+pub mod blame;
 pub mod clone;
 pub mod command;
 pub mod contents;

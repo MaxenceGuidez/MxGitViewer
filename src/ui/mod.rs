@@ -1,4 +1,5 @@
 mod assets;
+mod blame_column;
 mod branch_picker;
 mod branches_panel;
 mod clone_dialog;

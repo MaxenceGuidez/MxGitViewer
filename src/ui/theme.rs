@@ -16,6 +16,8 @@ pub const TEXT_DIM: u32 = 0x868a91;
 pub const TEXT_FAINT: u32 = 0x6f737a;
 pub const ACCENT: u32 = 0x3871e1;
 pub const ACCENT_HOVER: u32 = 0x4a80ea;
+/// Lines of the latest commit in a blame, over the background. Older ones are fainter.
+pub const BLAME_LATEST: u32 = 0x3871e14d;
 pub const LINK: u32 = 0x70aeff;
 pub const SELECTION: u32 = 0x2a4371;
 pub const SELECTION_INACTIVE: u32 = 0x33353b;

@@ -147,6 +147,11 @@ const GIT: &[Section] = &[
                 "You are on a commit without any branch. Create one there before you commit, or that work gets lost",
             ),
             topic(Sample::Command("git tag"), "Tag", "A name that stays on its commit, such as a version"),
+            topic(
+                Sample::Command("git blame"),
+                "Blame",
+                "Who last changed each line of a file, and in which commit. JetBrains calls it Annotate",
+            ),
         ],
     },
     Section {
@@ -383,6 +388,19 @@ const EDITOR: &[Section] = &[
             topic(Sample::Icon("chevron-down", TEXT_DIM), "Open block", "Click to fold it"),
             topic(Sample::Icon("chevron-right", TEXT_DIM), "Folded block", "Click to open it"),
             topic(Sample::Guide, "Vertical line", "Goes from the start to the end of a block"),
+        ],
+    },
+    Section {
+        title: "Blame",
+        topics: &[
+            topic(
+                Sample::Icon("user-round-pen", TEXT_DIM),
+                "Show or hide the blame",
+                "Beside the text of a file: when each line last changed, and by whom",
+            ),
+            topic(Sample::Background(BLAME_LATEST), "Strong blue", "Lines of the latest commits. The older a commit, the fainter"),
+            topic(solid(SELECTION), "Bright blue", "Lines of the commit under the mouse. Click to see it in the history"),
+            topic(Sample::Nothing, "Nothing", "Lines that are not committed yet"),
         ],
     },
     Section {
