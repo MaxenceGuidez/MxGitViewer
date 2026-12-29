@@ -23,6 +23,7 @@ Speed is the main feature: judge every change by its cost at startup, on refresh
   - `contents.rs`: where each version of a file is, and its bytes, for what is not text; `export` writes one for another
     application
   - `files.rs`: directories and ignored paths of the working tree
+  - `ignore.rs`: adds paths to `.gitignore`, and stops following the ones that are versioned
   - `init.rs`: turns a folder into a repository, and suggests its `.gitignore`
   - `line_changes.rs`: lines of a file that changed since the last commit, for the marks beside its text
   - `releases.rs`: versions of Git for Windows, read with `curl` and cached for a day
@@ -108,6 +109,11 @@ Speed is the main feature: judge every change by its cost at startup, on refresh
   overwrite. Edits that cannot be saved keep their tab open
 - Edits are saved after a short pause, and at once before their tab closes or the application quits
 - A file whose bytes would not come back the same is shown, not edited: `NotEditable` says why
+- A change whose path ends with a slash is another repository inside of this one, `FileChange::is_repository`. It is
+  listed as a file, without what it contains, and never deleted with the new files: `commit_panel::new_files`
+  leaves it out. Split paths with `status::split_path`, which gives it a name
+- A deleted file that is still on the disk is one that Git stops following: it goes in `CommitRequest::unfollowed`, since
+  `git add` and `git commit --only` would take it back
 - Deleting goes to the recycle bin; renaming a tracked file goes through `git mv`
 - The gutter follows JetBrains: numbers, folding arrows, marks of changes, separator, text
 - `outline.rs` finds the blocks from the brackets, comments, tags, titles or indentation of a text, without parsing its

@@ -12,7 +12,7 @@ use mx_git_viewer::git::details::{self, CommitDetails, Renames};
 use mx_git_viewer::git::diff::{self, DiffSource, FileDiff, LineNumbers, RowKey, RowSelection};
 use mx_git_viewer::git::log::{Filter, LogLoader, Scope, Snapshot};
 use mx_git_viewer::git::refs::RefKind;
-use mx_git_viewer::git::status::{self, ChangeKind, FileChange, Status};
+use mx_git_viewer::git::status::{self, ChangeKind, FileChange, Status, split_path};
 use mx_git_viewer::git::touched::{self, Touched};
 use mx_git_viewer::git::{ObjectId, command, init};
 use notify::event::ModifyKind;
@@ -71,7 +71,7 @@ impl Document {
     }
 
     pub fn file_name(&self) -> &str {
-        self.path().rsplit('/').next().unwrap_or_default()
+        split_path(self.path()).1
     }
 }
 
@@ -1170,6 +1170,15 @@ impl RepoModel {
             "Deleting…",
             move |workdir| shell::recycle(&[native_path(workdir, &path)]),
             move |(), cx| cx.emit(ModelEvent::Moved { from, to: None }),
+            cx,
+        );
+    }
+
+    pub fn delete_files(&mut self, paths: Vec<String>, cx: &mut Context<Self>) {
+        self.change_files(
+            "Deleting…",
+            move |workdir| filesystem::delete_files(workdir, &paths).map(|()| paths),
+            |paths, cx| paths.into_iter().for_each(|from| cx.emit(ModelEvent::Moved { from, to: None })),
             cx,
         );
     }

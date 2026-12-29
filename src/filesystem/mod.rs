@@ -183,9 +183,42 @@ fn move_here(source: &Path, target: &Path) -> Result<()> {
     shell::recycle(&[source.to_owned()])
 }
 
+/// Moves files to the recycle bin, and removes the folders that they leave empty. Ignores the ones already gone.
+pub fn delete_files(workdir: &Path, paths: &[String]) -> Result<()> {
+    let files: Vec<PathBuf> = paths
+        .iter()
+        .map(|path| workdir.join(path.replace('/', std::path::MAIN_SEPARATOR_STR)))
+        .filter(|file| file.symlink_metadata().is_ok())
+        .collect();
+    shell::recycle(&files)?;
+    files.iter().for_each(|file| remove_empty_folders(workdir, file));
+    Ok(())
+}
+
+fn remove_empty_folders(workdir: &Path, deleted: &Path) {
+    for folder in deleted.ancestors().skip(1).take_while(|folder| *folder != workdir) {
+        // refuses the ones that still have something
+        if std::fs::remove_dir(folder).is_err() { return; }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_empty_folders_go_with_their_files() -> Result<()> {
+        let folder: tempfile::TempDir = tempfile::tempdir()?;
+        let workdir: &Path = folder.path();
+        create_file(workdir, "", "kept/one.txt")?;
+        create_folder(workdir, "", "kept/new/deep")?;
+        remove_empty_folders(workdir, &workdir.join("kept").join("new").join("deep").join("gone.txt"));
+        assert!(workdir.join("kept/one.txt").is_file() && !workdir.join("kept/new").exists());
+        std::fs::remove_file(workdir.join("kept/one.txt"))?;
+        remove_empty_folders(workdir, &workdir.join("kept").join("one.txt"));
+        assert!(workdir.is_dir() && !workdir.join("kept").exists());
+        Ok(())
+    }
 
     #[test]
     fn names_that_windows_or_git_refuse_are_told() {

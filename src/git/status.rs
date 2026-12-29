@@ -22,16 +22,27 @@ pub struct FileChange {
 
 impl FileChange {
     pub fn file_name(&self) -> &str {
-        self.path.rsplit('/').next().unwrap_or(&self.path)
+        split_path(&self.path).1
     }
 
     pub fn directory(&self) -> &str {
-        self.path.rsplit_once('/').map_or("", |(directory, _)| directory)
+        split_path(&self.path).0
+    }
+
+    /// Another repository inside of this one. Git only tells its folder, with a slash at the end.
+    pub fn is_repository(&self) -> bool {
+        self.path.ends_with('/')
     }
 
     pub fn all_paths(&self) -> impl Iterator<Item = &String> {
         self.old_path.iter().chain(std::iter::once(&self.path))
     }
+}
+
+/// Directory and name of a path. The slash that ends the one of a folder belongs to neither.
+pub fn split_path(path: &str) -> (&str, &str) {
+    let path: &str = path.trim_end_matches('/');
+    path.rsplit_once('/').unwrap_or(("", path))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

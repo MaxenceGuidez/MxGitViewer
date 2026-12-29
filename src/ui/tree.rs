@@ -59,14 +59,14 @@ fn push_level<T: Located>(
     let mut leaves: Vec<usize> = Vec::new();
     let mut start: usize = 0;
     while start < level.len() {
-        let Some((name, _)) = inside(level[start]).split_once('/') else {
+        let Some(name) = first_directory(inside(level[start])) else {
             leaves.push(level[start]);
             start += 1;
             continue;
         };
         let length: usize = level[start..]
             .iter()
-            .take_while(|&&index| inside(index).split_once('/').is_some_and(|(other, _)| other == name))
+            .take_while(|&&index| first_directory(inside(index)) == Some(name))
             .count();
         let group: &[usize] = &level[start..start + length];
         let mut path: String = format!("{base}{name}/");
@@ -84,8 +84,13 @@ fn push_level<T: Located>(
     rows.extend(leaves.into_iter().map(|index| TreeRow { depth, node: Node::File { index } }));
 }
 
+/// None for what is right there: a file, or a folder listed as a whole, whose path ends with a slash.
+fn first_directory(path: &str) -> Option<&str> {
+    path.split_once('/').filter(|(_, rest)| !rest.is_empty()).map(|(name, _)| name)
+}
+
 fn single_directory<T: Located>(files: &[T], group: &[usize], path: &str) -> Option<String> {
-    let mut names = group.iter().map(|&index| files[index].path()[path.len()..].split_once('/').map(|(name, _)| name));
+    let mut names = group.iter().map(|&index| first_directory(&files[index].path()[path.len()..]));
     let first: &str = names.next()??;
     names.all(|name| name == Some(first)).then(|| first.to_owned())
 }
@@ -94,6 +99,23 @@ fn single_directory<T: Located>(files: &[T], group: &[usize], path: &str) -> Opt
 mod tests {
     use super::*;
     use mx_git_viewer::git::status::ChangeKind;
+
+    #[test]
+    fn a_repository_inside_is_one_row_with_its_name() {
+        let changes: Vec<FileChange> = ["inner/", "libs/other/", "libs/a.rs"]
+            .iter()
+            .map(|path| FileChange { path: (*path).to_owned(), old_path: None, kind: ChangeKind::Untracked })
+            .collect();
+        let rows: Vec<TreeRow> = tree_rows(&changes, &[0, 1, 2], &|_| true);
+        let labels: Vec<(usize, &str)> = rows
+            .iter()
+            .map(|row| match &row.node {
+                Node::Directory { label, .. } => (row.depth, label.as_str()),
+                Node::File { index } => (row.depth, changes[*index].file_name()),
+            })
+            .collect();
+        assert_eq!(labels, [(0, "libs"), (1, "a.rs"), (1, "other"), (0, "inner")]);
+    }
 
     #[test]
     fn merges_single_child_directories_and_lists_them_first() {

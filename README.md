@@ -11,7 +11,7 @@ windows, without opening a project in an IDE.
 - Side-by-side diff with syntax highlighting and word-level changes. The current version is edited right there, the old one
   is read-only. The arrows take the cursor from a change to the next, on the side where it is
 - The commit you are on is ringed in the graph. With local changes, a hollow node, **Uncommitted changes**, sits above it:
-  right-click it to roll everything back
+  right-click it to roll everything back, or to send the new files to the recycle bin
 - Images of about any format, in files and before and after a change: PNG, JPEG, GIF, WebP, AVIF, JPEG XL, SVG, TIFF, PSD,
   DDS, EXR and more, animated ones included. HEIC and the raw files of cameras use the codecs installed in Windows
 - Markdown files as formatted pages, with their images, their tables and links that open the files they lead to. A

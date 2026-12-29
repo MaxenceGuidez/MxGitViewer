@@ -136,6 +136,8 @@ pub struct CommitRequest<'a> {
     /// Every path to commit, both sides of a rename included.
     pub paths: Vec<String>,
     pub untracked: Vec<String>,
+    /// Files that Git stops following while they stay on the disk, absent from `paths`: it would take them back.
+    pub unfollowed: Vec<String>,
     /// Files of which only some rows are committed, absent from `paths`.
     pub partial: Vec<(FileChange, RowSelection)>,
     pub merging: bool,
@@ -157,7 +159,9 @@ pub fn commit(workdir: &Path, request: &CommitRequest<'_>) -> Result<()> {
         run(workdir, &args)?;
         return Ok(());
     }
-    if !request.partial.is_empty() { return commit_partially(workdir, request, &partial, &args, has_head); }
+    if !request.partial.is_empty() || !request.unfollowed.is_empty() {
+        return commit_partially(workdir, request, &partial, &args, has_head);
+    }
     args.push("--only");
     run_on_paths(workdir, &args, &request.paths)
 }
@@ -187,10 +191,11 @@ fn commit_partially(
         check(&reset, execute(workdir, &reset, None, target)?)?;
     }
     write_paths(workdir, &["add", "--all"], &request.paths, target)?;
+    write_paths(workdir, &["rm", "--cached", "--quiet", "--force", "--ignore-unmatch"], &request.unfollowed, target)?;
     stage_entries(workdir, partial, target)?;
     check(args, execute(workdir, args, None, target)?)?;
 
-    let mut committed: Vec<String> = request.paths.clone();
+    let mut committed: Vec<String> = [request.paths.as_slice(), &request.unfollowed].concat();
     committed.extend(request.partial.iter().flat_map(|(change, _)| change.all_paths()).cloned());
     run_on_paths(workdir, &["reset", "--quiet"], &committed)
 }

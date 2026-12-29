@@ -1,3 +1,4 @@
+use super::file_icons::file_icon;
 use super::model::{RepoModel, native_path};
 use super::properties_dialog::PropertiesDialog;
 use super::theme::*;
@@ -13,7 +14,7 @@ use gpui_component::menu::{PopupMenu, PopupMenuItem};
 use gpui_component::notification::Notification;
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{IconName, WindowExt as _};
-use mx_git_viewer::git::status::{ChangeKind, FileChange};
+use mx_git_viewer::git::status::{ChangeKind, FileChange, split_path};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -317,6 +318,12 @@ pub fn empty_state(message: impl Into<SharedString>) -> Div {
         .text_center()
         .text_color(rgb(TEXT_FAINT))
         .child(div().min_w_0().child(message.into()))
+}
+
+/// Icon of a file, or of a repository inside of this one.
+pub fn path_icon(path: &str) -> AnyElement {
+    if path.ends_with('/') { return icon("folder-git-2", px(14.), rgb(FOLDER)).into_any_element(); }
+    file_icon(split_path(path).1)
 }
 
 pub fn file_label(change: &FileChange) -> Div {

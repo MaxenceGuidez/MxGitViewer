@@ -4,6 +4,7 @@ use mx_git_viewer::git::log::{LogLoader, Scope, Snapshot};
 use mx_git_viewer::git::status::{self, ChangeKind, FileChange, Status};
 use mx_git_viewer::git::details::{self, CommitDetails};
 use mx_git_viewer::git::files;
+use mx_git_viewer::git::ignore::ignore;
 use std::path::Path;
 
 fn write(root: &Path, name: &str, content: &str) {
@@ -33,7 +34,14 @@ fn read_status(root: &Path) -> Status {
 fn commit(root: &Path, message: &str, paths: &[&str], untracked: &[&str]) {
     let owned = |paths: &[&str]| -> Vec<String> { paths.iter().map(|path| (*path).to_owned()).collect() };
     let request: CommitRequest<'_> =
-        CommitRequest { message, paths: owned(paths), untracked: owned(untracked), partial: Vec::new(), merging: false };
+        CommitRequest {
+            message,
+            paths: owned(paths),
+            untracked: owned(untracked),
+            unfollowed: Vec::new(),
+            partial: Vec::new(),
+            merging: false,
+        };
     command::commit(root, &request).unwrap();
 }
 
@@ -175,6 +183,7 @@ fn commits_only_the_selected_lines() {
         message: "partial",
         paths: vec!["b.txt".into()],
         untracked: Vec::new(),
+        unfollowed: Vec::new(),
         partial: vec![partial(root, "a.txt", &[1, 5]), partial(root, "été [1].txt", &[1])],
         merging: false,
     };
@@ -192,6 +201,41 @@ fn commits_only_the_selected_lines() {
 }
 
 #[test]
+fn an_ignored_file_leaves_the_repository_and_stays_on_the_disk() {
+    let directory: tempfile::TempDir = repository();
+    let root: &Path = directory.path();
+    let all: [&str; 3] = ["a [1].txt", "b.txt", "staged.txt"];
+    for name in all {
+        write(root, name, "base\n");
+    }
+    commit(root, "base", &all, &all);
+    write(root, "a [1].txt", "local\n");
+    write(root, "staged.txt", "staged\n");
+    command::run(root, &["add", "staged.txt"]).unwrap();
+
+    let ignored: [String; 1] = ["a [1].txt".to_owned()];
+    ignore(root, &ignored, &ignored).unwrap();
+    let kinds: Vec<(String, ChangeKind)> =
+        read_status(root).changes.into_iter().map(|change| (change.path, change.kind)).collect();
+    assert!(kinds.contains(&("a [1].txt".to_owned(), ChangeKind::Deleted)), "{kinds:?}");
+
+    let request: CommitRequest<'_> = CommitRequest {
+        message: "ignore",
+        paths: vec![".gitignore".into()],
+        untracked: vec![".gitignore".into()],
+        unfollowed: ignored.to_vec(),
+        partial: Vec::new(),
+        merging: false,
+    };
+    command::commit(root, &request).unwrap();
+
+    assert_eq!(command::run(root, &["ls-tree", "--name-only", "HEAD"]).unwrap(), ".gitignore\nb.txt\nstaged.txt");
+    assert_eq!(std::fs::read_to_string(root.join("a [1].txt")).unwrap(), "local\n");
+    let left: Vec<String> = read_status(root).changes.into_iter().map(|change| change.path).collect();
+    assert_eq!(left, ["staged.txt"]);
+}
+
+#[test]
 fn selected_lines_keep_the_line_endings_of_the_repository() {
     let directory: tempfile::TempDir = repository();
     let root: &Path = directory.path();
@@ -204,6 +248,7 @@ fn selected_lines_keep_the_line_endings_of_the_repository() {
         message: "partial",
         paths: Vec::new(),
         untracked: Vec::new(),
+        unfollowed: Vec::new(),
         partial: vec![partial(root, "a.txt", &[1]), partial(root, "new.txt", &[1])],
         merging: false,
     };
@@ -226,6 +271,7 @@ fn a_renamed_file_can_be_committed_in_part() {
         message: "partial",
         paths: Vec::new(),
         untracked: Vec::new(),
+        unfollowed: Vec::new(),
         partial: vec![partial(root, "after.txt", &[3])],
         merging: false,
     };
@@ -250,6 +296,7 @@ fn refuses_lines_that_changed_since_their_selection() {
         message: "partial",
         paths: Vec::new(),
         untracked: Vec::new(),
+        unfollowed: Vec::new(),
         partial: vec![selected],
         merging: false,
     };

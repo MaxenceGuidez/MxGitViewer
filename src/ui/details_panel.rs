@@ -1,13 +1,12 @@
 use super::drops;
-use super::file_icons::file_icon;
 use super::layout::{self, Divider, DraggedDivider, GAP, Resize, SharedLayout, is_simple, layout, update_layout};
 use super::model::{Document, ModelEvent, RepoModel};
 use super::theme::*;
 use super::time;
 use super::tree::{Node, TreeRow, flat_rows, tree_rows};
 use super::widgets::{
-    button, chevron, copy, dragged_label, empty_state, file_label, icon, icon_button, path_menus, ref_label,
-    toggle_button, toolbar,
+    button, chevron, copy, dragged_label, empty_state, file_label, icon, icon_button, path_icon, path_menus,
+    ref_label, toggle_button, toolbar,
 };
 use gpui::{
     AnyElement, App, AppContext as _, Context, Div, DragMoveEvent, Entity, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
@@ -173,7 +172,7 @@ impl DetailsPanel {
                         base.when(is_selected, |row| row.bg(rgb(SELECTION)))
                             .when(!is_selected, |row| row.hover(|style| style.bg(rgb(HOVER))))
                             .child(div().flex_none().w(px(if self.was_flat { 0. } else { 14. })))
-                            .child(file_icon(change.file_name()))
+                            .child(path_icon(&change.path))
                             .child(file_label(change))
                             .child(secondary_label(change, self.was_flat))
                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -325,8 +324,11 @@ pub fn count_label(count: usize) -> String {
 pub fn secondary_label(change: &FileChange, is_flat: bool) -> impl IntoElement {
     let text: String = match &change.old_path {
         Some(old_path) => format!("from {old_path}"),
-        None if is_flat => change.directory().to_owned(),
-        None => String::new(),
+        None => {
+            let directory: &str = if is_flat { change.directory() } else { "" };
+            let nature: &str = if change.is_repository() { "Git repository" } else { "" };
+            [directory, nature].into_iter().filter(|part| !part.is_empty()).collect::<Vec<&str>>().join(", ")
+        }
     };
     div().flex_1().min_w_0().truncate().text_color(rgb(TEXT_FAINT)).child(text)
 }

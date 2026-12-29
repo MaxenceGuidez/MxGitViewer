@@ -1,9 +1,9 @@
-use super::file_icons::file_icon;
 use super::layout::{is_simple, layout, update_layout};
 use super::theme::*;
 use super::tree::{Located, Node, TreeRow, flat_rows, tree_rows};
 use super::widgets::{
-    button, checkbox, chevron, closes_from_title_bar, empty_state, icon, icon_button, search_field, separator, toggle_button,
+    button, checkbox, chevron, closes_from_title_bar, empty_state, icon, icon_button, path_icon, search_field, separator,
+    toggle_button,
 };
 use gpui::{
     AnyElement, App, AppContext as _, Context, Div, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Render, Rgba,
@@ -15,7 +15,7 @@ use gpui_component::input::{InputEvent, InputState};
 use gpui_component::scroll::Scrollbar;
 use gpui_component::{Disableable as _, WindowExt as _};
 use mx_git_viewer::git::files;
-use mx_git_viewer::git::status::{ChangeKind, FileChange};
+use mx_git_viewer::git::status::{ChangeKind, FileChange, split_path};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::ops::Range;
 use std::path::PathBuf;
@@ -308,7 +308,7 @@ impl PickerView {
             let word: &str = query.split_whitespace().last().unwrap_or_default();
             // a file found by its name comes before one found by its directory
             let is_named = |index: &usize| {
-                view.entries[*index].path.rsplit('/').next().is_some_and(|name| name.to_lowercase().contains(word))
+                split_path(&view.entries[*index].path).1.to_lowercase().contains(word)
             };
             let first: Option<usize> = view.found.iter().copied().find(is_named).or(view.found.first().copied());
             view.selected.extend(first);
@@ -360,12 +360,12 @@ impl PickerView {
                 let file: usize = *file;
                 let entry: &Entry = &self.entries[file];
                 let is_selected: bool = self.selected.contains(&file);
-                let (directory, name): (&str, &str) = entry.path.rsplit_once('/').unwrap_or(("", &entry.path));
+                let (directory, name): (&str, &str) = split_path(&entry.path);
                 let color: Rgba = entry.kind.map_or(rgb(TEXT), change_color);
                 let is_flat: bool = layout(cx).is_picker_flat;
                 base.when(!is_flat, |row| row.child(div().flex_none().w(px(14.))))
                     .child(checkbox(("file", index), is_selected, false))
-                    .child(file_icon(name))
+                    .child(path_icon(&entry.path))
                     .child(div().flex_none().text_color(color).child(name.to_owned()))
                     .when(is_flat, |row| {
                         let directory: String = directory.to_owned();

@@ -1,5 +1,4 @@
 use super::details_panel::{count_label, secondary_label};
-use super::file_icons::file_icon;
 use super::inclusion::Inclusion;
 use super::drops;
 use super::file_picker::{Entry, FilePicker, Files};
@@ -9,8 +8,8 @@ use super::prompt::{self, Prompt};
 use super::theme::*;
 use super::tree::{Node, TreeRow, flat_rows, tree_rows};
 use super::widgets::{
-    button, checkbox, chevron, dragged_label, empty_state, file_label, icon, icon_button, panel_header, path_menus,
-    separator, toggle_button, toolbar,
+    button, checkbox, chevron, dragged_label, empty_state, file_label, icon, icon_button, panel_header, path_icon,
+    path_menus, separator, toggle_button, toolbar,
 };
 use anyhow::Result;
 use gpui::{
@@ -27,7 +26,8 @@ use gpui_component::Disableable as _;
 use mx_git_viewer::changelists::{self, Changelist, Edit, ListedChange, Source};
 use mx_git_viewer::git::command::{self, CommitRequest, Side};
 use mx_git_viewer::git::diff::DiffSource;
-use mx_git_viewer::git::status::{ChangeKind, FileChange, Operation};
+use mx_git_viewer::git::ignore::ignore;
+use mx_git_viewer::git::status::{ChangeKind, FileChange, Operation, split_path};
 use mx_git_viewer::settings::{Panel, Zone};
 use rustc_hash::FxHashSet;
 use std::cmp::Ordering;
@@ -194,12 +194,18 @@ impl CommitPanel {
                 message: &message,
                 paths: Vec::new(),
                 untracked: Vec::new(),
+                unfollowed: Vec::new(),
                 partial: Vec::new(),
                 merging: is_merging,
             };
             for (change, inclusion) in changes {
                 if let Inclusion::Rows(selection) = inclusion {
                     request.partial.push((change, selection));
+                    continue;
+                }
+                let on_disk = || workdir.join(&change.path).symlink_metadata();
+                if change.kind == ChangeKind::Deleted && on_disk().is_ok_and(|file| !file.is_dir()) {
+                    request.unfollowed.push(change.path);
                     continue;
                 }
                 if change.kind == ChangeKind::Untracked {
@@ -527,7 +533,7 @@ impl CommitPanel {
                         };
                         this.include(paths, !is_all, cx);
                     })))
-                    .child(file_icon(change.file_name()))
+                    .child(path_icon(&change.path))
                     .child(file_label(change))
                     .child(secondary_label(change, self.was_flat))
                     .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
@@ -687,6 +693,45 @@ pub fn ask_roll_back_all(model: &Entity<RepoModel>, window: &mut Window, cx: &mu
     });
 }
 
+/// Asks which new files to delete, starting with all of them.
+pub fn ask_delete_new(model: &Entity<RepoModel>, window: &mut Window, cx: &mut App) {
+    let entries: Vec<Entry> = new_files(&model.read(cx).status.changes).map(Entry::from).collect();
+    if entries.is_empty() { return; }
+    let paths: Vec<String> = entries.iter().map(|entry| entry.path.clone()).collect();
+    let model: Entity<RepoModel> = model.clone();
+    FilePicker::new(Files::Listed(entries), "Delete")
+        .message("The selected files go to the recycle bin. They are in no commit: Git cannot bring them back.")
+        .selected(paths)
+        .danger()
+        .open("Delete new files", window, cx, move |selection, _, cx| {
+            model.update(cx, |model, cx| {
+                // one can have been added to Git meanwhile
+                let selected: FxHashSet<&String> = selection.files.iter().collect();
+                let paths: Vec<String> = new_files(&model.status.changes)
+                    .filter(|change| selected.contains(&change.path))
+                    .map(|change| change.path.clone())
+                    .collect();
+                model.delete_files(paths, cx);
+            });
+        });
+}
+
+fn ask_delete_files(model: &Entity<RepoModel>, paths: &[String], window: &mut Window, cx: &mut App) {
+    let (title, message): (String, &str) = match paths {
+        [path] => (format!("Delete {}?", split_path(path).1), "This file goes to the recycle bin."),
+        _ => (format!("Delete {}?", count_label(paths.len())), "These files go to the recycle bin."),
+    };
+    let (model, paths): (Entity<RepoModel>, Vec<String>) = (model.clone(), paths.to_vec());
+    prompt::open(Prompt::new(title, "Delete").message(message).danger(), window, cx, move |_, _, cx| {
+        model.update(cx, |model, cx| model.delete_files(paths.clone(), cx));
+    });
+}
+
+/// Files that Git does not know. Repositories inside of this one are listed too, as folders: they are left alone.
+pub fn new_files(changes: &[FileChange]) -> impl Iterator<Item = &FileChange> {
+    changes.iter().filter(|change| change.kind == ChangeKind::Untracked && !change.is_repository())
+}
+
 /// Changes that a rollback can undo.
 pub fn tracked(changes: &[FileChange]) -> impl Iterator<Item = &FileChange> {
     changes.iter().filter(|change| change.kind != ChangeKind::Untracked)
@@ -704,16 +749,34 @@ fn roll_back(workdir: &Path, changes: &[FileChange]) -> Result<()> {
     command::run_on_paths(workdir, &["restore", "--source=HEAD", "--staged", "--worktree"], &restored)
 }
 
-fn add_to_ignore(workdir: &Path, paths: &[String]) -> Result<()> {
-    let file: std::path::PathBuf = workdir.join(".gitignore");
-    let mut content: String = std::fs::read_to_string(&file).unwrap_or_default();
-    if !content.is_empty() && !content.ends_with('\n') {
-        content.push('\n');
-    }
-    for path in paths {
-        content.push_str(&format!("/{path}\n"));
-    }
-    Ok(std::fs::write(file, content)?)
+/// Asks before Git stops following files that are in a commit: they only are ignored then.
+fn add_to_ignore(model: &Entity<RepoModel>, changes: &[FileChange], window: &mut Window, cx: &mut App) {
+    let paths: Vec<String> = changes.iter().map(|change| change.path.clone()).collect();
+    let followed: Vec<String> = tracked(changes).map(|change| change.path.clone()).collect();
+    let ignoring = |model: &Entity<RepoModel>, unfollowed: Vec<String>| {
+        let (model, paths): (Entity<RepoModel>, Vec<String>) = (model.clone(), paths.clone());
+        move |cx: &mut App| {
+            let (paths, unfollowed): (Vec<String>, Vec<String>) = (paths.clone(), unfollowed.clone());
+            model.update(cx, |model, cx| {
+                model.execute("Ignoring…", None, move |workdir| ignore(workdir, &paths, &unfollowed), cx).detach();
+            });
+        }
+    };
+    let committed: Vec<&FileChange> = tracked(changes).filter(|change| change.kind != ChangeKind::Added).collect();
+    let (name, stays, them): (String, &str, &str) = match committed.as_slice() {
+        [] => return ignoring(model, followed)(cx),
+        [change] => (change.file_name().to_owned(), "It stays", "it"),
+        _ => (count_label(committed.len()), "They stay", "them"),
+    };
+    let stop = ignoring(model, followed);
+    let only_edit = ignoring(model, Vec::new());
+    let prompt: Prompt = Prompt::new(format!("Stop versioning {name}?"), "Stop versioning")
+        .message(format!(
+            "Git only ignores what is not versioned. {stays} on your disk, but the next commit removes {them} from the \
+             repository, and from the disk of everyone who pulls that commit.",
+        ))
+        .alternative("Only edit .gitignore", move |_, _, cx| only_edit(cx));
+    prompt::open(prompt, window, cx, move |_, _, cx| stop(cx));
 }
 
 fn files_menu(
@@ -726,7 +789,6 @@ fn files_menu(
     let Some(first) = changes.first().cloned() else { return menu.label("Select a file") };
     let model: Entity<RepoModel> = panel.read(cx).model.clone();
     let paths: Vec<String> = changes.iter().map(|change| change.path.clone()).collect();
-    let untracked: Vec<String> = untracked(changes.iter());
 
     let show: PopupMenuItem = {
         let panel: Entity<CommitPanel> = panel.clone();
@@ -766,16 +828,20 @@ fn files_menu(
             .item(resolve("Mark as resolved", None))
             .separator();
     }
-    menu = changes_actions(menu, panel, changes, None, window, cx);
-    if !untracked.is_empty() && !is_simple(cx) {
-        menu = menu.item(PopupMenuItem::new("Add to .gitignore").on_click(move |_, _, cx| {
-            let paths: Vec<String> = untracked.clone();
-            model.update(cx, |model, cx| {
-                model.execute("Ignoring…", None, move |workdir| add_to_ignore(workdir, &paths), cx).detach();
-            });
-        }));
+    if new_files(&changes).count() == changes.len() {
+        let (model, paths): (Entity<RepoModel>, Vec<String>) = (model.clone(), paths.clone());
+        menu = menu
+            .item(PopupMenuItem::new("Delete").on_click(move |_, window, cx| ask_delete_files(&model, &paths, window, cx)));
     }
-    path_menus(menu.separator(), &panel.read(cx).model.clone(), paths, window, cx)
+    menu = changes_actions(menu, panel, changes.clone(), None, window, cx);
+    if conflicts.is_empty() && !is_simple(cx) {
+        let model: Entity<RepoModel> = model.clone();
+        menu = menu.item(
+            PopupMenuItem::new("Add to .gitignore")
+                .on_click(move |_, window, cx| add_to_ignore(&model, &changes, window, cx)),
+        );
+    }
+    path_menus(menu.separator(), &model, paths, window, cx)
 }
 
 /// Entries shared by files and by whole changelists. `current` is left out of the places to move to.
@@ -848,6 +914,12 @@ fn section_menu(
     let model: Entity<RepoModel> = panel.read(cx).model.clone();
     let lists: &[Changelist] = &model.read(cx).changelists.lists;
     let Some(changelist) = list.and_then(|list| lists.get(list)).cloned() else {
+        let has_new: bool = new_files(&changes).next().is_some();
+        let menu: PopupMenu = menu.item(
+            PopupMenuItem::new("Delete new files")
+                .disabled(!has_new)
+                .on_click(move |_, window, cx| ask_delete_new(&model, window, cx)),
+        );
         return changes_actions(menu, panel, changes, None, window, cx);
     };
     if is_simple(cx) { return changes_actions(menu, panel, changes, Some(&changelist.id), window, cx); }

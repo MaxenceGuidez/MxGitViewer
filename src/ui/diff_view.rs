@@ -54,6 +54,7 @@ pub struct Versions {
 impl Versions {
     /// Fails with the reason when there is no text to compare.
     pub fn read(workdir: &Path, source: &DiffSource, change: &FileChange, has_head: bool) -> Result<Result<Self, &'static str>> {
+        if change.is_repository() { return Ok(Err("This folder is another repository, with its own history")); }
         let diff: FileDiff = diff::read(workdir, source, change, has_head)?;
         if let Some(notice) = diff.notice.filter(|notice| [diff::BINARY, diff::TOO_LARGE].contains(notice)) {
             return Ok(Err(notice));
@@ -65,6 +66,8 @@ impl Versions {
         }
         let is_new: bool = matches!(change.kind, ChangeKind::Added | ChangeKind::Untracked);
         let after: Option<(TextFile, Role)> = match std::fs::read(workdir.join(&change.path)) {
+            // Git can stop following a file that stays there
+            Ok(_) if change.kind == ChangeKind::Deleted => None,
             Ok(content) => {
                 if let Some(notice) = diff::notice_of(&content).filter(|_| text::parse(&content).is_err()) { return Ok(Err(notice)); }
                 Some(match text::parse(&content) {

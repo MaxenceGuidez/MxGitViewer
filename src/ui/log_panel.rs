@@ -1,5 +1,5 @@
 use super::branches_panel::ask_new_branch;
-use super::commit_panel::{ask_roll_back_all, tracked};
+use super::commit_panel::{ask_delete_new, ask_roll_back_all, new_files, tracked};
 use super::details_panel::count_label;
 use super::graph_view::{GraphDecoration, Uncommitted, last_lane, rows_around, text_offset};
 use super::layout::{is_simple, layout, update_layout};
@@ -666,12 +666,16 @@ fn commit_menu(menu: PopupMenu, model: &Entity<RepoModel>, cx: &App) -> PopupMen
     let state: &RepoModel = model.read(cx);
     if state.is_on_changes {
         let has_tracked: bool = tracked(&state.status.changes).next().is_some();
-        let model: Entity<RepoModel> = model.clone();
-        return menu.item(PopupMenuItem::new("Open changes").on_click(|_, _, cx| open_changes(cx))).item(
-            PopupMenuItem::new("Rollback")
-                .disabled(!has_tracked)
-                .on_click(move |_, window, cx| ask_roll_back_all(&model, window, cx)),
-        );
+        let has_new: bool = new_files(&state.status.changes).next().is_some();
+        let entry = |label: &'static str, is_enabled: bool, ask: fn(&Entity<RepoModel>, &mut Window, &mut App)| {
+            let model: Entity<RepoModel> = model.clone();
+            PopupMenuItem::new(label).disabled(!is_enabled).on_click(move |_, window, cx| ask(&model, window, cx))
+        };
+        return menu
+            .item(PopupMenuItem::new("Open changes").on_click(|_, _, cx| open_changes(cx)))
+            .separator()
+            .item(entry("Rollback", has_tracked, ask_roll_back_all))
+            .item(entry("Delete new files", has_new, ask_delete_new));
     }
     let Some(id) = state.selected else { return menu };
     let hash: String = id.to_string();
