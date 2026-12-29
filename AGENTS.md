@@ -26,6 +26,8 @@ Speed is the main feature: judge every change by its cost at startup, on refresh
   - `ignore.rs`: adds paths to `.gitignore`, and stops following the ones that are versioned
   - `init.rs`: turns a folder into a repository, and suggests its `.gitignore`
   - `line_changes.rs`: lines of a file that changed since the last commit, for the marks beside its text
+  - `rewrite.rs`: interactive rebase, reset and force push, with the place where the branch was before in
+    `.git/mx-git-viewer/rewrites.json`
   - `releases.rs`: versions of Git for Windows and of the application on GitHub, one `Feed` each, read with `curl` and
     cached for a day
 - `src/filesystem/`: files of the user, no interface code: create, rename, paste
@@ -65,6 +67,8 @@ Speed is the main feature: judge every change by its cost at startup, on refresh
   - `help_dialog.rs`: words of Git, icons, colors and shortcuts. Every new one goes there too. `paged_dialog.rs`
     is the frame that it shares with the settings
   - `file_picker.rs`: dialog to select files, for anything that needs some; `tree.rs` gives rows to every tree
+  - `rewriting.rs`: questions that come before commits are rewritten, and the pink entries of the expert interface.
+    `rebase_dialog.rs`: window of the interactive rebase
   - `inclusion.rs`: part of a file that goes into the next commit
 - `examples/bench_log.rs`: engine benchmark
 
@@ -113,6 +117,19 @@ Speed is the main feature: judge every change by its cost at startup, on refresh
 - Say "repository" in the interface, never "project", except for the projects of JetBrains IDEs
 - `Settings::erase` deletes everything the application stores: keep it in one of the two folders it knows
 
+## Rewriting commits
+
+- `Interface` of `settings.rs` is simple, complete or expert. Only the settings lead to the expert one
+- Commits that no remote has can be rewritten in the complete interface. Pushed ones need the expert one: their entries go
+  through `rewriting::entry`, pink in the expert interface and left out of the others. `EXPERT` colors nothing else
+- Everything that moves the branch back or rewrites it goes through `rewrite::with_backup`, so that "Undo last rewrite"
+  works. It never takes away what is not committed
+- `rewrite::rewrite` asks git again whether the commits are pushed: the history on screen can be late
+- A rebase never crosses a merge: `Snapshot::line` returns `None` then
+- Messages are written by `exec` lines of the rebase, never by an editor, so that they survive conflicts
+- A force push names the commit that the user saw on the server, `--force-with-lease=branch:id`. Never without it, except
+  for a tag
+
 ## Editing files
 
 - No autocompletion: the editor only edits text
@@ -139,7 +156,8 @@ Speed is the main feature: judge every change by its cost at startup, on refresh
 - A diff without any change still shows both sides, under a banner. `widgets::banner` draws every one of them
 - The left side of a diff is never written. The right side is the file itself when the diff is about local changes, and as
   read-only as the left one when it is about a commit
-- An entry of `file_menu` that cannot apply here is left out; one that cannot apply now is disabled
+- An entry of a menu that cannot apply here, or that belongs to another interface, is left out. One that cannot apply
+  now is greyed out with `Refusable::unless`, which tells why under the mouse. Buttons tell it in their tooltip
 - A `DiffPanel` shows its content through `View`: editor, split or preview, whatever the type of file. The selector
   floats over the text and moves down with the bars of the editor
 - `ModelEvent::RepositoryChanged` opens the folder again when its `.git` appears or goes away

@@ -152,6 +152,53 @@ impl Snapshot {
         reached.contains(&self.order[end])
     }
 
+    /// Whether a commit is reachable from any of the others.
+    pub fn is_in_any(&self, tips: &rustc_hash::FxHashSet<ObjectId>, id: &ObjectId) -> bool {
+        let mut reached: rustc_hash::FxHashSet<u32> = rustc_hash::FxHashSet::default();
+        for &index in self.order.iter() {
+            let commit: &Commit = &self.commits[index as usize];
+            let is_reached: bool = reached.remove(&index) || tips.contains(&commit.id);
+            if commit.id == *id { return is_reached; }
+            if is_reached {
+                reached.extend(commit.parents(&self.extra_parents));
+            }
+        }
+        false
+    }
+
+    /// Commits from one down to another, both included, newest first. None when a merge is on the way.
+    pub fn line(&self, tip: &ObjectId, id: &ObjectId) -> Option<Vec<u32>> {
+        let mut line: Vec<u32> = vec![self.order[self.row_of(tip)?]];
+        loop {
+            let commit: &Commit = &self.commits[*line.last()? as usize];
+            if commit.state == LoadState::Referenced || commit.is_merge() { return None; }
+            if commit.id == *id { return Some(line); }
+            line.push(*commit.parents(&self.extra_parents).first()?);
+        }
+    }
+
+    /// Commits that are reachable from `tip` and not from `kept`, newest first.
+    pub fn missing_from(&self, kept: &ObjectId, tip: &ObjectId) -> Vec<u32> {
+        let mut missing: Vec<u32> = Vec::new();
+        let Some(row) = self.row_of(tip) else { return missing };
+        let start: usize = self.row_of(kept).map_or(row, |kept| kept.min(row));
+        let mut reached: rustc_hash::FxHashSet<u32> = rustc_hash::FxHashSet::from_iter([self.order[row]]);
+        let mut safe: rustc_hash::FxHashSet<u32> = rustc_hash::FxHashSet::default();
+        for &index in &self.order[start..] {
+            if reached.is_empty() { break; }
+            let commit: &Commit = &self.commits[index as usize];
+            let is_safe: bool = safe.remove(&index) || commit.id == *kept;
+            let is_reached: bool = reached.remove(&index);
+            if is_safe {
+                safe.extend(commit.parents(&self.extra_parents));
+            } else if is_reached {
+                missing.push(index);
+                reached.extend(commit.parents(&self.extra_parents));
+            }
+        }
+        missing
+    }
+
     pub fn row_of(&self, id: &ObjectId) -> Option<usize> {
         self.order.iter().position(|&index| self.commits[index as usize].id == *id)
     }

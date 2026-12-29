@@ -2,10 +2,11 @@ use super::branch_picker::BranchPicker;
 use super::clone_dialog::CloneDialog;
 use super::drops::{self, Answer};
 use super::init_dialog::InitDialog;
-use super::layout::{SharedLayout, appearance, chosen_layout, is_simple, update_appearance, update_layout};
-use super::model::{Document, ModelEvent, RepoModel};
+use super::layout::{SharedLayout, appearance, chosen_layout, is_expert, is_simple, update_appearance, update_layout};
+use super::model::{Document, ForcePush, ModelEvent, RepoModel};
 use super::repo_view::RepoView;
 use super::help_dialog::HelpDialog;
+use super::rewriting::ask_force_push;
 use super::settings_dialog::{SettingsDialog, notice_dot};
 use super::tab_strip::{Behavior, TabStrip, move_item};
 use super::theme::*;
@@ -25,7 +26,8 @@ use gpui_component::popover::Popover;
 use gpui_component::tooltip::Tooltip;
 use gpui_component::TitleBar;
 use mx_git_viewer::git::refs::Head;
-use mx_git_viewer::settings::{ActionsPlace, Appearance, Layout, RepositorySwitcher, Settings};
+use mx_git_viewer::settings::{ActionsPlace, Appearance, Interface, Layout, RepositorySwitcher, Settings};
+use rustc_hash::FxHashSet;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -101,7 +103,14 @@ impl Workspace {
                 let _ = this.settings.save();
             }),
         ];
-        let tabs: Vec<Tab> = settings.open.iter().filter(|path| path.exists()).cloned().map(Tab::new).collect();
+        let mut seen: FxHashSet<PathBuf> = FxHashSet::default();
+        let tabs: Vec<Tab> = settings
+            .open
+            .iter()
+            .filter(|path| path.exists() && seen.insert((*path).clone()))
+            .cloned()
+            .map(Tab::new)
+            .collect();
         let active: usize = settings.active.min(tabs.len().saturating_sub(1));
         let mut workspace: Self = Self {
             settings,
@@ -497,7 +506,7 @@ impl Workspace {
         let state: &RepoModel = model.read(cx);
         if !state.is_repository() {
             let is_idle: bool = state.busy.is_none();
-            let create: Stateful<Div> = title_button("Create repository", "folder-git-2", 0, is_idle)
+            let create: Stateful<Div> = title_button("Create repository", "folder-git-2", 0, TEXT, is_idle)
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .when(is_idle, |button| button.on_click(move |_, window, cx| InitDialog::open(model.clone(), window, cx)));
             return Some(create.flex_none().into_any_element());
@@ -509,9 +518,17 @@ impl Workspace {
         };
         let (ahead, behind) = (state.status.ahead, state.status.behind);
         let is_idle: bool = state.busy.is_none();
+        // a plain push would be refused
+        let is_forced: bool = is_expert(cx) && ahead > 0 && behind > 0;
+        let forced: Option<ForcePush> = state
+            .snapshot
+            .refs
+            .head_target()
+            .filter(|_| is_forced)
+            .and_then(|head| state.force_push_over(Some(&head)));
         let action = |name: &'static str, glyph: &str, count: u32, tooltip: &'static str, run: fn(&mut RepoModel, &mut Context<RepoModel>)| {
             let (model, asked): (Entity<RepoModel>, Entity<RepoModel>) = (model.clone(), model.clone());
-            title_button(name, glyph, count, is_idle)
+            title_button(name, glyph, count, TEXT, is_idle)
                 .tooltip(move |window, cx| {
                     let text: String = format!("{tooltip}\n{}", freshness(asked.read(cx).fetched_at));
                     Tooltip::new(text).build(window, cx)
@@ -531,7 +548,20 @@ impl Workspace {
                     bar.child(action("Fetch", "refresh-cw", 0, "Fetch every remote", RepoModel::fetch))
                 })
                 .child(action("Pull", "arrow-down-left", behind, "Pull the current branch", RepoModel::pull))
-                .child(action("Push", "arrow-up-right", ahead, "Push the current branch", RepoModel::push))
+                .child(match forced {
+                    Some(push) => title_button("Force push", "arrow-up-right", ahead, EXPERT, is_idle)
+                        .tooltip(|window, cx| {
+                            Tooltip::new("The server has commits that this branch does not. Pull to bring them, or replace them")
+                                .build(window, cx)
+                        })
+                        .when(is_idle, |button| {
+                            let model: Entity<RepoModel> = model.clone();
+                            button.on_click(move |_, window, cx| ask_force_push(&model, push.clone(), window, cx))
+                        })
+                        .into_any_element(),
+                    None => action("Push", "arrow-up-right", ahead, "Push the current branch", RepoModel::push)
+                        .into_any_element(),
+                })
                 .into_any_element(),
         )
     }
@@ -675,7 +705,11 @@ impl Workspace {
 }
 
 fn switch_interface(window: &mut Window, cx: &mut App) {
-    update_appearance(cx, |appearance| appearance.is_simple = !appearance.is_simple);
+    update_appearance(cx, |appearance| {
+        // the settings are the only way to the expert one
+        let is_simple: bool = appearance.interface == Interface::Simple;
+        appearance.interface = if is_simple { Interface::Complete } else { Interface::Simple };
+    });
     let message: &str = match is_simple(cx) {
         true => "Simple interface. Ctrl+Shift+M brings everything back.",
         false => "Complete interface. Ctrl+Shift+M makes it simple again.",
@@ -693,8 +727,8 @@ fn freshness(fetched_at: Option<Instant>) -> String {
 }
 
 /// Button of a Git action, with the number of commits it is about.
-fn title_button(name: &'static str, glyph: &str, count: u32, is_enabled: bool) -> Stateful<Div> {
-    let color: u32 = if is_enabled { TEXT } else { 0x5a5d63 };
+fn title_button(name: &'static str, glyph: &str, count: u32, color: u32, is_enabled: bool) -> Stateful<Div> {
+    let color: u32 = if is_enabled { color } else { 0x5a5d63 };
     div()
         .id(name)
         .flex()

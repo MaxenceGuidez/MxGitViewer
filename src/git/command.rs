@@ -99,6 +99,13 @@ pub fn run(workdir: &Path, args: &[&str]) -> Result<String> {
     Ok(String::from_utf8_lossy(&output).trim().to_owned())
 }
 
+/// Runs an interactive rebase. `editor` is the shell command that writes the list of its steps.
+pub(super) fn run_with_todo(workdir: &Path, args: &[&str], editor: &str) -> Result<Output> {
+    let mut command: Command = command(workdir);
+    command.args(args).stdin(Stdio::null()).env("GIT_SEQUENCE_EDITOR", editor);
+    command.output().context("Cannot start git. Is it installed and in PATH?")
+}
+
 /// Looks at the remotes without ever asking the user for anything.
 pub fn fetch_quietly(workdir: &Path) -> Result<()> {
     let args: [&str; 14] = [

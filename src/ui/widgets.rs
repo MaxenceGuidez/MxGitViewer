@@ -18,6 +18,9 @@ use mx_git_viewer::git::status::{ChangeKind, FileChange, split_path};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+/// Why nothing can be done with a file.
+pub const NOT_ON_DISK: &str = "It is not on the disk anymore";
+
 const FADE: Duration = Duration::from_millis(220);
 
 pub fn icon(name: &str, size: impl Into<Pixels>, color: impl Into<Hsla>) -> Svg {
@@ -40,6 +43,29 @@ pub fn icon_button(id: impl Into<ElementId>, name: &str, tooltip: impl Into<Shar
         })
         .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
         .child(icon(name, px(15.), rgb(color)))
+}
+
+/// Entries that cannot always be chosen.
+pub trait Refusable {
+    /// Greys the entry out when there is a reason, and tells it to the mouse that stays over it.
+    fn unless(self, reason: Option<&'static str>) -> Self;
+}
+
+impl Refusable for PopupMenuItem {
+    fn unless(self, reason: Option<&'static str>) -> Self {
+        let Some(reason) = reason else { return self };
+        let Self::Item { label, .. } = self else { return self.disabled(true) };
+        let name: SharedString = label.clone();
+        Self::element(move |_, _| {
+            div()
+                .id("refused")
+                .flex_1()
+                .child(label.clone())
+                .tooltip(move |window, cx| Tooltip::new(reason).build(window, cx))
+        })
+        .accessibility_label(name)
+        .disabled(true)
+    }
 }
 
 /// Icon button that stays lit while its option is on.
@@ -355,8 +381,8 @@ pub fn path_menus(
     let properties: Option<PopupMenuItem> = (paths.len() == 1).then(|| {
         let (model, path): (Entity<RepoModel>, String) = (model.clone(), paths[0].clone());
         PopupMenuItem::new("Properties")
-            .disabled(!first.exists())
             .on_click(move |_, window, cx| PropertiesDialog::open(&model, &path, window, cx))
+            .unless((!first.exists()).then_some(NOT_ON_DISK))
     });
     menu.submenu("Open in…", window, cx, move |menu, _, _| {
         let (shown, entered): (PathBuf, PathBuf) = (first.clone(), first.clone());

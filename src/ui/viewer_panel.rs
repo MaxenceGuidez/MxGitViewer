@@ -8,7 +8,7 @@ use super::layout::is_simple;
 use super::model::{Document, RepoModel};
 use super::tab_strip::{Behavior, TabStrip, move_item};
 use super::theme::*;
-use super::widgets::{button, close_button, dragged_label, icon, toolbar};
+use super::widgets::{Refusable as _, button, close_button, dragged_label, icon, toolbar};
 use gpui::{
     AnyElement, App, AppContext as _, ClickEvent, Context, DragMoveEvent, Entity, ExternalPaths, Focusable as _,
     InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Render, StatefulInteractiveElement as _,
@@ -204,7 +204,8 @@ impl ViewerPanel {
         };
         let menu: PopupMenu = menu
             .item(entry("Close", |panel, cx| panel.close(panel.context, cx)))
-            .item(entry("Close others", |panel, cx| panel.close_all(Some(panel.context), cx)).disabled(is_only))
+            .item(entry("Close others", |panel, cx| panel.close_all(Some(panel.context), cx))
+                .unless(is_only.then_some("There is no other tab")))
             .item(entry("Close all", |panel, cx| panel.close_all(None, cx)))
             .separator();
         file_menu(menu, &model, document.path(), Some(&document), window, cx)

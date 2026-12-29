@@ -1,5 +1,7 @@
-use super::model::{RepoModel, push_branch};
+use super::layout::is_expert;
+use super::model::{ForcePush, RepoModel, push_branch};
 use super::prompt::{self, Prompt};
+use super::rewriting::{ask_force_push, expert_entry};
 use super::theme::*;
 use super::widgets::{chevron, copy, icon, icon_button, search_field, toolbar};
 use gpui::{
@@ -275,10 +277,10 @@ fn reference_menu(menu: PopupMenu, model: &Entity<RepoModel>, kind: RefKind, nam
         })
     };
     let words = |args: &[&str]| -> Vec<String> { args.iter().map(|arg| (*arg).to_owned()).collect() };
-    let asking = |label: &str, prompt: fn(&str) -> Prompt, args: fn(&str, &str) -> Vec<String>| {
+    let asking = |item: PopupMenuItem, prompt: fn(&str) -> Prompt, args: fn(&str, &str) -> Vec<String>| {
         let model: Entity<RepoModel> = model.clone();
         let name: String = name.to_owned();
-        PopupMenuItem::new(label.to_owned()).on_click(move |_, window, cx| {
+        item.on_click(move |_, window, cx| {
             let model: Entity<RepoModel> = model.clone();
             let name: String = name.clone();
             prompt::open(prompt(&name), window, cx, move |answer, _, cx| {
@@ -324,8 +326,18 @@ fn reference_menu(menu: PopupMenu, model: &Entity<RepoModel>, kind: RefKind, nam
                 });
             })
         };
-        menu = menu.item(push).item(asking(
-            "Rename",
+        menu = menu.item(push);
+        // what the server has and this branch does not
+        let force_push: Option<ForcePush> =
+            state.snapshot.refs.head_target().filter(|_| is_current).and_then(|head| state.force_push_over(Some(&head)));
+        if let Some(force_push) = force_push.filter(|_| is_expert(cx)) {
+            let model: Entity<RepoModel> = model.clone();
+            menu = menu.item(expert_entry("Force push").on_click(move |_, window, cx| {
+                ask_force_push(&model, force_push.clone(), window, cx);
+            }));
+        }
+        menu = menu.item(asking(
+            PopupMenuItem::new("Rename"),
             |name| Prompt::new(format!("Rename {name}"), "Rename").input("Name", name),
             |name, answer| ["branch", "-m", name, answer].map(str::to_owned).into(),
         ));
@@ -333,7 +345,7 @@ fn reference_menu(menu: PopupMenu, model: &Entity<RepoModel>, kind: RefKind, nam
     if !is_current {
         menu = match kind {
             RefKind::Local => menu.item(asking(
-                "Delete",
+                PopupMenuItem::new("Delete"),
                 |name| {
                     Prompt::new(format!("Delete branch {name}?"), "Delete")
                         .message("Commits that exist only on this branch become unreachable.")
@@ -342,7 +354,7 @@ fn reference_menu(menu: PopupMenu, model: &Entity<RepoModel>, kind: RefKind, nam
                 |name, _| ["branch", "-D", name].map(str::to_owned).into(),
             )),
             RefKind::Remote => menu.item(asking(
-                "Delete on remote",
+                PopupMenuItem::new("Delete on remote"),
                 |name| {
                     Prompt::new(format!("Delete {name} on the remote?"), "Delete")
                         .message("The branch is removed from the server for everyone.")
@@ -356,10 +368,33 @@ fn reference_menu(menu: PopupMenu, model: &Entity<RepoModel>, kind: RefKind, nam
             _ => menu
                 .item(git("Push tag".into(), "Pushing…", words(&["push", "origin", &format!("refs/tags/{name}")])))
                 .item(asking(
-                    "Delete",
+                    PopupMenuItem::new("Delete"),
                     |name| Prompt::new(format!("Delete tag {name}?"), "Delete").message("Only the local tag is deleted.").danger(),
                     |name, _| ["tag", "-d", name].map(str::to_owned).into(),
-                )),
+                ))
+                .when(is_expert(cx), |menu| {
+                    menu.item(asking(
+                        expert_entry("Force push tag"),
+                        |name| {
+                            Prompt::new(format!("Force push tag {name}?"), "Force push")
+                                .message(
+                                    "The tag of the server moves to the commit of yours. Others keep the old one until they \
+                                     delete it.",
+                                )
+                                .danger()
+                        },
+                        |name, _| ["push", "--force", "origin", &format!("refs/tags/{name}")].map(str::to_owned).into(),
+                    ))
+                    .item(asking(
+                        expert_entry("Delete tag on remote"),
+                        |name| {
+                            Prompt::new(format!("Delete tag {name} on the remote?"), "Delete")
+                                .message("The tag is removed from the server for everyone. Yours stays.")
+                                .danger()
+                        },
+                        |name, _| ["push", "origin", "--delete", &format!("refs/tags/{name}")].map(str::to_owned).into(),
+                    ))
+                }),
         };
     }
     let copied: String = name.to_owned();

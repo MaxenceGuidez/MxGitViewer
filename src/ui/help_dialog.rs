@@ -185,9 +185,10 @@ const GIT: &[Section] = &[
             topic(Sample::Command("git push"), "Push", "Sends your commits to the server"),
             topic(Sample::Nothing, "Upstream", "Branch of the server that yours pulls from and pushes to"),
             topic(
-                Sample::Command("git push --force"),
+                Sample::Command("git push --force-with-lease"),
                 "Force push",
-                "Replaces the branch of the server with yours. What others pushed there meanwhile is lost",
+                "Replaces the branch of the server with yours, after its commits were rewritten. Refused when someone \
+                 pushed there meanwhile",
             ),
         ],
     },
@@ -227,6 +228,25 @@ const GIT: &[Section] = &[
         ],
     },
     Section {
+        title: "Rewrite commits",
+        topics: &[
+            topic(
+                Sample::Command("git rebase -i"),
+                "Interactive rebase",
+                "Goes through your last commits again, to reword, join, move or drop them",
+            ),
+            topic(Sample::Command("git commit --amend"), "Reword", "Changes the message of a commit, and nothing else"),
+            topic(Sample::Nothing, "Squash", "Joins a commit with the one before it, and keeps both messages"),
+            topic(Sample::Nothing, "Fixup", "The same without its message, for a small fix"),
+            topic(Sample::Nothing, "Drop", "Takes a commit away, with everything it changed"),
+            topic(
+                Sample::Command("git reset --keep"),
+                "Undo last rewrite",
+                "Brings back the commits as they were before the last rebase, undo or reset",
+            ),
+        ],
+    },
+    Section {
         title: "Bring work together",
         topics: &[
             topic(
@@ -261,6 +281,14 @@ const COLORS: &[Section] = &[
             topic(Sample::Change(ChangeKind::Conflicted), "Conflicted", "Both sides of a merge changed it, you have to choose"),
             topic(Sample::Text(IGNORED), "Ignored", "Git leaves it out, because of a .gitignore"),
         ],
+    },
+    Section {
+        title: "Text: menus and buttons",
+        topics: &[topic(
+            Sample::Text(EXPERT),
+            "Pink",
+            "Changes commits or tags that are already on the server. Only in the expert interface",
+        )],
     },
     Section {
         title: "Background: tabs, banners and rows",
@@ -333,7 +361,7 @@ const SHORTCUTS: &[Section] = &[
             topic(Sample::Keys(&["Alt+9"]), "History", "Show or hide it"),
             topic(Sample::Keys(&["Ctrl+P"]), "Find files", ""),
             topic(Sample::Keys(&["F5"]), "Refresh", ""),
-            topic(Sample::Keys(&["Ctrl+Shift+M"]), "Switch interface", "Between the simple and the complete one"),
+            topic(Sample::Keys(&["Ctrl+Shift+M"]), "Switch interface", "Between the simple and the complete one. The expert one is in the settings"),
         ],
     },
     Section {

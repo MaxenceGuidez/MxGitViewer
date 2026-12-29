@@ -1,5 +1,5 @@
 use anyhow::{Context as _, Result};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -55,8 +55,34 @@ pub struct Appearance {
     pub actions_place: ActionsPlace,
     /// Every repository keeps an arrangement of its own.
     pub has_own_layouts: bool,
+    #[serde(alias = "is_simple", deserialize_with = "read_interface")]
+    pub interface: Interface,
+}
+
+/// How many options the interface has.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Interface {
     /// Only what it takes to commit, pull, push and look at changes.
-    pub is_simple: bool,
+    Simple,
+    #[default]
+    Complete,
+    /// Also what rewrites the commits that others may have.
+    Expert,
+}
+
+/// It was only simple or not until 0.18.
+fn read_interface<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Interface, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Saved {
+        IsSimple(bool),
+        Interface(Interface),
+    }
+    Ok(match Saved::deserialize(deserializer)? {
+        Saved::IsSimple(true) => Interface::Simple,
+        Saved::IsSimple(false) => Interface::Complete,
+        Saved::Interface(interface) => interface,
+    })
 }
 
 /// Arrangement of the panels.
@@ -369,6 +395,16 @@ mod tests {
         assert_eq!(chosen.simplified(), expected);
         let chosen: Layout = Layout { has_hidden_files: false, has_hidden_files_when_simple: true, ..chosen };
         assert!(chosen.simplified().has_hidden_files);
+    }
+
+    #[test]
+    fn the_interface_is_found_in_older_settings() {
+        let read = |text: &str| serde_json::from_str::<Appearance>(text).unwrap().interface;
+        assert_eq!(read(r#"{"is_simple":true}"#), Interface::Simple);
+        assert_eq!(read(r#"{"is_simple":false}"#), Interface::Complete);
+        assert_eq!(read("{}"), Interface::Complete);
+        let expert: Appearance = Appearance { interface: Interface::Expert, ..Appearance::default() };
+        assert_eq!(read(&serde_json::to_string(&expert).unwrap()), Interface::Expert);
     }
 
     #[test]

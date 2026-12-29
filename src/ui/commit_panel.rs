@@ -8,7 +8,7 @@ use super::prompt::{self, Prompt};
 use super::theme::*;
 use super::tree::{Node, TreeRow, flat_rows, tree_rows};
 use super::widgets::{
-    button, checkbox, chevron, dragged_label, empty_state, file_label, icon, icon_button, panel_header, path_icon,
+    Refusable as _, button, checkbox, chevron, dragged_label, empty_state, file_label, icon, icon_button, panel_header, path_icon,
     path_menus, separator, toggle_button, toolbar,
 };
 use anyhow::Result;
@@ -17,7 +17,7 @@ use gpui::{
     MouseDownEvent, ParentElement as _, Render, Size, Stateful, StatefulInteractiveElement as _, Styled as _, Subscription, Task,
     UniformListScrollHandle, Window, div, prelude::FluentBuilder as _, px, relative, rgb, uniform_list,
 };
-use gpui_component::button::ButtonVariants as _;
+use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{InputEvent, Textarea, TextareaState};
 use gpui_component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
 use gpui_component::scroll::Scrollbar;
@@ -33,6 +33,11 @@ use rustc_hash::FxHashSet;
 use std::cmp::Ordering;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+
+/// Why entries and buttons are greyed out.
+pub const NO_NEW_FILE: &str = "There is no new file";
+pub const NOTHING_TO_ROLL_BACK: &str = "There is nothing to roll back";
+const HAS_CONFLICTS: &str = "Resolve the conflicts first";
 
 const FORM_MIN_HEIGHT: f32 = 120.;
 
@@ -584,12 +589,12 @@ impl CommitPanel {
             .child(icon_button("refresh-changes", "refresh-cw", "Refresh", true).on_click(cx.listener(
                 |this, _, _, cx| this.model.update(cx, |model, cx| model.refresh(cx)),
             )))
-            .child(icon_button("rollback", "undo-2", "Rollback", has_tracked).on_click(cx.listener(
+            .child(icon_button("rollback", "undo-2", if has_tracked { "Rollback" } else { NOTHING_TO_ROLL_BACK }, has_tracked).on_click(cx.listener(
                 |this, _, window, cx| this.rollback(this.selected_changes(cx), window, cx),
             )));
         if is_simple(cx) { return bar; }
         bar.child(
-            icon_button("stash", "archive", "Stash all changes", !is_clean)
+            icon_button("stash", "archive", if is_clean { "There is nothing to stash" } else { "Stash all changes" }, !is_clean)
                 .on_click(cx.listener(|this, _, window, cx| this.stash(window, cx))),
         )
         .child(
@@ -634,9 +639,10 @@ impl CommitPanel {
         };
         let action = |id: &'static str, label: &'static str, flag: &'static str, cx: &mut Context<Self>| {
             let is_disabled: bool = has_conflicts && flag == "--continue";
-            button(id, label).outline().disabled(is_disabled).on_click(cx.listener(move |this, _, _, cx| {
-                this.model.update(cx, |model, cx| model.git("Working…", &[command, flag], cx));
-            }))
+            let button: Button = button(id, label).outline().disabled(is_disabled).on_click(cx.listener(
+                move |this, _, _, cx| this.model.update(cx, |model, cx| model.git("Working…", &[command, flag], cx)),
+            ));
+            if is_disabled { button.tooltip(HAS_CONFLICTS) } else { button }
         };
         div()
             .flex()
@@ -917,8 +923,8 @@ fn section_menu(
         let has_new: bool = new_files(&changes).next().is_some();
         let menu: PopupMenu = menu.item(
             PopupMenuItem::new("Delete new files")
-                .disabled(!has_new)
-                .on_click(move |_, window, cx| ask_delete_new(&model, window, cx)),
+                .on_click(move |_, window, cx| ask_delete_new(&model, window, cx))
+                .unless((!has_new).then_some(NO_NEW_FILE)),
         );
         return changes_actions(menu, panel, changes, None, window, cx);
     };
@@ -953,9 +959,11 @@ fn section_menu(
         .when(!changelist.is_active, |menu| {
             menu.item(edit("Set active changelist", Edit::Activate { id: id.clone() }))
         })
-        .item(PopupMenuItem::new("Move files here").disabled(is_all_there).on_click(move |_, window, cx| {
-            gathering.update(cx, |panel, cx| panel.gather(&gathered, window, cx));
-        }))
+        .item(PopupMenuItem::new("Move files here")
+            .on_click(move |_, window, cx| {
+                gathering.update(cx, |panel, cx| panel.gather(&gathered, window, cx));
+            })
+            .unless(is_all_there.then_some("Every file is already there")))
         .when(has_changes, PopupMenu::separator);
     changes_actions(menu, panel, changes, Some(&changelist.id), window, cx)
         .when(!is_only, |menu| menu.separator().item(edit("Delete, move files to active", Edit::Delete { id })))
@@ -970,7 +978,17 @@ impl Render for CommitPanel {
         let is_clean: bool = model.has_status && model.status.changes.is_empty();
         let has_message: bool = !self.message.read(cx).value().trim().is_empty();
         let has_conflicts: bool = has_conflicts(model);
-        let can_commit: bool = !has_conflicts && has_message && included > 0 && !is_busy;
+        let refusal: Option<&'static str> = match () {
+            () if is_busy => Some("Wait for the end of what is running"),
+            () if has_conflicts => Some(HAS_CONFLICTS),
+            () if included == 0 => Some("Check one file at least"),
+            () if !has_message => Some("Write a message first"),
+            () => None,
+        };
+        let committing = |id: &'static str, label: &'static str| {
+            let button: Button = button(id, label).disabled(refusal.is_some());
+            if let Some(reason) = refusal { button.tooltip(reason) } else { button }
+        };
         let count: usize = self.rows.len();
         let panel: Entity<Self> = cx.entity();
         // a panel at the bottom is short: the message goes beside the files
@@ -1045,15 +1063,13 @@ impl Render for CommitPanel {
                     .items_center()
                     .gap(px(8.))
                     .child(
-                        button("commit", "Commit")
+                        committing("commit", "Commit")
                             .primary()
-                            .disabled(!can_commit)
                             .on_click(cx.listener(|this, _, window, cx| this.commit(false, window, cx))),
                     )
                     .child(
-                        button("commit-push", "Commit and push")
+                        committing("commit-push", "Commit and push")
                             .outline()
-                            .disabled(!can_commit)
                             .on_click(cx.listener(|this, _, window, cx| this.commit(true, window, cx))),
                     )
                     .child(div().flex_1())

@@ -1,12 +1,13 @@
+use super::layout::is_expert;
 use super::theme::*;
 use super::widgets::{button, closes_from_title_bar, field, notify};
 use gpui::{
-    AnyElement, App, AppContext as _, Entity, FocusHandle, InteractiveElement as _, IntoElement as _, ParentElement as _,
+    AnyElement, App, AppContext as _, Div, Entity, FocusHandle, InteractiveElement as _, IntoElement as _, ParentElement as _,
     SharedString, Styled as _, Window, div, prelude::FluentBuilder as _, px, rgb,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::WindowExt as _;
-use gpui_component::input::InputState;
+use gpui_component::input::{InputState, Textarea, TextareaState};
 use std::ops::Range;
 use std::rc::Rc;
 
@@ -21,8 +22,15 @@ pub struct Prompt {
     confirm: SharedString,
     message: Option<SharedString>,
     input: Option<(SharedString, String)>,
+    /// The answer can have several lines.
+    is_text: bool,
+    /// Short hash and subject of the commits that the question is about, with how many others there are.
+    commits: (Vec<(String, String)>, usize),
+    cancel: SharedString,
     alternative: Option<(SharedString, Rc<Answer>)>,
     is_danger: bool,
+    /// What others may already have, in color under the message.
+    warning: Option<SharedString>,
     allows_empty: bool,
     selected: Option<Range<usize>>,
     check: Option<Check>,
@@ -36,8 +44,12 @@ impl Prompt {
             confirm: confirm.into(),
             message: None,
             input: None,
+            is_text: false,
+            commits: (Vec::new(), 0),
+            cancel: "Cancel".into(),
             alternative: None,
             is_danger: false,
+            warning: None,
             allows_empty: false,
             selected: None,
             check: None,
@@ -52,6 +64,27 @@ impl Prompt {
 
     pub fn input(mut self, placeholder: impl Into<SharedString>, value: impl Into<String>) -> Self {
         self.input = Some((placeholder.into(), value.into()));
+        self
+    }
+
+    /// Same as `input`, for an answer of several lines.
+    pub fn text(mut self, placeholder: impl Into<SharedString>, value: impl Into<String>) -> Self {
+        self.is_text = true;
+        self.input(placeholder, value)
+    }
+
+    pub fn commits(mut self, commits: Vec<(String, String)>, hidden: usize) -> Self {
+        self.commits = (commits, hidden);
+        self
+    }
+
+    pub fn cancel(mut self, label: impl Into<SharedString>) -> Self {
+        self.cancel = label.into();
+        self
+    }
+
+    pub fn warning(mut self, warning: impl Into<SharedString>) -> Self {
+        self.warning = Some(warning.into());
         self
     }
 
@@ -91,16 +124,22 @@ impl Prompt {
 }
 
 pub fn open(prompt: Prompt, window: &mut Window, cx: &mut App, on_confirm: impl Fn(String, &mut Window, &mut App) + 'static) {
-    let input: Option<Entity<InputState>> = prompt.input.map(|(placeholder, value)| {
-        cx.new(|cx| InputState::new(window, cx).placeholder(placeholder).default_value(value))
+    let input: Option<Field> = prompt.input.map(|(placeholder, value)| match prompt.is_text {
+        true => Field::Text(cx.new(|cx| {
+            let mut text: TextareaState = TextareaState::new(window, cx).placeholder(placeholder);
+            text.set_value(value, window, cx);
+            text
+        })),
+        false => {
+            Field::Line(cx.new(|cx| InputState::new(window, cx).placeholder(placeholder).default_value(value)))
+        }
     });
     let check: Option<Check> = prompt.check;
     let allows_empty: bool = prompt.allows_empty || input.is_none();
     let submitting = |answer: Rc<Answer>| -> Rc<Submit> {
-        let input: Option<Entity<InputState>> = input.clone();
+        let input: Option<Field> = input.clone();
         Rc::new(move |window, cx| {
-            let value: String =
-                input.as_ref().map(|input| input.read(cx).value().trim().to_owned()).unwrap_or_default();
+            let value: String = input.as_ref().map(|input| input.value(cx)).unwrap_or_default();
             if value.is_empty() && !allows_empty { return false; }
             if let Some(Err(error)) = check.map(|check| check(&value)) {
                 notify(format!("{error:#}"), true, window, cx);
@@ -113,7 +152,7 @@ pub fn open(prompt: Prompt, window: &mut Window, cx: &mut App, on_confirm: impl 
     let submit: Rc<Submit> = submitting(Rc::new(on_confirm));
     let alternative: Option<(SharedString, Rc<Submit>)> =
         prompt.alternative.map(|(label, answer)| (label, submitting(answer)));
-    let focused: Option<Entity<InputState>> = input.clone();
+    let focused: Option<Field> = input.clone();
     let body: FocusHandle = cx.focus_handle();
     // enter confirms, unless something would be lost
     let is_confirmed_by_enter: bool = input.is_none() && !prompt.is_danger;
@@ -131,9 +170,10 @@ pub fn open(prompt: Prompt, window: &mut Window, cx: &mut App, on_confirm: impl 
         let confirm: Button = if prompt.is_danger { confirm.danger() } else { confirm.primary() };
         dialog
             .title(div().text_size(px(14.)).font_weight(gpui::FontWeight::SEMIBOLD).child(prompt.title.clone()))
-            .w(px(420.))
+            .w(px(if prompt.is_text { 560. } else { 420. }))
             .bg(rgb(RAISED))
-            .on_ok(move |_, window, cx| on_ok(window, cx))
+            // enter starts a new line there
+            .on_ok(move |_, window, cx| !prompt.is_text && on_ok(window, cx))
             .child(
                 div()
                     .track_focus(&tracked)
@@ -146,9 +186,21 @@ pub fn open(prompt: Prompt, window: &mut Window, cx: &mut App, on_confirm: impl 
                     .when_some(prompt.message.clone(), |body, message| {
                         body.child(div().text_color(rgb(TEXT_DIM)).child(message))
                     })
+                    .when_some(prompt.warning.clone(), |body, warning| {
+                        let color: u32 = if is_expert(cx) { EXPERT } else { YELLOW };
+                        body.child(div().text_color(rgb(color)).child(warning))
+                    })
+                    .when(!prompt.commits.0.is_empty(), |body| body.child(commit_list(&prompt.commits)))
                     .when_some(input.clone(), |body, input| {
-                        let icon: Option<AnyElement> = prompt.icon.map(|icon| icon(input.read(cx).value().trim()));
-                        body.child(field(&input).when_some(icon, |field, icon| field.prefix(icon)))
+                        let icon: Option<AnyElement> = prompt.icon.map(|icon| icon(&input.value(cx)));
+                        body.child(match input {
+                            Field::Line(input) => {
+                                field(&input).when_some(icon, |field, icon| field.prefix(icon)).into_any_element()
+                            }
+                            Field::Text(input) => {
+                                Textarea::new(&input).h(px(180.)).text_size(FONT_SIZE).into_any_element()
+                            }
+                        })
                     })
                     .child(
                         div()
@@ -156,7 +208,7 @@ pub fn open(prompt: Prompt, window: &mut Window, cx: &mut App, on_confirm: impl 
                             .justify_end()
                             .gap(px(8.))
                             .child(
-                                button("cancel", "Cancel").outline().on_click(|_, window, cx| window.close_dialog(cx)),
+                                button("cancel", prompt.cancel.clone()).outline().on_click(|_, window, cx| window.close_dialog(cx)),
                             )
                             .children(alternative.clone().map(|(label, submit)| {
                                 submitted_by(button("alternative", label).outline(), submit)
@@ -166,14 +218,51 @@ pub fn open(prompt: Prompt, window: &mut Window, cx: &mut App, on_confirm: impl 
                     .into_any_element(),
             )
     });
-    if let Some(input) = focused {
-        input.update(cx, |input, cx| {
+    match focused {
+        Some(Field::Line(input)) => input.update(cx, |input, cx| {
             input.focus(window, cx);
             if let Some(range) = prompt.selected {
                 input.set_selected_range(range, cx);
             }
-        });
-    } else if is_confirmed_by_enter {
-        body.focus(window, cx);
+        }),
+        Some(Field::Text(input)) => input.update(cx, |input, cx| input.focus(window, cx)),
+        None if is_confirmed_by_enter => body.focus(window, cx),
+        None => {}
     }
+}
+
+#[derive(Clone)]
+enum Field {
+    Line(Entity<InputState>),
+    Text(Entity<TextareaState>),
+}
+
+impl Field {
+    fn value(&self, cx: &App) -> String {
+        match self {
+            Self::Line(input) => input.read(cx).value().trim().to_owned(),
+            Self::Text(input) => input.read(cx).value().trim().to_owned(),
+        }
+    }
+}
+
+fn commit_list((commits, hidden): &(Vec<(String, String)>, usize)) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .px(px(10.))
+        .py(px(8.))
+        .gap(px(4.))
+        .rounded(CONTROL_RADIUS)
+        .bg(rgb(ISLAND))
+        .children(commits.iter().map(|(hash, subject)| {
+            div()
+                .flex()
+                .gap(px(10.))
+                .child(div().flex_none().font_family(MONO_FONT).text_color(rgb(LINK)).child(hash.clone()))
+                .child(div().flex_1().min_w_0().truncate().child(subject.clone()))
+        }))
+        .when(*hidden > 0, |list| {
+            list.child(div().text_color(rgb(TEXT_DIM)).child(format!("and {hidden} more")))
+        })
 }

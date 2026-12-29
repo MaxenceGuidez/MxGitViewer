@@ -3,7 +3,7 @@ use gpui::{
     App, AppContext as _, BorrowAppContext as _, Context, Div, DragMoveEvent, Global, InteractiveElement as _, IntoElement, MouseButton,
     MouseDownEvent, Pixels, Point, Render, Stateful, StatefulInteractiveElement as _, Styled as _, Window, div, px, rgb,
 };
-use mx_git_viewer::settings::{Appearance, Layout, Zone};
+use mx_git_viewer::settings::{Appearance, Interface, Layout, Zone};
 
 /// Space between two panels, which is also what moves their border.
 pub const GAP: f32 = 6.;
@@ -23,7 +23,7 @@ pub struct SharedLayout {
 
 impl SharedLayout {
     pub fn new(chosen: Layout, appearance: Appearance) -> Self {
-        let shown: Layout = if appearance.is_simple { chosen.simplified() } else { chosen.clone() };
+        let shown: Layout = if appearance.interface == Interface::Simple { chosen.simplified() } else { chosen.clone() };
         Self { chosen, shown, appearance }
     }
 }
@@ -44,7 +44,11 @@ pub fn appearance(cx: &App) -> Appearance {
 }
 
 pub fn is_simple(cx: &App) -> bool {
-    appearance(cx).is_simple
+    appearance(cx).interface == Interface::Simple
+}
+
+pub fn is_expert(cx: &App) -> bool {
+    appearance(cx).interface == Interface::Expert
 }
 
 pub fn update_layout(cx: &mut App, update: impl FnOnce(&mut Layout)) {

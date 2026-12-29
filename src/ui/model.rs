@@ -1,8 +1,9 @@
 use super::inclusion::Inclusion;
+use super::rewriting;
 use crate::memory;
 use anyhow::{Context as _, Result, ensure};
 use futures::StreamExt as _;
-use futures::channel::mpsc;
+use futures::channel::{mpsc, oneshot};
 use gpui::{App, AppContext as _, Context, Entity, EventEmitter, Global, SharedString, Task};
 use mx_git_viewer::changelists::live::{FileLines, Link, PickedLines, Request, fingerprint};
 use mx_git_viewer::changelists::{Changelist, Changelists, Edit, Source, Store};
@@ -10,8 +11,9 @@ use mx_git_viewer::filesystem::shell::{self, Copied};
 use mx_git_viewer::filesystem::{self, Pasted};
 use mx_git_viewer::git::details::{self, CommitDetails, Renames};
 use mx_git_viewer::git::diff::{self, DiffSource, FileDiff, LineNumbers, RowKey, RowSelection};
-use mx_git_viewer::git::log::{Filter, LogLoader, Scope, Snapshot};
+use mx_git_viewer::git::log::{Commit, Filter, LogLoader, Scope, Snapshot};
 use mx_git_viewer::git::refs::RefKind;
+use mx_git_viewer::git::rewrite::{self, Backup, Backups, Outcome};
 use mx_git_viewer::git::status::{self, ChangeKind, FileChange, Status, split_path};
 use mx_git_viewer::git::touched::{self, Touched};
 use mx_git_viewer::git::{ObjectId, command, init};
@@ -150,6 +152,7 @@ struct StatusRead {
     is_complete: bool,
     changelists: Changelists,
     stashes: Vec<Stash>,
+    backups: Backups,
 }
 
 #[derive(Clone, Debug)]
@@ -186,6 +189,8 @@ pub struct RepoModel {
     /// Last request about the lines of each file.
     sent: FxHashMap<String, String>,
     pub stashes: Vec<Stash>,
+    /// Where the branches were before they were last rewritten.
+    backups: Backups,
     pub selected: Option<ObjectId>,
     /// The changes that are not committed yet are selected in the history, instead of a commit.
     pub is_on_changes: bool,
@@ -221,6 +226,38 @@ pub struct RepoModel {
     fetch_task: Option<Task<()>>,
     _watch_task: Task<()>,
     _watcher: Option<notify::RecommendedWatcher>,
+}
+
+/// Commits from one down to the last one, that a rebase can go through.
+#[derive(Clone, Debug)]
+pub struct Line {
+    /// Oldest first.
+    pub commits: Vec<ObjectId>,
+    /// Commit before the oldest one.
+    pub parent: Option<ObjectId>,
+    /// How many of the oldest ones a remote has.
+    pushed: usize,
+}
+
+impl Line {
+    pub fn head(&self) -> ObjectId {
+        self.commits[self.commits.len() - 1]
+    }
+
+    pub fn is_pushed(&self, id: &ObjectId) -> bool {
+        self.commits[..self.pushed].contains(id)
+    }
+}
+
+/// Commits of a remote branch that the current one replaces.
+#[derive(Clone, Debug)]
+pub struct ForcePush {
+    pub upstream: String,
+    /// Where the remote branch is, as far as the user can see.
+    expected: ObjectId,
+    /// Short hash and subject of what leaves the server, when the history shows it.
+    pub lost: Vec<(String, String)>,
+    pub count: usize,
 }
 
 /// What it takes to show a repository.
@@ -316,6 +353,7 @@ impl RepoModel {
             unsent: FxHashSet::default(),
             sent: FxHashMap::default(),
             stashes: Vec::new(),
+            backups: Backups::new(),
             selected: None,
             is_on_changes: false,
             details: None,
@@ -529,6 +567,13 @@ impl RepoModel {
         // never replace a full log by the first page of its refresh
         let is_step_back: bool = !snapshot.complete && self.snapshot.complete && !self.snapshot.is_empty();
         if is_step_back { return; }
+        // the scope did not change: the commit was rewritten
+        let is_gone: bool = self.snapshot.complete
+            && snapshot.complete
+            && self.selected.is_some_and(|id| self.snapshot.row_of(&id).is_some() && snapshot.row_of(&id).is_none());
+        if is_gone {
+            self.selected = None;
+        }
         self.snapshot = snapshot;
         self.path_history = None;
         if self.selected.is_none() && !self.is_on_changes && !self.snapshot.is_empty() {
@@ -748,7 +793,8 @@ impl RepoModel {
             let status: Status = partial.map_or_else(|| status::read(&workdir, &git_dir), Ok)?;
             store.prune(&status.changes)?;
             let (changelists, stashes): (Changelists, Vec<Stash>) = (store.read()?, read_stashes(&workdir, &git_dir));
-            Ok(Some(StatusRead { status, is_complete, changelists, stashes }))
+            let backups: Backups = rewrite::settle_backups(&workdir, &git_dir);
+            Ok(Some(StatusRead { status, is_complete, changelists, stashes, backups }))
         });
         self.status_task = Some(cx.spawn(async move |this, cx| {
             let result: Result<Option<StatusRead>> = read.await;
@@ -760,7 +806,7 @@ impl RepoModel {
                         cx.emit(ModelEvent::RepositoryChanged);
                         return;
                     }
-                    Ok(Some(StatusRead { status, is_complete, changelists, stashes })) => {
+                    Ok(Some(StatusRead { status, is_complete, changelists, stashes, backups })) => {
                         this.status = status;
                         this.has_status = true;
                         if is_complete {
@@ -770,6 +816,7 @@ impl RepoModel {
                         }
                         this.changelists = changelists;
                         this.stashes = stashes;
+                        this.backups = backups;
                         this.sort_changes();
                         this.follow_ide(cx);
                         if this.is_on_changes && this.status.changes.is_empty() {
@@ -1296,6 +1343,118 @@ impl RepoModel {
             cx,
         )
         .detach();
+    }
+
+    /// Whether a remote has the commit, as of the last fetch.
+    pub fn is_pushed(&self, id: &ObjectId) -> bool {
+        let tips: FxHashSet<ObjectId> =
+            self.snapshot.refs.of_kind(RefKind::Remote).map(|reference| reference.target).collect();
+        if self.snapshot.is_in_any(&tips, id) { return true; }
+        // a history filtered by branches does not show every remote one
+        let ahead: usize = self.status.ahead as usize;
+        self.pushed().is_some() && self.line_down_to(id).is_some_and(|line| line.len() > ahead)
+    }
+
+    fn line_down_to(&self, id: &ObjectId) -> Option<Vec<u32>> {
+        self.snapshot.line(&self.snapshot.refs.head_target()?, id)
+    }
+
+    /// None when the commit cannot be rewritten: it is on another branch, or before a merge.
+    pub fn line_to(&self, id: &ObjectId) -> Option<Line> {
+        if self.status.operation.is_some() { return None; }
+        let line: Vec<u32> = self.line_down_to(id)?;
+        let commit = |index: u32| &self.snapshot.commits[index as usize];
+        let parent: Option<ObjectId> =
+            commit(*line.last()?).parents(&self.snapshot.extra_parents).first().map(|&parent| commit(parent).id);
+        let commits: Vec<ObjectId> = line.iter().rev().map(|&index| commit(index).id).collect();
+        let pushed: usize = commits.partition_point(|id| self.is_pushed(id));
+        Some(Line { commits, parent, pushed })
+    }
+
+    /// What a force push takes from the server once the current branch only keeps the commits up to `kept`.
+    pub fn force_push_over(&self, kept: Option<&ObjectId>) -> Option<ForcePush> {
+        let (upstream, expected): (String, ObjectId) = (self.status.upstream.clone()?, self.pushed()?);
+        let kept: ObjectId = kept.copied().unwrap_or(ObjectId::null(expected.kind()));
+        let lost: Vec<(String, String)> = self
+            .snapshot
+            .missing_from(&kept, &expected)
+            .into_iter()
+            .map(|index| {
+                let commit: &Commit = &self.snapshot.commits[index as usize];
+                (commit.id.to_hex_with_len(8).to_string(), self.snapshot.subject(commit).to_owned())
+            })
+            .collect();
+        // filtered out of the history
+        let is_hidden: bool = self.snapshot.row_of(&expected).is_none() && self.snapshot.refs.head_target() == Some(kept);
+        let count: usize = if is_hidden { self.status.behind as usize } else { lost.len() };
+        (count > 0).then_some(ForcePush { upstream, expected, lost, count })
+    }
+
+    pub fn force_push(&mut self, push: ForcePush, cx: &mut Context<Self>) {
+        let ForcePush { upstream, expected, .. } = push;
+        let success: SharedString = format!("Force pushed to {upstream}").into();
+        let job = move |workdir: &Path| rewrite::force_push(workdir, &upstream, expected);
+        self.execute_remotely("Force pushing…", Some(success), job, cx).detach();
+    }
+
+    /// Where the current branch can go back to, until what was rewritten is pushed with something else.
+    pub fn backup(&self) -> Option<&Backup> {
+        let branch: &str = self.snapshot.refs.current_branch().unwrap_or("HEAD");
+        let head: ObjectId = self.snapshot.refs.head_target()?;
+        let backup: &Backup = self.backups.get(branch).filter(|_| self.status.operation.is_none())?;
+        let after: ObjectId = backup.after?;
+        let is_last: bool = after == head || (self.snapshot.holds(&head, &after) && !self.is_pushed(&head));
+        is_last.then_some(backup)
+    }
+
+    /// Whether the server has commits that the branch loses by going back to this one.
+    pub fn loses_pushed(&self, id: &ObjectId) -> bool {
+        self.pushed().is_some_and(|pushed| pushed != *id && self.snapshot.holds(&pushed, id))
+    }
+
+    /// Same for its backup.
+    pub fn back_loses_pushed(&self) -> bool {
+        let (Some(backup), Some(head)) = (self.backup(), self.snapshot.refs.head_target()) else { return false };
+        self.is_pushed(&head) && !(backup.holds_after && backup.after == Some(head))
+    }
+
+    /// Runs what moves the current branch. True once it is done, false when it failed or stopped on conflicts.
+    pub fn rewrite(
+        &mut self,
+        label: &'static str,
+        job: impl FnOnce(&Path, &Path) -> Result<()> + Send + 'static,
+        cx: &mut Context<Self>,
+    ) -> Task<bool> {
+        self.rewrite_with(label, None, |workdir, git_dir| job(workdir, git_dir).map(|()| Outcome::Done), cx)
+    }
+
+    /// Same one, for what can also stop on the way.
+    pub fn rewrite_with(
+        &mut self,
+        label: &'static str,
+        success: Option<&'static str>,
+        job: impl FnOnce(&Path, &Path) -> Result<Outcome> + Send + 'static,
+        cx: &mut Context<Self>,
+    ) -> Task<bool> {
+        let Some(repository) = &self.repository else { return Task::ready(false) };
+        let git_dir: PathBuf = repository.git_dir.clone();
+        let (sender, outcome) = oneshot::channel();
+        let job = move |workdir: &Path| {
+            let _ = sender.send(job(workdir, &git_dir)?);
+            Ok(())
+        };
+        let task: Task<bool> = self.execute(label, None, job, cx);
+        cx.spawn(async move |this, cx| {
+            if !task.await { return false; }
+            let Ok(outcome) = outcome.await else { return false };
+            let advice: Option<&'static str> = rewriting::advice(outcome);
+            if let Some(text) = advice.or(success) {
+                // conflicts already show over the changes, until they are gone
+                let is_kept: bool = outcome == Outcome::Stashed;
+                let _ = this.update(cx, |this, cx| this.notice(text, is_kept, cx));
+            }
+            outcome != Outcome::Conflicts
+        })
     }
 
     pub fn has_head(&self) -> bool {

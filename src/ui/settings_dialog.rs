@@ -11,7 +11,7 @@ use gpui::{
 use gpui_component::WindowExt as _;
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::InputState;
-use mx_git_viewer::settings::{ActionsPlace, Appearance, Layout, RepositorySwitcher};
+use mx_git_viewer::settings::{ActionsPlace, Appearance, Interface, Layout, RepositorySwitcher};
 use std::rc::Rc;
 
 const ERASE_WARNING: &str = "These are deleted for good:\n\n\
@@ -172,11 +172,11 @@ impl SettingsDialog {
 fn render_appearance(cx: &App) -> AnyElement {
     let (switcher, place): (RepositorySwitcher, ActionsPlace) =
         (appearance(cx).repository_switcher, appearance(cx).actions_place);
-    let Appearance { has_own_layouts, is_simple, .. } = appearance(cx);
+    let Appearance { has_own_layouts, interface, .. } = appearance(cx);
     let block = |width: f32, color: u32| div().flex_none().h(px(8.)).w(px(width)).rounded(px(3.)).bg(rgb(color));
     let bar = || div().flex().items_center().size_full().px(px(10.)).gap(px(5.));
     let actions = || div().flex().gap(px(5.)).children([ACCENT; 3].map(|color| block(22., color)));
-    let section = |title: &'static str, choices: [AnyElement; 2]| {
+    let section = |title: &'static str, choices: Vec<AnyElement>| {
         div()
             .flex()
             .flex_col()
@@ -189,21 +189,27 @@ fn render_appearance(cx: &App) -> AnyElement {
         .flex()
         .flex_col()
         .size_full()
+        .pr(px(4.))
         .overflow_y_scroll()
         .gap(px(22.))
-        .child(section("Interface (Ctrl+Shift+M)", [
-            choice("Complete", !is_simple, |cx| {
-                update_appearance(cx, |appearance| appearance.is_simple = false);
-            })
-            .child(hint("Every tool of Git and of your changelists"))
-            .into_any_element(),
-            choice("Simple", is_simple, |cx| {
-                update_appearance(cx, |appearance| appearance.is_simple = true);
+        .child(section("Interface (Ctrl+Shift+M)", vec![
+            choice("Simple", interface == Interface::Simple, |cx| {
+                update_appearance(cx, |appearance| appearance.interface = Interface::Simple);
             })
             .child(hint("Commit, pull, push and rollback"))
             .into_any_element(),
+            choice("Complete", interface == Interface::Complete, |cx| {
+                update_appearance(cx, |appearance| appearance.interface = Interface::Complete);
+            })
+            .child(hint("Every tool of Git and of your changelists"))
+            .into_any_element(),
+            choice("Expert", interface == Interface::Expert, |cx| {
+                update_appearance(cx, |appearance| appearance.interface = Interface::Expert);
+            })
+            .child(hint("Also rewrites commits that are pushed").text_color(rgb(EXPERT)))
+            .into_any_element(),
         ]))
-        .child(section("Repositories", [
+        .child(section("Repositories", vec![
             choice("Tabs", switcher == RepositorySwitcher::Tabs, |cx| {
                 update_appearance(cx, |appearance| appearance.repository_switcher = RepositorySwitcher::Tabs);
             })
@@ -215,7 +221,7 @@ fn render_appearance(cx: &App) -> AnyElement {
             .child(preview(bar().child(block(60., ACCENT)).child(icon("chevron-down", px(12.), rgb(TEXT_DIM)))))
             .into_any_element(),
         ]))
-        .child(section("Git actions", [
+        .child(section("Git actions", vec![
             choice("Center", place == ActionsPlace::Center, |cx| {
                 update_appearance(cx, |appearance| appearance.actions_place = ActionsPlace::Center);
             })
@@ -227,7 +233,7 @@ fn render_appearance(cx: &App) -> AnyElement {
             .child(preview(bar().justify_end().child(actions())))
             .into_any_element(),
         ]))
-        .child(section("Open panels and their sizes", [
+        .child(section("Open panels and their sizes", vec![
             choice("Same for every repository", !has_own_layouts, |cx| {
                 update_appearance(cx, |appearance| appearance.has_own_layouts = false);
             })
@@ -281,7 +287,10 @@ fn choice(label: &'static str, is_on: bool, pick: fn(&mut App)) -> Stateful<Div>
         .id(label)
         .flex()
         .flex_col()
-        .w(px(250.))
+        // same width for all, less when there are three
+        .flex_1()
+        .min_w_0()
+        .max_w(px(250.))
         .p(px(10.))
         .gap(px(10.))
         .rounded(px(8.))

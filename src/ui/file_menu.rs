@@ -5,7 +5,7 @@ use super::file_icons::file_icon;
 use super::model::{Document, ModelEvent, RepoModel, native_path};
 use super::prompt::{self, Prompt};
 use super::theme::FOLDER;
-use super::widgets::{icon, path_menus};
+use super::widgets::{NOT_ON_DISK, Refusable as _, icon, path_menus};
 use gpui::{AnyElement, App, Context, Entity, IntoElement as _, SharedString, Window, prelude::FluentBuilder as _, px, rgb};
 use gpui_component::menu::{PopupMenu, PopupMenuItem};
 use mx_git_viewer::filesystem::shell::{self, Copied};
@@ -33,22 +33,30 @@ pub fn file_menu(
     let change: Option<FileChange> = state.change_of(path).cloned();
     let is_new: bool =
         change.as_ref().is_some_and(|change| matches!(change.kind, ChangeKind::Untracked | ChangeKind::Added));
-    let has_history: bool = state.is_repository() && !is_new;
+    let missing: Option<&'static str> = (!is_on_disk).then_some(NOT_ON_DISK);
+    let no_history: Option<&'static str> = match state.is_repository() {
+        false => Some("This folder is not a repository"),
+        true => is_new.then_some("No commit has it yet"),
+    };
+    let no_diff: &str = if change.is_some() { "It is the one on screen" } else { "Nothing changed since the last commit" };
     let file: Option<Document> = (is_on_disk && !is_folder).then(|| Document::File { path: path.to_owned() });
     let diff: Option<Document> = change.map(|change| Document::Diff { source: DiffSource::Worktree, change });
     let is_elsewhere =
         |document: &Document| shown.is_none_or(|shown| !shown.is_same(document));
 
-    let open = |label: &'static str, document: Option<Document>| {
+    let open = |label: &'static str, document: Option<Document>, reason: &'static str| {
         let model: Entity<RepoModel> = model.clone();
-        PopupMenuItem::new(label).disabled(document.is_none()).on_click(move |_, _, cx| {
-            let Some(document) = document.clone() else { return };
-            model.update(cx, |_, cx| cx.emit(ModelEvent::Open(document)));
-        })
+        let refusal: Option<&'static str> = document.is_none().then_some(reason);
+        PopupMenuItem::new(label)
+            .on_click(move |_, _, cx| {
+                let Some(document) = document.clone() else { return };
+                model.update(cx, |_, cx| cx.emit(ModelEvent::Open(document)));
+            })
+            .unless(refusal)
     };
-    let entry = |label: &'static str, is_enabled: bool, run: fn(&Entity<RepoModel>, &str, &mut Window, &mut App)| {
+    let entry = |label: &'static str, refusal: Option<&'static str>, run: fn(&Entity<RepoModel>, &str, &mut Window, &mut App)| {
         let (model, path): (Entity<RepoModel>, String) = (model.clone(), path.to_owned());
-        PopupMenuItem::new(label).disabled(!is_enabled).on_click(move |_, window, cx| run(&model, &path, window, cx))
+        PopupMenuItem::new(label).on_click(move |_, window, cx| run(&model, &path, window, cx)).unless(refusal)
     };
 
     let is_file_shown: bool = matches!(shown, Some(Document::File { .. }));
@@ -56,10 +64,10 @@ pub fn file_menu(
     let mut menu: PopupMenu = menu;
     if !is_root {
         menu = menu
-            .when(is_in_list && !is_folder, |menu| menu.item(open("Open", file.clone())).separator())
-            .when(!is_in_list && !is_file_shown, |menu| menu.item(open("Show file", file)))
-            .item(open("Show diff", diff.filter(is_elsewhere)))
-            .item(entry("Show history", has_history, |model, path, _, cx| {
+            .when(is_in_list && !is_folder, |menu| menu.item(open("Open", file.clone(), NOT_ON_DISK)).separator())
+            .when(!is_in_list && !is_file_shown, |menu| menu.item(open("Show file", file, NOT_ON_DISK)))
+            .item(open("Show diff", diff.filter(is_elsewhere), no_diff))
+            .item(entry("Show history", no_history, |model, path, _, cx| {
                 model.update(cx, |model, cx| model.show_history(path.to_owned(), cx));
             }))
             .separator();
@@ -73,16 +81,16 @@ pub fn file_menu(
         }
         menu = menu
             .when(!is_root, |menu| {
-                menu.item(entry("Cut", is_on_disk, |model, path, _, cx| copy(model, path, true, cx)))
-                    .item(entry("Copy", is_on_disk, |model, path, _, cx| copy(model, path, false, cx)))
+                menu.item(entry("Cut", missing, |model, path, _, cx| copy(model, path, true, cx)))
+                    .item(entry("Copy", missing, |model, path, _, cx| copy(model, path, false, cx)))
             })
-            .item(entry("Paste", shell::has_files(), |model, path, _, cx| paste(model, path, cx)))
+            .item(entry("Paste", (!shell::has_files()).then_some("The clipboard has no file"), |model, path, _, cx| paste(model, path, cx)))
             .separator();
     }
     if !is_root {
         menu = menu
-            .item(entry("Rename", is_on_disk, ask_rename))
-            .item(entry("Delete", is_on_disk, ask_delete))
+            .item(entry("Rename", missing, ask_rename))
+            .item(entry("Delete", missing, ask_delete))
             .separator();
     }
     path_menus(menu, model, vec![path.to_owned()], window, cx)

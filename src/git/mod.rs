@@ -12,6 +12,7 @@ pub mod line_changes;
 pub mod log;
 pub mod refs;
 pub mod releases;
+pub mod rewrite;
 pub mod status;
 pub mod touched;
 

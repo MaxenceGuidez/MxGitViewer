@@ -37,6 +37,9 @@ pub const ORANGE: u32 = 0xe8a25c;
 pub const ORANGE_TINT: u32 = 0xe8a25c1c;
 pub const ORANGE_ACTIVE: u32 = 0x4a3a2b;
 pub const PURPLE: u32 = 0xb086e8;
+/// What only the expert interface does.
+pub const EXPERT: u32 = 0xff7ebd;
+pub const EXPERT_TINT: u32 = 0xff7ebd1c;
 pub const REF_GREEN: u32 = 0x5da963;
 pub const TAG_GREY: u32 = 0x9aa0a8;
 

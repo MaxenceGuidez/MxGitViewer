@@ -47,7 +47,10 @@ Git for Windows is needed too. Without it, **Settings > Git** offers to install 
 - Branch switcher with search in the title bar
 - Changelists shared with JetBrains IDEs through `.idea/workspace.xml`, or live with a plugin
 - Branches, tags and stashes: checkout, create, rename, delete, merge, rebase
-- Cherry-pick, revert, undo, reset, fetch, pull and push. Undoing what is already pushed warns first
+- Interactive rebase: reword, squash, fixup, drop and move commits, with the mouse. **Undo last rewrite** brings the
+  old ones back
+- Cherry-pick, revert, undo, reset, fetch, pull and push
+- Expert interface to rewrite what is already pushed, with a force push that never replaces the work of someone else
 - Remotes checked in the background, so that the commits to pull and to push are always up to date
 - Conflicts: accept yours or theirs, mark as resolved, continue or abort
 - Status bar with the path of the open file, and whatever is running
@@ -89,6 +92,14 @@ Git for Windows is needed too. Without it, **Settings > Git** offers to install 
 roll back and switch branches. Everything else comes back as it was with the complete interface. Hidden files are not
 listed until asked for with the eye of the **Files** panel. A filter of the history that was on stays visible, so that it
 can be cleared.
+
+## Expert interface
+
+**Settings > Appearance** only: `Ctrl+Shift+M` never leads to it. It allows what the complete interface refuses on commits
+that a remote already has: undo, reword, drop and interactive rebase, then **Force push**. Tags can be moved and deleted
+on the server too. All of it is written in pink, and the other interfaces do not show it.
+
+A force push first lists the commits that leave the server, and is refused when someone pushed there meanwhile.
 
 ## Folders without a repository
 
