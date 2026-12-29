@@ -1,11 +1,12 @@
 use super::drops::{self, Answer};
+use super::file_icons::file_icon;
 use super::file_menu::{self, file_menu, new_entries};
 use super::file_picker::{FilePicker, Files};
 use super::layout::{SharedLayout, is_simple, layout, update_layout};
 use super::model::{Document, ModelEvent, RepoModel, native_path};
 use super::theme::*;
 use super::widgets::{
-    chevron, dragged_label, file_icon, icon, icon_button, menu_button, panel_header, separator, toggle_button, toolbar,
+    chevron, dragged_label, icon, icon_button, menu_button, panel_header, separator, toggle_button, toolbar,
 };
 use gpui::{
     AnyElement, App, AppContext as _, Context, DragMoveEvent, Entity, ExternalPaths, FocusHandle, InteractiveElement as _, IntoElement,

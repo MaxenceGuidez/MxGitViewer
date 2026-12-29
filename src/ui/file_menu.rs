@@ -1,10 +1,11 @@
 //! Menu of a file or a folder, the same wherever it is shown. Entries that make no sense in a place are left out, and the
 //! ones that its state does not allow are grayed out.
 
+use super::file_icons::file_icon;
 use super::model::{Document, ModelEvent, RepoModel, native_path};
 use super::prompt::{self, Prompt};
 use super::theme::FOLDER;
-use super::widgets::{file_icon, icon, path_menus};
+use super::widgets::{icon, path_menus};
 use gpui::{AnyElement, App, Context, Entity, IntoElement as _, SharedString, Window, prelude::FluentBuilder as _, px, rgb};
 use gpui_component::menu::{PopupMenu, PopupMenuItem};
 use mx_git_viewer::filesystem::shell::{self, Copied};

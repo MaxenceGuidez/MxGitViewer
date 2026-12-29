@@ -13,7 +13,6 @@ use gpui_component::notification::Notification;
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{IconName, WindowExt as _};
 use mx_git_viewer::git::status::{ChangeKind, FileChange};
-use mx_git_viewer::images;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -288,54 +287,6 @@ pub fn empty_state(message: impl Into<SharedString>) -> Div {
         .text_center()
         .text_color(rgb(TEXT_FAINT))
         .child(div().min_w_0().child(message.into()))
-}
-
-fn badge(label: &'static str, background: u32, color: u32) -> AnyElement {
-    div()
-        .flex()
-        .flex_none()
-        .items_center()
-        .justify_center()
-        .w(px(16.))
-        .h(px(14.))
-        .rounded(px(2.5))
-        .bg(rgb(background))
-        .text_color(rgb(color))
-        .text_size(px(8.))
-        .font_weight(gpui::FontWeight::SEMIBOLD)
-        .child(label)
-        .into_any_element()
-}
-
-/// Icon telling the file type apart at a glance.
-pub fn file_icon(name: &str) -> AnyElement {
-    let extension: String = name.rsplit_once('.').map(|(_, extension)| extension.to_lowercase()).unwrap_or_default();
-    // as wide as a badge, so that names line up
-    let glyph = |name: &str, color: u32| icon(name, px(16.), rgb(color)).into_any_element();
-    match extension.as_str() {
-        "ts" | "mts" | "cts" => badge("TS", 0x2f7fd1, 0xffffff),
-        "js" | "mjs" | "cjs" => badge("JS", 0xe5c84b, 0x26282c),
-        "tsx" | "jsx" => glyph("atom", 0x4fc3e8),
-        "cs" => badge("C#", 0x7a4fd0, 0xffffff),
-        "rs" => badge("RS", 0xc8693a, 0xffffff),
-        "py" => badge("PY", 0x3f7cac, 0xffe07a),
-        "go" => badge("GO", 0x39a9c9, 0xffffff),
-        "java" | "kt" | "kts" => badge("JV", 0xc95c3c, 0xffffff),
-        "c" | "h" => badge("C", 0x4f7fc0, 0xffffff),
-        "cpp" | "hpp" | "cc" => badge("C+", 0x4f7fc0, 0xffffff),
-        "php" => badge("PH", 0x7377ad, 0xffffff),
-        "html" | "vue" | "svelte" => glyph("code-xml", 0xe0803f),
-        "css" | "scss" | "less" => glyph("palette", 0x5aa9e6),
-        "json" | "yml" | "yaml" | "toml" | "xml" | "ini" | "env" | "lock" => glyph("braces", 0xc9a75a),
-        "md" | "txt" | "rst" => glyph("file-text", 0x9aa0a8),
-        "mp3" | "wav" | "ogg" => glyph("music", 0xb086e8),
-        "ttf" | "otf" | "woff" | "woff2" => glyph("type", 0x9aa0a8),
-        "sh" | "ps1" | "bat" | "cmd" => glyph("terminal", 0x73bd79),
-        "sql" | "db" => glyph("database", 0xc9a75a),
-        "unity" | "prefab" | "asset" | "mat" | "meta" => glyph("box", 0x9aa0a8),
-        _ if images::is_image(name) => glyph("image", 0x73bd79),
-        _ => glyph("file", 0x9aa0a8),
-    }
 }
 
 pub fn file_label(change: &FileChange) -> Div {

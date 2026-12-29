@@ -1,5 +1,6 @@
 use super::diff_panel::DiffPanel;
 use super::drops::{self, Answer};
+use super::file_icons::file_icon;
 use super::file_menu::file_menu;
 use super::files_panel::{MAX_OPENED, moved};
 use super::init_dialog::InitDialog;
@@ -7,7 +8,7 @@ use super::layout::is_simple;
 use super::model::{Document, RepoModel};
 use super::tab_strip::{Behavior, TabStrip, move_item};
 use super::theme::*;
-use super::widgets::{button, close_button, dragged_label, file_icon, icon, toolbar};
+use super::widgets::{button, close_button, dragged_label, icon, toolbar};
 use gpui::{
     AnyElement, App, AppContext as _, ClickEvent, Context, DragMoveEvent, Entity, ExternalPaths, InteractiveElement as _, IntoElement, MouseButton,
     ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _,

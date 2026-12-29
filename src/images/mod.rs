@@ -15,7 +15,7 @@ use image_dds::ddsfile::Dds;
 use jxl_oxide::integration::JxlDecoder;
 use std::io::Cursor;
 
-const EXTENSIONS: &[&str] = &[
+pub const EXTENSIONS: &[&str] = &[
     "png", "apng", "jpg", "jpeg", "jpe", "jfif", "gif", "webp", "bmp", "dib", "ico", "tif", "tiff", "tga", "dds", "exr",
     "hdr", "pbm", "pgm", "ppm", "pnm", "pam", "qoi", "ff", "psd", "psb", "avif", "jxl",
     // read with the codecs of Windows

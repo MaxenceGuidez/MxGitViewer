@@ -1,4 +1,5 @@
 use super::details_panel::{count_label, secondary_label};
+use super::file_icons::file_icon;
 use super::inclusion::Inclusion;
 use super::drops;
 use super::file_picker::{Entry, FilePicker, Files};
@@ -8,7 +9,7 @@ use super::prompt::{self, Prompt};
 use super::theme::*;
 use super::tree::{Node, TreeRow, flat_rows, tree_rows};
 use super::widgets::{
-    button, checkbox, chevron, dragged_label, empty_state, file_icon, file_label, icon, icon_button, panel_header, path_menus,
+    button, checkbox, chevron, dragged_label, empty_state, file_label, icon, icon_button, panel_header, path_menus,
     separator, toggle_button, toolbar,
 };
 use anyhow::Result;

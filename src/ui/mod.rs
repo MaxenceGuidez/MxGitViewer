@@ -8,6 +8,7 @@ mod diff_panel;
 mod diff_view;
 mod drops;
 mod file_editor;
+mod file_icons;
 mod file_menu;
 mod file_picker;
 mod files_panel;

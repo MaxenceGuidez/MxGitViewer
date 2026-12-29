@@ -1,11 +1,12 @@
 use super::drops;
+use super::file_icons::file_icon;
 use super::layout::{self, Divider, DraggedDivider, GAP, Resize, SharedLayout, is_simple, layout, update_layout};
 use super::model::{Document, ModelEvent, RepoModel};
 use super::theme::*;
 use super::time;
 use super::tree::{Node, TreeRow, flat_rows, tree_rows};
 use super::widgets::{
-    button, chevron, copy, dragged_label, empty_state, file_icon, file_label, icon, icon_button, path_menus, toggle_button,
+    button, chevron, copy, dragged_label, empty_state, file_label, icon, icon_button, path_menus, toggle_button,
     toolbar,
 };
 use gpui::{

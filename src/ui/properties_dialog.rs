@@ -1,8 +1,9 @@
+use super::file_icons::file_icon;
 use super::layout::update_layout;
 use super::model::{RepoModel, native_path};
 use super::theme::*;
 use super::time;
-use super::widgets::{button, copy, file_icon, icon, icon_button, weight};
+use super::widgets::{button, copy, icon, icon_button, weight};
 use futures::StreamExt as _;
 use futures::channel::mpsc;
 use gpui::{

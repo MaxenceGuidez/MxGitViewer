@@ -44,6 +44,7 @@ Speed is the main feature: judge every change by its cost at startup, on refresh
   - `diff_view.rs`: both sides of a diff, each one a `FileEditor`, kept level, with the boxes of the commit in between
   - `file_editor.rs`: one text, with its marks, its saves and its conflicts. Its `Role` tells whether it is a file or a side
     of a diff, and why it cannot be edited
+  - `file_icons.rs`: icon of every type of file, from its name; drawings are masks of one color in `assets/icons/files`
   - `search_bar.rs`: the only search and replace bar. Each text and each page has its own, through `Searchable`
   - `drops.rs`: files dragged from other applications and to them, between Windows and GPUI
   - `properties_dialog.rs`: properties of a file or a folder
