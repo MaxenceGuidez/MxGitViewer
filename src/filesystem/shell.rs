@@ -1,7 +1,7 @@
 //! What the Explorer of Windows shares with other applications: the recycle bin and the files of the clipboard.
 
 use anyhow::Result;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// Files of the clipboard.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -16,7 +16,7 @@ mod platform {
     use super::Copied;
     use anyhow::{Context as _, Result, ensure};
     use std::os::windows::ffi::{OsStrExt as _, OsStringExt as _};
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
     use windows_sys::Win32::Foundation::{GlobalFree, HGLOBAL};
     use windows_sys::Win32::System::DataExchange::{
         CloseClipboard, EmptyClipboard, GetClipboardData, IsClipboardFormatAvailable, OpenClipboard, RegisterClipboardFormatW,
@@ -26,7 +26,7 @@ mod platform {
     use windows_sys::Win32::System::Ole::{CF_HDROP, DROPEFFECT_COPY, DROPEFFECT_MOVE};
     use windows_sys::Win32::UI::Shell::{
         DROPFILES, DragQueryFileW, FO_DELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, FOF_WANTNUKEWARNING,
-        SHFILEOPSTRUCTW, SHFileOperationW,
+        SHFILEOPSTRUCTW, SHFileOperationW, SHOP_FILEPATH, SHObjectProperties,
     };
 
     /// Paths one after the other, each with a zero at its end, and another one after the last.
@@ -136,6 +136,12 @@ mod platform {
         }
     }
 
+    pub fn show_properties(path: &Path) {
+        let path: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+        // SAFETY: the path ends with a zero and outlives the call
+        unsafe { SHObjectProperties(std::ptr::null_mut(), SHOP_FILEPATH as u32, path.as_ptr(), std::ptr::null()) };
+    }
+
     pub fn forget_files() {
         let Some(_clipboard) = Clipboard::open() else { return };
         // SAFETY: the clipboard is open
@@ -147,7 +153,7 @@ mod platform {
 mod platform {
     use super::Copied;
     use anyhow::{Result, bail};
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
 
     pub fn recycle(_paths: &[PathBuf]) -> Result<()> {
         bail!("Deleting files is only available on Windows")
@@ -164,6 +170,8 @@ mod platform {
     pub fn copied_files() -> Option<Copied> {
         None
     }
+
+    pub fn show_properties(_path: &Path) {}
 
     pub fn forget_files() {}
 }
@@ -190,4 +198,9 @@ pub fn copied_files() -> Option<Copied> {
 /// Empties the clipboard, once the files that were cut have moved.
 pub fn forget_files() {
     platform::forget_files();
+}
+
+/// Opens the properties that the Explorer shows.
+pub fn show_properties(path: &Path) {
+    platform::show_properties(path);
 }

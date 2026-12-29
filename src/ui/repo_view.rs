@@ -387,7 +387,8 @@ impl RepoView {
                 .child(div().flex_none().h_full().w(px(left_width)).child(self.render_panel(panel, left_width, column_height, window, cx)))
                 .child(layout::divider(divider, left_width, 1., cx, Self::begin_resize).flex_none());
         }
-        row = row.child(div().flex_1().min_w_0().h_full().child(island().child(self.viewer.clone())));
+        let viewer: Div = island().relative().child(self.viewer.clone()).child(corners());
+        row = row.child(div().flex_1().min_w_0().h_full().child(viewer));
         if let Some(panel) = right {
             let divider: Divider = Divider::Zone(Zone::RightTop);
             row = row
@@ -411,7 +412,21 @@ fn kept<V: Render>(panel: &Entity<V>) -> AnyElement {
 }
 
 fn island() -> Div {
-    div().flex().flex_col().size_full().overflow_hidden().rounded(px(9.)).bg(rgb(ISLAND))
+    div().flex().flex_col().size_full().overflow_hidden().rounded(ISLAND_RADIUS).bg(rgb(ISLAND))
+}
+
+/// Rounds the corners again over what fills an island up to its sides: content is only cut along straight lines.
+fn corners() -> Div {
+    let outside: Pixels = px(8.);
+    div()
+        .absolute()
+        .top(-outside)
+        .bottom(-outside)
+        .left(-outside)
+        .right(-outside)
+        .border(outside)
+        .border_color(rgb(WINDOW))
+        .rounded(ISLAND_RADIUS + outside)
 }
 
 impl Focusable for RepoView {

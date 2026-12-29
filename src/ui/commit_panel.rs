@@ -1,5 +1,6 @@
 use super::details_panel::{count_label, secondary_label};
 use super::inclusion::Inclusion;
+use super::drops;
 use super::file_picker::{Entry, FilePicker, Files};
 use super::layout::{self, Divider, DraggedDivider, GAP, Resize, SharedLayout, is_simple, layout, update_layout};
 use super::model::{Document, ModelEvent, RepoModel};
@@ -30,7 +31,7 @@ use mx_git_viewer::settings::{Panel, Zone};
 use rustc_hash::FxHashSet;
 use std::cmp::Ordering;
 use std::ops::Range;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 const FORM_MIN_HEIGHT: f32 = 120.;
 
@@ -511,6 +512,7 @@ impl CommitPanel {
                 let is_selected: bool = self.selected.contains(&change.path);
                 let path: String = change.path.clone();
                 let context_path: String = change.path.clone();
+                let workdir: PathBuf = model.workdir.clone();
                 let dragged: Vec<String> =
                     if is_selected { self.selected.iter().cloned().collect() } else { vec![change.path.clone()] };
                 base.when(is_selected, |row| row.bg(rgb(SELECTION)))
@@ -539,8 +541,11 @@ impl CommitPanel {
                         }
                         cx.notify();
                     }))
-                    .on_drag(DraggedFiles(dragged), |files, _, _, cx| {
+                    .on_drag(DraggedFiles(dragged), move |files, _, window, cx| {
                         let label: String = count_label(files.0.len());
+                        let documents: Vec<Document> =
+                            files.0.iter().map(|path| Document::File { path: path.clone() }).collect();
+                        drops::carry(documents, workdir.clone(), window, cx);
                         cx.new(|_| dragged_label(label))
                     })
                     .into_any_element()
@@ -700,7 +705,6 @@ fn files_menu(
     let model: Entity<RepoModel> = panel.read(cx).model.clone();
     let paths: Vec<String> = changes.iter().map(|change| change.path.clone()).collect();
     let untracked: Vec<String> = untracked(changes.iter());
-    let workdir: std::path::PathBuf = model.read(cx).workdir.clone();
 
     let show: PopupMenuItem = {
         let panel: Entity<CommitPanel> = panel.clone();
@@ -749,7 +753,7 @@ fn files_menu(
             });
         }));
     }
-    path_menus(menu.separator(), workdir, paths, window, cx)
+    path_menus(menu.separator(), &panel.read(cx).model.clone(), paths, window, cx)
 }
 
 /// Entries shared by files and by whole changelists. `current` is left out of the places to move to.

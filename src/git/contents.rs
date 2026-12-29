@@ -2,12 +2,14 @@ use super::diff::DiffSource;
 use super::status::{ChangeKind, FileChange};
 use anyhow::{Context as _, Result, bail, ensure};
 use gix::ObjectId;
-use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use std::path::{Component, Path, PathBuf};
+use std::time::{Duration, SystemTime};
 
 const POINTER_START: &[u8] = b"version https://git-lfs.github.com/spec/";
 const MAX_POINTER_SIZE: usize = 1024;
 const MAX_SIZE: u64 = 512 * 1024 * 1024;
+/// Other applications can still read a version this long after it was dragged to them.
+const EXPORT_LIFE: Duration = Duration::from_secs(24 * 3600);
 
 /// Where a version of a file is. Two equal ones have the same content.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -108,9 +110,50 @@ pub fn versions(workdir: &Path, source: &DiffSource, change: &FileChange) -> Res
     Ok(versions)
 }
 
+/// Writes the version of a file that a change leads to into `folder`, the one before when it deletes the file. Returns
+/// where it is.
+pub fn export(workdir: &Path, source: &DiffSource, change: &FileChange, folder: &Path) -> Result<PathBuf> {
+    let [before, after] = versions(workdir, source, change)?;
+    let version: Version = after.or(before).context("This file is not there anymore")?;
+    let id: ObjectId = match &version {
+        Version::Blob(id) => *id,
+        Version::Disk { path, .. } => return Ok(path.clone()),
+    };
+    let name: &str = change.file_name();
+    ensure!(is_plain_name(name), "Windows does not allow the name {name}");
+    let folder: PathBuf = folder.join(&id.to_string()[..16]);
+    let target: PathBuf = folder.join(name);
+    std::fs::create_dir_all(&folder)?;
+    std::fs::write(&target, version.read(workdir)?).with_context(|| format!("Cannot write {}", target.display()))?;
+    Ok(target)
+}
+
+/// Git allows names that lead somewhere else once they are part of a path of Windows.
+fn is_plain_name(name: &str) -> bool {
+    let mut parts: std::path::Components<'_> = Path::new(name).components();
+    matches!((parts.next(), parts.next()), (Some(Component::Normal(_)), None)) && !name.contains([':', '\\'])
+}
+
+/// Deletes the exported versions that no other application needs anymore.
+pub fn clear_exports(folder: &Path) {
+    let Ok(entries) = std::fs::read_dir(folder) else { return };
+    for entry in entries.flatten() {
+        let modified: Option<SystemTime> = entry.metadata().and_then(|metadata| metadata.modified()).ok();
+        if modified.and_then(|at| at.elapsed().ok()).is_some_and(|age| age > EXPORT_LIFE) {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exported_names_stay_in_their_folder() {
+        assert!(["main.rs", ".gitignore", "été 1.txt"].into_iter().all(is_plain_name));
+        assert!(["", "..", "../a", "..\\a", "a\\b", "C:a", "a:b", "/a"].into_iter().all(|name| !is_plain_name(name)));
+    }
 
     #[test]
     fn only_real_pointers_lead_to_a_file() {

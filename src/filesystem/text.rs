@@ -2,6 +2,7 @@
 
 use anyhow::{Context as _, Result};
 use rustc_hash::FxHasher;
+use std::borrow::Cow;
 use std::hash::Hasher as _;
 use std::path::Path;
 
@@ -9,6 +10,9 @@ use std::path::Path;
 const MAX_SIZE: usize = 4 * 1024 * 1024;
 /// The editor lays out whole lines.
 const MAX_LINE: usize = 50_000;
+
+/// What shows that a line goes on.
+const CUT: &str = "…";
 
 const UTF8_MARK: &[u8] = b"\xef\xbb\xbf";
 
@@ -96,6 +100,46 @@ pub fn parse(content: &[u8]) -> Result<TextFile, NotEditable> {
         return Err(NotEditable("The lines of this file are too long to be edited here"));
     }
     Ok(TextFile { text, format: Format { encoding, endings }, fingerprint: fingerprint_of(content) })
+}
+
+impl TextFile {
+    /// Text that is only displayed.
+    pub fn shown(text: String) -> Self {
+        let fingerprint: Fingerprint = fingerprint_of(text.as_bytes());
+        Self { text, format: Format { encoding: Encoding::Utf8, endings: LineEndings::Lf }, fingerprint }
+    }
+
+    /// Same as `shown`, for a content that `parse` refused.
+    pub fn show(content: &[u8]) -> Self {
+        let lines: Vec<Cow<'_, str>> =
+            content.split(|&byte| byte == b'\n').enumerate().map(|(index, line)| shown_line(line, index == 0)).collect();
+        Self::shown(lines.join("\n"))
+    }
+}
+
+/// Line as it is displayed, without its ending.
+pub fn shown_line(line: &[u8], is_first: bool) -> Cow<'_, str> {
+    let line: &[u8] = if is_first { line.strip_prefix(UTF8_MARK).unwrap_or(line) } else { line };
+    let line: Cow<'_, str> = String::from_utf8_lossy(line.strip_suffix(b"\r").unwrap_or(line));
+    if line.len() <= MAX_LINE { return line; }
+    Cow::Owned(format!("{}{CUT}", &line[..line.floor_char_boundary(MAX_LINE)]))
+}
+
+impl std::fmt::Display for Format {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let encoding: &str = match self.encoding {
+            Encoding::Utf8 => "UTF-8",
+            Encoding::Utf8Marked => "UTF-8 with BOM",
+            Encoding::Utf16Little => "UTF-16 LE",
+            Encoding::Utf16Big => "UTF-16 BE",
+        };
+        let endings: &str = match self.endings {
+            LineEndings::Lf => "LF",
+            LineEndings::CrLf => "CRLF",
+            LineEndings::Mixed => "mixed line endings",
+        };
+        write!(formatter, "{encoding}, {endings}")
+    }
 }
 
 impl Format {

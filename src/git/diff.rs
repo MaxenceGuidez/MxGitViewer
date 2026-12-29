@@ -1,7 +1,10 @@
 use super::command;
+use super::line_changes::{self, LineChange};
 use super::status::{ChangeKind, FileChange};
+use crate::filesystem::text;
 use anyhow::{Context as _, Result, bail};
 use gix::ObjectId;
+use gix::diff::blob::Algorithm;
 use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 use std::hash::BuildHasher as _;
 use std::ops::Range;
@@ -58,6 +61,13 @@ pub struct DiffRow {
     pub key: Option<RowKey>,
 }
 
+impl DiffRow {
+    /// Line of a side, the one before first.
+    pub fn side(&self, side: usize) -> Option<&Line> {
+        if side == 0 { self.left.as_ref() } else { self.right.as_ref() }
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct FileDiff {
     /// Text of every line, one allocation for the whole file. Both sides of an unchanged row share theirs.
@@ -67,6 +77,8 @@ pub struct FileDiff {
     pub blocks: Vec<Range<usize>>,
     /// Whether rows can be committed one by one.
     pub is_divisible: bool,
+    /// Whether the last line of each side has an ending.
+    ends_with_newline: [bool; 2],
     pub notice: Option<&'static str>,
 }
 
@@ -125,6 +137,30 @@ impl FileDiff {
         &self.text[line.start as usize..line.end as usize]
     }
 
+    /// Whole text of a side, the one before first. None when it has no line.
+    pub fn side(&self, side: usize) -> Option<String> {
+        let mut text: String = String::new();
+        for line in self.lines(side) {
+            text.push_str(self.text(line));
+            text.push('\n');
+        }
+        if text.is_empty() { return None; }
+        if !self.ends_with_newline[side] {
+            text.pop();
+        }
+        Some(text)
+    }
+
+    /// Lines of a side, in order.
+    pub fn lines(&self, side: usize) -> impl Iterator<Item = &Line> {
+        self.rows.iter().filter_map(move |row| row.side(side))
+    }
+
+    /// Whether the side after is this text.
+    pub fn leads_to(&self, text: &str) -> bool {
+        self.lines(1).map(|line| self.text(line)).eq(text.lines())
+    }
+
     /// Lines of the changed rows that are not selected.
     pub fn lines_without(&self, selection: &RowSelection) -> LineNumbers {
         let left_out = || self.rows.iter().filter(|row| row.key.is_some_and(|key| !selection.contains(&key)));
@@ -175,16 +211,30 @@ impl FileDiff {
     }
 }
 
-/// Reads a file of the working tree as is.
-pub fn read_file(workdir: &Path, path: &str) -> Result<FileDiff> {
-    let content: Vec<u8> = std::fs::read(workdir.join(path))?;
-    let mut file: FileDiff = display(added_rows(&content));
-    file.blocks.clear();
-    for row in &mut file.rows {
-        row.kind = RowKind::Context;
-        row.key = None;
+/// Why a content has no text to display.
+pub fn notice_of(content: &[u8]) -> Option<&'static str> {
+    if content.len() > MAX_FILE_SIZE { return Some(TOO_LARGE); }
+    is_binary(content).then_some(BINARY)
+}
+
+/// Compares two texts, with the algorithm that git takes by default.
+pub fn between<'a>(before: &'a str, after: &'a str) -> FileDiff {
+    let changes: Vec<LineChange> = line_changes::compare(before.lines(), after.lines(), Algorithm::Myers);
+    let (left, right): (Vec<RawLine<'a>>, Vec<RawLine<'a>>) =
+        (raw_lines(before.as_bytes()).collect(), raw_lines(after.as_bytes()).collect());
+    let mut rows: Vec<RawRow<'a>> = Vec::with_capacity(left.len().max(right.len()));
+    let mut done: (usize, usize) = (0, 0);
+    let mut keep = |rows: &mut Vec<RawRow<'a>>, end: usize, next: (usize, usize)| {
+        let same = left[done.0..end].iter().zip(&right[done.1..]);
+        rows.extend(same.map(|(left, right)| RawRow { kind: RowKind::Context, left: Some(*left), right: Some(*right) }));
+        done = next;
+    };
+    for LineChange { before, after } in changes {
+        keep(&mut rows, before.start, (before.end, after.end));
+        flush(&mut rows, &mut left[before].to_vec(), &mut right[after].to_vec());
     }
-    Ok(file)
+    keep(&mut rows, left.len(), (left.len(), right.len()));
+    display(Ok(rows))
 }
 
 /// Content of a file once only the selected rows are applied to its committed version.
@@ -260,20 +310,17 @@ fn is_binary(content: &[u8]) -> bool {
     memchr::memchr(0, &content[..content.len().min(8000)]).is_some()
 }
 
+fn raw_lines(content: &[u8]) -> impl Iterator<Item = RawLine<'_>> {
+    content.split_inclusive(|&byte| byte == b'\n').enumerate().map(|(index, line)| {
+        let content: &[u8] = line.strip_suffix(b"\n").unwrap_or(line);
+        RawLine { number: index as u32 + 1, content, has_newline: content.len() < line.len() }
+    })
+}
+
 fn added_rows(content: &[u8]) -> Result<Vec<RawRow<'_>>, &'static str> {
-    if content.len() > MAX_FILE_SIZE { return Err(TOO_LARGE); }
-    if is_binary(content) { return Err(BINARY); }
+    if let Some(notice) = notice_of(content) { return Err(notice); }
     if content.is_empty() { return Err("File is empty"); }
-    Ok(content
-        .split_inclusive(|&byte| byte == b'\n')
-        .enumerate()
-        .map(|(index, line)| {
-            let content: &[u8] = line.strip_suffix(b"\n").unwrap_or(line);
-            let right: RawLine<'_> =
-                RawLine { number: index as u32 + 1, content, has_newline: content.len() < line.len() };
-            RawRow { kind: RowKind::Added, left: None, right: Some(right) }
-        })
-        .collect())
+    Ok(raw_lines(content).map(|line| RawRow { kind: RowKind::Added, left: None, right: Some(line) }).collect())
 }
 
 fn split_rows(output: &[u8]) -> Result<Vec<RawRow<'_>>, &'static str> {
@@ -369,7 +416,10 @@ fn display(rows: Result<Vec<RawRow<'_>>, &'static str>) -> FileDiff {
         Ok(rows) => rows,
         Err(notice) => return FileDiff { notice: Some(notice), ..FileDiff::default() },
     };
-    let mut diff: FileDiff = FileDiff { rows: Vec::with_capacity(rows.len()), ..FileDiff::default() };
+    let ends = |line: Option<RawLine<'_>>| line.is_none_or(|line| line.has_newline);
+    let ends_with_newline: [bool; 2] =
+        [ends(rows.iter().rev().find_map(|row| row.left)), ends(rows.iter().rev().find_map(|row| row.right))];
+    let mut diff: FileDiff = FileDiff { rows: Vec::with_capacity(rows.len()), ends_with_newline, ..FileDiff::default() };
     for (index, (row, key)) in rows.iter().zip(row_keys(&rows)).enumerate() {
         let mut left: Option<Line> = row.left.map(|line| display_line(line, &mut diff.text));
         let mut right: Option<Line> = match (&left, row.right) {
@@ -394,16 +444,10 @@ fn display(rows: Result<Vec<RawRow<'_>>, &'static str>) -> FileDiff {
     diff
 }
 
-fn display_line(line: RawLine<'_>, text: &mut String) -> Line {
-    let start: u32 = text.len() as u32;
-    for (index, part) in String::from_utf8_lossy(line.text()).split('\t').enumerate() {
-        // tabs have no width in the text renderer
-        if index > 0 {
-            text.push_str("    ");
-        }
-        text.push_str(part);
-    }
-    Line { number: line.number, start, end: text.len() as u32, emphasis: None }
+fn display_line(line: RawLine<'_>, shown: &mut String) -> Line {
+    let start: u32 = shown.len() as u32;
+    shown.push_str(&text::shown_line(line.content, line.number == 1));
+    Line { number: line.number, start, end: shown.len() as u32, emphasis: None }
 }
 
 fn hunk_start(line: &[u8]) -> Option<(u32, u32)> {
@@ -506,13 +550,34 @@ mod tests {
         let diff: FileDiff = display(split_rows(b"diff --git a/f b/f\n@@ -1,2 +1,3 @@\n+new\n \tsame\r\n end\n"));
         let (left, right): (&Line, &Line) = (diff.rows[1].left.as_ref().unwrap(), diff.rows[1].right.as_ref().unwrap());
         assert_eq!((left.number, right.number), (1, 2));
-        assert_eq!((diff.text(left), diff.text(right)), ("    same", "    same"));
-        assert_eq!(diff.text, "new    sameend");
+        assert_eq!((diff.text(left), diff.text(right)), ("\tsame", "\tsame"));
+        assert_eq!(diff.text, "new\tsameend");
     }
 
     #[test]
     fn identical_rows_are_told_apart() {
         let diff: FileDiff = display(added_rows(b"x\nx\r\n"));
         assert_ne!(diff.rows[0].key, diff.rows[1].key);
+    }
+
+    #[test]
+    fn sides_give_their_text_back() {
+        let output: &str = "diff --git a/f b/f\n@@ -1,3 +1,3 @@\n-a\n-b\n+A\n end\n+new\n\\ No newline at end of file\n";
+        let diff: FileDiff = display(split_rows(output.as_bytes()));
+        assert_eq!((diff.side(0).as_deref(), diff.side(1).as_deref()), (Some("a\nb\nend\n"), Some("A\nend\nnew")));
+        assert!(diff.leads_to("A\r\nend\r\nnew"));
+        assert!(!diff.leads_to("A\nend\n"));
+        assert_eq!(display(added_rows(b"x\n")).side(0), None);
+    }
+
+    #[test]
+    fn texts_compare_as_git_does() {
+        let output: &str = "diff --git a/f b/f\n@@ -1,4 +1,5 @@\n a\n-let x = 1;\n-gone\n+let x = 2;\n b\n+c\n+d\n";
+        let read: FileDiff = display(split_rows(output.as_bytes()));
+        let compared: FileDiff = between(&read.side(0).unwrap(), &read.side(1).unwrap());
+        assert_eq!((&compared.rows, &compared.blocks), (&read.rows, &read.blocks));
+        assert!(between("", "").rows.is_empty());
+        assert!(between("same\n", "same\n").blocks.is_empty());
+        assert_eq!(between("", "new\n").rows[0].kind, RowKind::Added);
     }
 }

@@ -60,6 +60,13 @@ pub fn decode(path: &str, content: &[u8]) -> Result<Decoded> {
     std::panic::catch_unwind(|| decode_any(path, content)).unwrap_or_else(|_| bail!("This image cannot be read"))
 }
 
+/// Size of a picture, read without decoding it. None when it is not one, or not a common one.
+pub fn dimensions(content: &[u8]) -> Option<(u32, u32)> {
+    let reader: ImageReader<Cursor<&[u8]>> = ImageReader::new(Cursor::new(content)).with_guessed_format().ok()?;
+    reader.format()?;
+    reader.into_dimensions().ok()
+}
+
 fn decode_any(path: &str, content: &[u8]) -> Result<Decoded> {
     if photoshop::is_photoshop(content) { return photoshop::decode(content).map(still); }
     if is_jpeg_xl(content) {

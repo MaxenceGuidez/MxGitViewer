@@ -226,6 +226,11 @@ impl Settings {
         Some(Self::directory()?.join("settings.json"))
     }
 
+    /// Where versions of files wait for the application they are dragged to.
+    pub fn dragged_files() -> Option<PathBuf> {
+        Some(Self::directory()?.join("dragged"))
+    }
+
     pub fn load() -> Self {
         Self::file()
             .and_then(|file| std::fs::read(file).ok())

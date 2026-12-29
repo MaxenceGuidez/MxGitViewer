@@ -187,6 +187,8 @@ pub struct RepoModel {
     sent: FxHashMap<String, String>,
     pub stashes: Vec<Stash>,
     pub selected: Option<ObjectId>,
+    /// The changes that are not committed yet are selected in the history, instead of a commit.
+    pub is_on_changes: bool,
     pub details: Option<Arc<CommitDetails>>,
     pub busy: Option<SharedString>,
     /// Files are being copied, moved or deleted.
@@ -315,6 +317,7 @@ impl RepoModel {
             sent: FxHashMap::default(),
             stashes: Vec::new(),
             selected: None,
+            is_on_changes: false,
             details: None,
             busy: None,
             file_job: None,
@@ -528,7 +531,7 @@ impl RepoModel {
         if is_step_back { return; }
         self.snapshot = snapshot;
         self.path_history = None;
-        if self.selected.is_none() && !self.snapshot.is_empty() {
+        if self.selected.is_none() && !self.is_on_changes && !self.snapshot.is_empty() {
             let id: ObjectId = self.snapshot.refs.head_target().unwrap_or(self.snapshot.commit_at(0).id);
             self.select(id, cx);
         }
@@ -646,6 +649,7 @@ impl RepoModel {
         if self.selected == Some(id) && self.details.is_some() { return; }
         let Some(repo) = self.repository.as_ref().map(|repository| repository.git.clone()) else { return };
         self.selected = Some(id);
+        self.is_on_changes = false;
         self.is_loading_details = true;
         cx.emit(ModelEvent::Activity);
         cx.notify();
@@ -660,6 +664,27 @@ impl RepoModel {
                 cx.background_executor().spawn(async move { refine(Renames::Similar) }).await;
             let _ = this.update(cx, |this, cx| this.set_details(details, cx));
         }));
+    }
+
+    /// Selects the changes that are not committed yet.
+    pub fn select_changes(&mut self, cx: &mut Context<Self>) {
+        if self.is_on_changes { return; }
+        self.is_on_changes = true;
+        self.selected = None;
+        self.details = None;
+        self.details_task = None;
+        self.is_loading_details = false;
+        cx.emit(ModelEvent::Activity);
+        cx.emit(ModelEvent::DetailsChanged);
+        cx.notify();
+    }
+
+    /// Goes back to the commit once there is nothing left that is not in it.
+    fn leave_changes(&mut self, cx: &mut Context<Self>) {
+        self.is_on_changes = false;
+        if let Some(id) = self.snapshot.refs.head_target() {
+            self.select(id, cx);
+        }
     }
 
     fn set_details(&mut self, details: Result<CommitDetails>, cx: &mut Context<Self>) {
@@ -747,6 +772,9 @@ impl RepoModel {
                         this.stashes = stashes;
                         this.sort_changes();
                         this.follow_ide(cx);
+                        if this.is_on_changes && this.status.changes.is_empty() {
+                            this.leave_changes(cx);
+                        }
                     }
                     Err(error) => {
                         this.status_read_at = None;

@@ -8,21 +8,26 @@ windows, without opening a project in an IDE.
 - History graph with search (text, regex, hash) and branch, author, date and path filters
 - Complete history of a file, followed through its renames: right-click its tab or its row, then **Show history**
 - Commit details with changed files, as a tree or a flat list
-- Side-by-side diff with syntax highlighting and word-level changes
+- Side-by-side diff with syntax highlighting and word-level changes. The current version is edited right there, the old one
+  is read-only
+- The commit you are on is ringed in the graph. With local changes, a hollow node, **Uncommitted changes**, sits above it
 - Images of about any format, in files and before and after a change: PNG, JPEG, GIF, WebP, AVIF, JPEG XL, SVG, TIFF, PSD,
   DDS, EXR and more, animated ones included. HEIC and the raw files of cameras use the codecs installed in Windows
 - Markdown files as formatted pages, with their images, their tables and links that open the files they lead to. A
   diff can show both versions of the page
 - Markdown files and SVG images in three views: editor, editor and preview, or preview
-- One search for every text, with whole words, case and expressions: files, diffs and pages of Markdown. It also replaces
-  in files that can be edited
+- One search for every text, with whole words, case and expressions: files, each side of a diff and pages of Markdown. It
+  also replaces in what can be edited
 - Files edited in place, saved as you type, without autocompletion
 - Blocks of code, comments and sections of Markdown that fold, indentation guides, and the brackets around the cursor
 - Changes since the last commit marked beside the line numbers: a click shows the old lines, goes to the next change,
   rolls back or opens the diff
 - Files and folders created, renamed, copied, moved and deleted, with the clipboard of Windows and its recycle bin
 - Files dropped from the Explorer: on the list of files, they move or are copied where they are dropped, `Ctrl` copies and
-  `Shift` moves. In the middle of the window, they open, even from outside of the repository
+  `Shift` moves. In the middle of the window, they open, even from outside of the repository: their tab is orange
+- Files dragged to other applications, from the files, the changes, a commit or a tab. They are copied, `Shift` moves them,
+  and the ones of a commit leave as they were in it
+- Properties of any file or folder: size, dates, encoding, last commit
 - Commit of whole files, blocks of changes or single lines
 - Changelists that can be dragged in any order, commit and push, rollback and stash
 - Files of the working directory, as a tree or a flat list, colored by Git status, with or without the hidden ones

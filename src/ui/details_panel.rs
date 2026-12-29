@@ -1,23 +1,32 @@
+use super::drops;
 use super::layout::{self, Divider, DraggedDivider, GAP, Resize, SharedLayout, is_simple, layout, update_layout};
 use super::model::{Document, ModelEvent, RepoModel};
 use super::theme::*;
 use super::time;
 use super::tree::{Node, TreeRow, flat_rows, tree_rows};
-use super::widgets::{chevron, copy, empty_state, file_icon, file_label, icon, icon_button, path_menus, toggle_button, toolbar};
+use super::widgets::{
+    button, chevron, copy, dragged_label, empty_state, file_icon, file_label, icon, icon_button, path_menus, toggle_button,
+    toolbar,
+};
 use gpui::{
-    AnyElement, Context, Div, DragMoveEvent, Entity, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
+    AnyElement, App, AppContext as _, Context, Div, DragMoveEvent, Entity, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
     Render, ScrollHandle, Stateful, StatefulInteractiveElement as _, Styled as _, Subscription, UniformListScrollHandle, Window,
     div, prelude::FluentBuilder as _, px, relative, rgb, uniform_list,
 };
 use gpui_component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
 use gpui_component::scroll::Scrollbar;
 use mx_git_viewer::git::ObjectId;
+use mx_git_viewer::settings::Panel;
 use mx_git_viewer::git::details::{CommitDetails, Person};
 use mx_git_viewer::git::diff::DiffSource;
 use mx_git_viewer::git::status::FileChange;
 use rustc_hash::FxHashSet;
 use std::ops::Range;
+use std::path::PathBuf;
 use std::sync::Arc;
+
+/// File dragged to another application, as it is in the commit on screen.
+struct DraggedFile(Document);
 
 pub struct DetailsPanel {
     model: Entity<RepoModel>,
@@ -41,7 +50,12 @@ impl DetailsPanel {
     pub fn new(model: Entity<RepoModel>, cx: &mut Context<Self>) -> Self {
         let subscriptions: Vec<Subscription> = vec![
             cx.subscribe(&model, |this, _, event, cx| {
-                if matches!(event, ModelEvent::DetailsChanged) {
+                let is_concerned: bool = match event {
+                    ModelEvent::DetailsChanged => true,
+                    ModelEvent::StatusChanged => this.model.read(cx).is_on_changes,
+                    _ => false,
+                };
+                if is_concerned {
                     this.rebuild(cx);
                 }
             }),
@@ -72,13 +86,12 @@ impl DetailsPanel {
     fn rebuild(&mut self, cx: &mut Context<Self>) {
         let details: Option<Arc<CommitDetails>> = self.model.read(cx).details.clone();
         self.was_flat = layout(cx).is_details_flat;
-        self.rows = details.as_ref().map_or_else(Vec::new, |details| {
-            let indexes: Vec<usize> = (0..details.changes.len()).collect();
-            match self.was_flat {
-                true => flat_rows(&indexes),
-                false => tree_rows(&details.changes, &indexes, &|path| !self.collapsed.contains(path)),
-            }
-        });
+        let changes: &[FileChange] = self.changes(cx);
+        let indexes: Vec<usize> = (0..changes.len()).collect();
+        self.rows = match self.was_flat {
+            true => flat_rows(&indexes),
+            false => tree_rows(changes, &indexes, &|path| !self.collapsed.contains(path)),
+        };
         let id: Option<ObjectId> = details.as_ref().map(|details| details.id);
         let followed: Option<String> = id.and_then(|id| self.model.read(cx).filtered_file_in(&id).map(str::to_owned));
         if self.shown != id || (self.followed != followed && followed.is_some()) {
@@ -95,17 +108,31 @@ impl DetailsPanel {
         cx.notify();
     }
 
+    /// Files of what is selected in the history.
+    fn changes<'a>(&self, cx: &'a App) -> &'a [FileChange] {
+        let model: &RepoModel = self.model.read(cx);
+        match &model.details {
+            _ if model.is_on_changes => &model.status.changes,
+            Some(details) => &details.changes,
+            None => &[],
+        }
+    }
+
+    fn document_of(&self, change: &FileChange, cx: &App) -> Document {
+        let source: DiffSource = match &self.model.read(cx).details {
+            Some(details) => DiffSource::Commit { id: details.id, parent: details.parents.first().copied() },
+            None => DiffSource::Worktree,
+        };
+        Document::Diff { source, change: change.clone() }
+    }
+
     fn open_diff(&self, index: usize, cx: &mut Context<Self>) {
-        self.model.update(cx, |model, cx| {
-            let Some(details) = model.details.clone() else { return };
-            let Some(change) = details.changes.get(index) else { return };
-            let source: DiffSource = DiffSource::Commit { id: details.id, parent: details.parents.first().copied() };
-            cx.emit(ModelEvent::Open(Document::Diff { source, change: change.clone() }));
-        });
+        let Some(change) = self.changes(cx).get(index) else { return };
+        let document: Document = self.document_of(change, cx);
+        self.model.update(cx, |_, cx| cx.emit(ModelEvent::Open(document)));
     }
 
     fn render_rows(&mut self, range: Range<usize>, _window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let Some(details) = self.model.read(cx).details.clone() else { return Vec::new() };
         range
             .filter_map(|index| Some((index, self.rows.get(index)?.clone())))
             .map(|(index, row)| {
@@ -137,8 +164,10 @@ impl DetailsPanel {
                     }
                     Node::File { index: file } => {
                         // the tree can be one refresh behind the details
-                        let Some(change) = details.changes.get(file) else { return base.into_any_element() };
+                        let Some(change) = self.changes(cx).get(file) else { return base.into_any_element() };
                         let is_selected: bool = self.selected == Some(file);
+                        let document: Document = self.document_of(change, cx);
+                        let workdir: PathBuf = self.model.read(cx).workdir.clone();
                         base.when(is_selected, |row| row.bg(rgb(SELECTION)))
                             .when(!is_selected, |row| row.hover(|style| style.bg(rgb(HOVER))))
                             .child(div().flex_none().w(px(if self.was_flat { 0. } else { 14. })))
@@ -154,6 +183,11 @@ impl DetailsPanel {
                                 this.selected = Some(file);
                                 cx.notify();
                             }))
+                            .on_drag(DraggedFile(document), move |dragged, _, window, cx| {
+                                drops::carry(vec![dragged.0.clone()], workdir.clone(), window, cx);
+                                let label: String = dragged.0.file_name().to_owned();
+                                cx.new(|_| dragged_label(label))
+                            })
                             .into_any_element()
                     }
                 }
@@ -232,6 +266,23 @@ impl DetailsPanel {
     }
 }
 
+/// Stands for the message of a commit that is not there yet.
+fn render_uncommitted(count: usize) -> Stateful<Div> {
+    let differs: &str = if count == 1 { "differs" } else { "differ" };
+    div()
+        .id("uncommitted")
+        .size_full()
+        .p(px(14.))
+        .flex()
+        .flex_col()
+        .gap(px(10.))
+        .child(div().font_family(MONO_FONT).font_weight(gpui::FontWeight::SEMIBOLD).child("Uncommitted changes"))
+        .child(div().text_color(rgb(TEXT_DIM)).child(format!("{} {differs} from the last commit.", count_label(count))))
+        .child(div().flex().child(button("open-changes", "Open changes").outline().on_click(|_, _, cx| {
+            update_layout(cx, |layout| layout.set_open(Panel::Changes, true));
+        })))
+}
+
 fn person(role: &'static str, person: &Person) -> impl IntoElement {
     div()
         .flex()
@@ -265,10 +316,15 @@ pub fn secondary_label(change: &FileChange, is_flat: bool) -> impl IntoElement {
 impl Render for DetailsPanel {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let model: &RepoModel = self.model.read(cx);
-        let Some(details) = model.details.clone() else {
+        let details: Option<Arc<CommitDetails>> = model.details.clone();
+        if details.is_none() && !model.is_on_changes {
             return div().size_full().child(empty_state("Select a commit")).into_any_element();
+        }
+        let changed: usize = self.changes(cx).len();
+        let information: Stateful<Div> = match &details {
+            Some(details) => self.render_information(details, cx),
+            None => render_uncommitted(changed),
         };
-        let workdir: std::path::PathBuf = model.workdir.clone();
         let panel: Entity<Self> = cx.entity();
         let is_simple: bool = is_simple(cx);
         let count: usize = self.rows.len();
@@ -288,7 +344,7 @@ impl Render for DetailsPanel {
             }))
             .child(
                 toolbar()
-                    .child(div().pl(px(6.)).text_color(rgb(TEXT_DIM)).child(count_label(details.changes.len())))
+                    .child(div().pl(px(6.)).text_color(rgb(TEXT_DIM)).child(count_label(changed)))
                     .child(div().flex_1())
                     .when(!is_simple, |bar| {
                         bar.child(toggle_button("group", "folder-tree", "Group by directory", !self.was_flat).on_click(
@@ -328,9 +384,8 @@ impl Render for DetailsPanel {
                     .child(Scrollbar::vertical(&self.scroll))
                     .context_menu(move |menu, window, cx| {
                         let state: &Self = panel.read(cx);
-                        let change: Option<FileChange> = state
-                            .selected
-                            .and_then(|index| state.model.read(cx).details.as_ref()?.changes.get(index).cloned());
+                        let change: Option<FileChange> =
+                            state.selected.and_then(|index| state.changes(cx).get(index).cloned());
                         let Some(change) = change else { return menu.label("Select a file") };
                         let model: Entity<RepoModel> = state.model.clone();
                         let filter_path: String = change.path.clone();
@@ -338,7 +393,7 @@ impl Render for DetailsPanel {
                             model.update(cx, |model, cx| model.show_history(filter_path.clone(), cx));
                         }))
                         .separator();
-                        path_menus(menu, workdir.clone(), vec![change.path], window, cx)
+                        path_menus(menu, &state.model.clone(), vec![change.path], window, cx)
                     }),
             )
             .child(
@@ -348,7 +403,7 @@ impl Render for DetailsPanel {
                     .h(relative(share))
                     .border_t_1()
                     .border_color(rgb(BORDER))
-                    .child(self.render_information(&details, cx))
+                    .child(information)
                     .child(Scrollbar::vertical(&self.message_scroll)),
             )
             .child(div().absolute().left_0().right_0().top(px(height * (1. - share) - GAP / 2.)).child(divider)))

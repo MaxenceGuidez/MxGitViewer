@@ -1,5 +1,6 @@
 use super::branches_panel::ask_new_branch;
-use super::graph_view::{GraphDecoration, last_lane, rows_around, text_offset};
+use super::details_panel::count_label;
+use super::graph_view::{GraphDecoration, Uncommitted, last_lane, rows_around, text_offset};
 use super::layout::{is_simple, layout, update_layout};
 use super::file_picker::{FilePicker, Files};
 use super::model::{Document, ModelEvent, RepoModel};
@@ -9,9 +10,9 @@ use super::time;
 use super::widgets::{close_button, copy, empty_state, field_toggle, icon, icon_button, menu_button, search_field, separator, toggle_button, toolbar};
 use gpui::{
     AnyElement, App, AppContext as _, Context, Div, Entity, FocusHandle, Focusable, InteractiveElement as _, IntoElement,
-    KeyDownEvent, MouseButton, MouseDownEvent, ParentElement as _, Render, ScrollStrategy, SharedString,
+    KeyDownEvent, MouseButton, MouseDownEvent, ParentElement as _, Pixels, Point, Render, ScrollHandle, ScrollStrategy, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, UniformListScrollHandle, Window, div,
-    prelude::FluentBuilder as _, px, rgb, uniform_list,
+    point, prelude::FluentBuilder as _, px, rgb, uniform_list,
 };
 use gpui_component::button::Button;
 use gpui_component::input::{InputEvent, InputState};
@@ -21,6 +22,7 @@ use mx_git_viewer::git::diff::DiffSource;
 use mx_git_viewer::git::log::{Commit, Filter, Scope, Snapshot};
 use mx_git_viewer::git::refs::{Head, RefKind, Reference};
 use mx_git_viewer::git::ObjectId;
+use mx_git_viewer::settings::Panel;
 use std::ops::Range;
 
 const AUTHOR_WIDTH: f32 = 140.;
@@ -37,6 +39,8 @@ pub struct LogPanel {
     scroll: UniformListScrollHandle,
     focus: FocusHandle,
     since_label: Option<&'static str>,
+    /// First row, above the commits.
+    uncommitted: Option<Uncommitted>,
     /// Shown in a column, where the filters need a row of their own.
     pub is_narrow: bool,
     _subscriptions: Vec<Subscription>,
@@ -48,6 +52,7 @@ impl LogPanel {
         let subscriptions: Vec<Subscription> = vec![
             cx.observe(&model, |_, _, cx| cx.notify()),
             cx.subscribe_in(&model, window, |this, _, event, window, cx| match event {
+                ModelEvent::LogChanged | ModelEvent::StatusChanged => this.place_changes(cx),
                 ModelEvent::Reveal => this.scroll_to_selection(ScrollStrategy::Center, cx),
                 ModelEvent::FileHistory => {
                     this.since_label = None;
@@ -75,6 +80,7 @@ impl LogPanel {
             scroll: UniformListScrollHandle::new(),
             focus: cx.focus_handle(),
             since_label: None,
+            uncommitted: None,
             is_narrow: false,
             _subscriptions: subscriptions,
         }
@@ -105,15 +111,53 @@ impl LogPanel {
         });
     }
 
-    fn scroll_to_selection(&self, strategy: ScrollStrategy, cx: &App) {
+    /// Finds the place of the changes that are not committed yet. A filtered history only has commits.
+    fn place_changes(&mut self, cx: &mut Context<Self>) {
         let model: &RepoModel = self.model.read(cx);
-        if let Some(row) = model.selected.and_then(|id| model.visible_row_of(&id)) {
+        let snapshot: &Snapshot = &model.snapshot;
+        let head_row: Option<usize> = snapshot
+            .refs
+            .head_target()
+            .filter(|_| model.rows.is_none() && !model.status.changes.is_empty())
+            .and_then(|id| snapshot.row_of(&id));
+        let uncommitted: Option<Uncommitted> = head_row.map(|row| Uncommitted::place(snapshot, row));
+        if self.uncommitted.is_some() != uncommitted.is_some() {
+            // the commits on screen stay where they are
+            let list: ScrollHandle = self.scroll.0.borrow().base_handle.clone();
+            let offset: Point<Pixels> = list.offset();
+            if offset.y < px(0.) {
+                let shift: Pixels = if uncommitted.is_some() { -ROW_HEIGHT } else { ROW_HEIGHT };
+                list.set_offset(point(offset.x, (offset.y + shift).min(px(0.))));
+            }
+        }
+        self.uncommitted = uncommitted;
+        cx.notify();
+    }
+
+    /// Rows above the commits.
+    fn shift(&self) -> usize {
+        usize::from(self.uncommitted.is_some())
+    }
+
+    fn selected_row(&self, cx: &App) -> Option<usize> {
+        let model: &RepoModel = self.model.read(cx);
+        if model.is_on_changes { return self.uncommitted.map(|_| 0); }
+        model.selected.and_then(|id| model.visible_row_of(&id)).map(|row| row + self.shift())
+    }
+
+    fn scroll_to_selection(&self, strategy: ScrollStrategy, cx: &App) {
+        if let Some(row) = self.selected_row(cx) {
             self.scroll.scroll_to_item(row, strategy);
         }
     }
 
-    fn select_row(&mut self, visible: usize, cx: &mut Context<Self>) {
+    fn select_row(&mut self, row: usize, cx: &mut Context<Self>) {
+        let visible: Option<usize> = row.checked_sub(self.shift());
         self.model.update(cx, |model, cx| {
+            let Some(visible) = visible else {
+                model.select_changes(cx);
+                return;
+            };
             if visible >= model.row_count() { return; }
             let id: ObjectId = model.snapshot.commit_at(model.log_row(visible)).id;
             model.select(id, cx);
@@ -132,15 +176,17 @@ impl LogPanel {
     }
 
     fn on_key(&mut self, event: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
-        let model: &RepoModel = self.model.read(cx);
-        let count: isize = model.row_count() as isize;
+        let count: isize = (self.model.read(cx).row_count() + self.shift()) as isize;
         if count == 0 { return; }
         if event.keystroke.key == "enter" {
-            self.open_filtered_file(cx);
+            match self.model.read(cx).is_on_changes {
+                true => open_changes(cx),
+                false => self.open_filtered_file(cx),
+            }
             cx.stop_propagation();
             return;
         }
-        let current: isize = model.selected.and_then(|id| model.visible_row_of(&id)).map_or(-1, |row| row as isize);
+        let current: isize = self.selected_row(cx).map_or(-1, |row| row as isize);
         let target: isize = match event.keystroke.key.as_str() {
             "down" => current + 1,
             "up" => current - 1,
@@ -400,16 +446,23 @@ impl LogPanel {
         let snapshot: &Snapshot = &model.snapshot;
         let is_filtered: bool = model.rows.is_some();
         let is_focused: bool = self.focus.is_focused(window);
-        let range: Range<usize> = range.start..range.end.min(model.row_count());
+        let shift: usize = self.shift();
+        let changes: Option<AnyElement> = self
+            .uncommitted
+            .filter(|_| range.start == 0 && !range.is_empty())
+            .map(|uncommitted| self.render_changes(&uncommitted, is_focused, cx));
+        let range: Range<usize> = range.start.saturating_sub(shift)..range.end.saturating_sub(shift).min(model.row_count());
+        let head: Option<ObjectId> = snapshot.refs.head_target();
         let (graph_start, graph) = if is_filtered { (0, Vec::new()) } else { rows_around(snapshot, &range) };
         let today: jiff::civil::Date = time::today();
         let list_width: f32 = self.scroll.0.borrow().base_handle.bounds().size.width.into();
-        range
+        let commits = range
             .map(|visible| {
                 let row: usize = model.log_row(visible);
                 let index: u32 = snapshot.order[row];
                 let commit: &Commit = &snapshot.commits[index as usize];
                 let lane: f32 = if is_filtered { 0. } else { last_lane(&graph, visible - graph_start) };
+                let lane: f32 = self.uncommitted.map_or(lane, |uncommitted| lane.max(uncommitted.lane(Some(visible))));
                 let is_selected: bool = model.selected == Some(commit.id);
                 let in_head: bool = snapshot.in_head(index);
                 let background: Option<u32> = match (is_selected, in_head) {
@@ -432,7 +485,14 @@ impl LogPanel {
                     .text_color(rgb(text))
                     .when_some(background, |row, color| row.bg(rgb(color)))
                     .when(!is_selected, |row| row.hover(|style| style.bg(rgb(hover))))
-                    .child(div().flex_1().min_w_0().truncate().child(snapshot.subject(commit).to_owned()))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .when(head == Some(id), |subject| subject.font_weight(gpui::FontWeight::BOLD))
+                            .child(snapshot.subject(commit).to_owned()),
+                    )
                     .children(snapshot.decorations.get(&index).map(|refs| decorations(snapshot, refs)))
                     .when(list_width >= AUTHOR_MIN_LIST_WIDTH, |row| {
                         let author: String = snapshot.author(commit).name.clone();
@@ -454,9 +514,45 @@ impl LogPanel {
                         this.model.update(cx, |model, cx| model.select(id, cx));
                     }))
                     .into_any_element()
-            })
-            .collect()
+            });
+        changes.into_iter().chain(commits).collect()
     }
+
+    /// Row of what is not committed yet.
+    fn render_changes(&self, uncommitted: &Uncommitted, is_focused: bool, cx: &Context<Self>) -> AnyElement {
+        let model: &RepoModel = self.model.read(cx);
+        let is_selected: bool = model.is_on_changes;
+        let selection: u32 = if is_focused { SELECTION } else { SELECTION_INACTIVE };
+        let select = |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+            this.focus.focus(window, cx);
+            this.model.update(cx, |model, cx| model.select_changes(cx));
+        };
+        div()
+            .id("uncommitted-changes")
+            .flex()
+            .items_center()
+            .h(ROW_HEIGHT)
+            .w_full()
+            .pl(text_offset(uncommitted.lane(None)))
+            .pr(px(14.))
+            .gap(px(8.))
+            .bg(rgb(if is_selected { selection } else { IN_HEAD }))
+            .when(!is_selected, |row| row.hover(|style| style.bg(rgb(IN_HEAD_HOVER))))
+            .child(div().flex_1().min_w_0().truncate().italic().child("Uncommitted changes"))
+            .child(div().flex_none().text_color(rgb(TEXT_DIM)).child(count_label(model.status.changes.len())))
+            .on_mouse_down(MouseButton::Left, cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                select(this, window, cx);
+                if event.click_count == 2 {
+                    open_changes(cx);
+                }
+            }))
+            .on_mouse_down(MouseButton::Right, cx.listener(move |this, _, window, cx| select(this, window, cx)))
+            .into_any_element()
+    }
+}
+
+fn open_changes(cx: &mut App) {
+    update_layout(cx, |layout| layout.set_open(Panel::Changes, true));
 }
 
 fn filter_paths(model: &Entity<RepoModel>, paths: Vec<String>, cx: &mut App) {
@@ -557,6 +653,9 @@ fn decorations(snapshot: &Snapshot, refs: &[u32]) -> Div {
 
 fn commit_menu(menu: PopupMenu, model: &Entity<RepoModel>, cx: &App) -> PopupMenu {
     let state: &RepoModel = model.read(cx);
+    if state.is_on_changes {
+        return menu.item(PopupMenuItem::new("Open changes").on_click(|_, _, cx| open_changes(cx)));
+    }
     let Some(id) = state.selected else { return menu };
     let hash: String = id.to_string();
     let short: String = hash[..8].to_owned();
@@ -645,13 +744,14 @@ impl Focusable for LogPanel {
 impl Render for LogPanel {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let model: &RepoModel = self.model.read(cx);
-        let count: usize = model.row_count();
+        let count: usize = model.row_count() + self.shift();
         // the status bar tells
         let is_loading: bool = !model.snapshot.complete || model.is_reading_paths();
         let decoration: GraphDecoration = GraphDecoration {
             snapshot: model.snapshot.clone(),
             filtered: model.rows.clone(),
             head_row: model.snapshot.refs.head_target().and_then(|id| model.snapshot.row_of(&id)),
+            uncommitted: self.uncommitted,
         };
         let menu_model: Entity<RepoModel> = self.model.clone();
         div()

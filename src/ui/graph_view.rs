@@ -5,6 +5,7 @@ use gpui::{
 };
 use mx_git_viewer::git::graph::{Edge, RowGraph};
 use mx_git_viewer::git::log::Snapshot;
+use rustc_hash::FxHashSet;
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -40,12 +41,101 @@ pub fn last_lane(rows: &[RowGraph], index: usize) -> f32 {
     above.chain(below).fold(f32::from(row.column), f32::max)
 }
 
+/// Place of the changes that are not committed yet: in a row of their own above the history, joined to their commit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Uncommitted {
+    column: u16,
+    color: u16,
+    /// Commit they start from.
+    head_row: usize,
+    head_column: u16,
+    /// The commit is too far down to be joined.
+    is_apart: bool,
+}
+
+impl Uncommitted {
+    /// Commits above HEAD that the line can go along.
+    const MAX_ROWS: usize = 4_000;
+
+    pub fn place(snapshot: &Snapshot, head_row: usize) -> Self {
+        let rows_in = |range: Range<usize>| {
+            snapshot.graph.rows(range, &snapshot.order, &snapshot.commits, &snapshot.extra_parents)
+        };
+        if head_row > Self::MAX_ROWS {
+            return Self { column: 0, color: 0, head_row, head_column: 0, is_apart: true };
+        }
+        Self::beside(&rows_in(0..head_row + 1))
+    }
+
+    /// Finds a column that nothing uses in the rows down to the one of HEAD, the last one.
+    fn beside(rows: &[RowGraph]) -> Self {
+        let (head, above) = rows.split_last().map_or((None, rows), |(head, above)| (Some(head), above));
+        let (head_column, color): (u16, u16) = head.map_or((0, 0), |head| (head.column, head.color));
+        let nodes = above.iter().map(|row| row.column);
+        let ends = above.iter().flat_map(|row| &row.incoming).map(|edge| edge.to);
+        let starts = rows.iter().flat_map(|row| &row.incoming).map(|edge| edge.from);
+        let used: FxHashSet<u16> = nodes.chain(ends).chain(starts).collect();
+        let column: u16 =
+            [head_column].into_iter().chain(0..=u16::MAX).find(|column| !used.contains(column)).unwrap_or_default();
+        Self { column, color, head_row: above.len(), head_column, is_apart: false }
+    }
+
+    /// Lane that its line reaches in the row of a commit, or in its own.
+    pub fn lane(&self, row: Option<usize>) -> f32 {
+        let (column, middle): (f32, f32) =
+            (f32::from(self.column), f32::from(self.column + self.head_column) / 2.);
+        match row {
+            Some(row) if row > self.head_row || self.is_apart => 0.,
+            Some(row) if row == self.head_row => middle,
+            Some(row) if row + 1 == self.head_row => column.max(middle),
+            Some(_) => column,
+            None if self.head_row == 0 => column.max(middle),
+            None => column,
+        }
+    }
+
+    /// `origin` is the one of the commits, one row under the one of the list.
+    fn paint(&self, origin: Point<Pixels>, visible: &Range<usize>, window: &mut Window) {
+        const DASH: f32 = 3.;
+        let color: Hsla = lane_color(self.color);
+        let node: Point<Pixels> = center(origin - point(px(0.), ROW_HEIGHT), 0, self.column);
+        let last: usize = if self.is_apart { 0 } else { self.head_row.min(visible.end) };
+        // rows count from its own
+        for row in visible.start.saturating_sub(1)..=last {
+            let from: Point<Pixels> = node + point(px(0.), ROW_HEIGHT * row as f32);
+            let is_end: bool = row == self.head_row && !self.is_apart;
+            let to: Point<Pixels> =
+                if is_end { center(origin, self.head_row, self.head_column) } else { from + point(px(0.), ROW_HEIGHT) };
+            if from.x == to.x {
+                let count: usize = (f32::from(ROW_HEIGHT) / (2. * DASH)) as usize;
+                let step: Pixels = ROW_HEIGHT / count as f32;
+                for dash in 0..count {
+                    let top: Point<Pixels> = from + point(px(-LINE_WIDTH / 2.), step * dash as f32 + px(DASH / 2.));
+                    window.paint_quad(fill(Bounds::new(top, size(px(LINE_WIDTH), px(DASH))), color));
+                }
+                continue;
+            }
+            let mut line: PathBuilder = PathBuilder::stroke(px(LINE_WIDTH)).dash_array(&[px(DASH), px(DASH)]);
+            line.move_to(from);
+            line.line_to(to);
+            if let Ok(path) = line.build() {
+                window.paint_path(path, color);
+            }
+        }
+        if visible.start == 0 {
+            paint_ring(node, color, window);
+        }
+    }
+}
+
 /// Paints the whole visible graph at once, above the rows.
 pub struct GraphDecoration {
     pub snapshot: Snapshot,
     /// Matching rows of a filtered log: only their nodes are drawn.
     pub filtered: Option<Arc<Vec<u32>>>,
     pub head_row: Option<usize>,
+    /// Shown in the first row, above the commits.
+    pub uncommitted: Option<Uncommitted>,
 }
 
 impl UniformListDecoration for GraphDecoration {
@@ -63,23 +153,24 @@ impl UniformListDecoration for GraphDecoration {
         // the list has already moved these bounds by the scroll offset
         let origin: Point<Pixels> = list.origin;
         if let Some(filtered) = &self.filtered {
-            let nodes: Vec<(usize, u16)> = visible_range
+            let nodes: Vec<(usize, u16, bool)> = visible_range
                 .filter_map(|visible| {
                     let row: usize = *filtered.get(visible)? as usize;
+                    let is_head: bool = head_row == Some(row);
                     let graph: Vec<RowGraph> = self.snapshot.graph.rows(
                         row..row + 1,
                         &self.snapshot.order,
                         &self.snapshot.commits,
                         &self.snapshot.extra_parents,
                     );
-                    Some((visible, graph.first()?.color))
+                    Some((visible, graph.first()?.color, is_head))
                 })
                 .collect();
             return canvas(
                 |_, _, _| {},
                 move |_, (), window, _| {
-                    for (row, color) in nodes {
-                        paint_node(origin, row, 0, lane_color(color), false, window);
+                    for (row, color, is_head) in nodes {
+                        paint_node(origin, row, 0, lane_color(color), is_head, window);
                     }
                 },
             )
@@ -87,7 +178,11 @@ impl UniformListDecoration for GraphDecoration {
             .into_any_element();
         }
 
-        let (start, rows) = rows_around(&self.snapshot, &visible_range);
+        let uncommitted: Option<Uncommitted> = self.uncommitted;
+        let shift: usize = usize::from(uncommitted.is_some());
+        let commits: Range<usize> = visible_range.start.saturating_sub(shift)..visible_range.end.saturating_sub(shift);
+        let commits_origin: Point<Pixels> = origin + point(px(0.), ROW_HEIGHT * shift as f32);
+        let (start, rows) = rows_around(&self.snapshot, &commits);
         canvas(
             |_, _, _| {},
             move |_, (), window, _| {
@@ -96,10 +191,15 @@ impl UniformListDecoration for GraphDecoration {
                     size(text_offset(f32::from(MAX_LANES)) - px(4.), list.size.height),
                 );
                 window.with_content_mask(Some(gpui::ContentMask { bounds: clip }), |window| {
-                    paint_edges(origin, start, &rows, window);
+                    paint_edges(commits_origin, start, &rows, window);
+                    if let Some(uncommitted) = uncommitted {
+                        uncommitted.paint(commits_origin, &visible_range, window);
+                    }
                     for (index, row) in rows.iter().enumerate() {
                         let row_index: usize = start + index;
-                        paint_node(origin, row_index, row.column, lane_color(row.color), head_row == Some(row_index), window);
+                        // the changes are what the user is on
+                        let is_head: bool = head_row == Some(row_index) && uncommitted.is_none();
+                        paint_node(commits_origin, row_index, row.column, lane_color(row.color), is_head, window);
                     }
                 });
             },
@@ -151,16 +251,22 @@ fn paint_edges(origin: Point<Pixels>, start: usize, rows: &[RowGraph], window: &
 
 fn paint_node(origin: Point<Pixels>, row: usize, column: u16, color: Hsla, is_head: bool, window: &mut Window) {
     let center: Point<Pixels> = center(origin, row, column);
-    let mut disc = |radius: f32, color: Hsla| {
-        let bounds: Bounds<Pixels> =
-            Bounds::new(center - point(px(radius), px(radius)), size(px(radius * 2.), px(radius * 2.)));
-        window.paint_quad(fill(bounds, color).corner_radii(px(radius)));
-    };
     if is_head {
-        disc(NODE_RADIUS + 3., color);
-        disc(NODE_RADIUS + 1.5, rgb(WINDOW).into());
+        paint_ring(center, color, window);
     }
-    disc(NODE_RADIUS, color);
+    paint_disc(center, NODE_RADIUS, color, window);
+}
+
+fn paint_disc(center: Point<Pixels>, radius: f32, color: Hsla, window: &mut Window) {
+    let bounds: Bounds<Pixels> =
+        Bounds::new(center - point(px(radius), px(radius)), size(px(radius * 2.), px(radius * 2.)));
+    window.paint_quad(fill(bounds, color).corner_radii(px(radius)));
+}
+
+/// Tells where the user is.
+fn paint_ring(center: Point<Pixels>, color: Hsla, window: &mut Window) {
+    paint_disc(center, NODE_RADIUS + 3.5, color, window);
+    paint_disc(center, NODE_RADIUS + 2., rgb(WINDOW).into(), window);
 }
 
 #[cfg(test)]
@@ -178,5 +284,17 @@ mod tests {
             [row(0, &[]), row(1, &[(0, 0), (0, 3)]), row(0, &[(0, 0), (3, 1), (1, 0)]), row(0, &[(0, 0), (1, 0)])];
         let lanes: Vec<f32> = (0..rows.len()).map(|index| last_lane(&rows, index)).collect();
         assert_eq!(lanes, [1.5, 3., 2., 0.5]);
+    }
+
+    #[test]
+    fn changes_go_down_to_their_commit_along_a_free_column() {
+        // the first commit is HEAD
+        assert_eq!(Uncommitted::beside(&[row(1, &[])]).column, 1);
+        // the column of HEAD is free above it
+        assert_eq!(Uncommitted::beside(&[row(1, &[]), row(1, &[(1, 1)]), row(0, &[(1, 1)])]).column, 0);
+        // the commits above HEAD come from it
+        let behind: Uncommitted = Uncommitted::beside(&[row(0, &[]), row(0, &[(0, 0)]), row(0, &[(0, 0)])]);
+        assert_eq!((behind.column, behind.head_column, behind.head_row), (1, 0, 2));
+        assert_eq!([None, Some(0), Some(1), Some(2), Some(3)].map(|row| behind.lane(row)), [1., 1., 1., 0.5, 0.]);
     }
 }

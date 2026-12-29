@@ -24,12 +24,11 @@ pub fn file_menu(
     cx: &mut Context<PopupMenu>,
 ) -> PopupMenu {
     let state: &RepoModel = model.read(cx);
-    let workdir: PathBuf = state.workdir.clone();
     // opened from somewhere else, so it only is a tab
-    if shown.is_some_and(Document::is_outside) { return path_menus(menu, workdir, vec![path.to_owned()], window, cx); }
+    if shown.is_some_and(Document::is_outside) { return path_menus(menu, model, vec![path.to_owned()], window, cx); }
     let is_folder: bool = path.is_empty() || path.ends_with('/');
     let is_root: bool = path.is_empty();
-    let is_on_disk: bool = workdir.join(path).exists();
+    let is_on_disk: bool = state.workdir.join(path).exists();
     let change: Option<FileChange> = state.change_of(path).cloned();
     let is_new: bool =
         change.as_ref().is_some_and(|change| matches!(change.kind, ChangeKind::Untracked | ChangeKind::Added));
@@ -85,7 +84,7 @@ pub fn file_menu(
             .item(entry("Delete", is_on_disk, ask_delete))
             .separator();
     }
-    path_menus(menu, workdir, vec![path.to_owned()], window, cx)
+    path_menus(menu, model, vec![path.to_owned()], window, cx)
 }
 
 /// What can be made in a folder.

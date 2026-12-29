@@ -57,10 +57,19 @@ fn lines(text: &str) -> impl Iterator<Item = &str> {
 
 /// Changes that lead from a text to another, in order.
 pub fn between(before: &str, after: &str) -> Vec<LineChange> {
+    compare(lines(before), lines(after), Algorithm::Histogram)
+}
+
+/// Changes that lead from some lines to others, in order.
+pub(super) fn compare<'a>(
+    before: impl Iterator<Item = &'a str>,
+    after: impl Iterator<Item = &'a str>,
+    algorithm: Algorithm,
+) -> Vec<LineChange> {
     let mut input: InternedInput<&str> = InternedInput::default();
-    input.update_before(lines(before));
-    input.update_after(lines(after));
-    let mut diff: Diff = Diff::compute(Algorithm::Histogram, &input);
+    input.update_before(before);
+    input.update_after(after);
+    let mut diff: Diff = Diff::compute(algorithm, &input);
     diff.postprocess_lines(&input);
     diff.hunks()
         .map(|hunk| LineChange {

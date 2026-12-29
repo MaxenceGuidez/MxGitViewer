@@ -1,11 +1,11 @@
-//! The search of the viewer: one bar to find, one to replace, the same over every kind of text. What is on screen does
-//! the finding, with a `SearchMatcher`; these bars only tell what to look for.
+//! The search of the viewer: one bar to find, one to replace, the same over every kind of text. Each text on screen has
+//! its own, and does the finding with a `SearchMatcher`: it only has to be `Searchable`.
 
 use super::layout::is_simple;
 use super::theme::*;
 use super::widgets::{button, field, field_toggle, icon_button, search_field, toolbar};
 use gpui::{
-    AppContext as _, Context, Div, Entity, EventEmitter, IntoElement, ParentElement as _, Pixels, Render,
+    App, AppContext as _, Context, Div, Entity, EventEmitter, IntoElement, KeyDownEvent, Keystroke, ParentElement as _, Pixels, Render,
     StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, prelude::FluentBuilder as _, px, rgb,
 };
 use gpui_base::input::SearchMatcher;
@@ -13,6 +13,8 @@ use gpui_component::Disableable as _;
 use gpui_component::input::{InputEvent, InputState, Rope};
 
 const FIELD_WIDTH: Pixels = px(420.);
+/// A longer selection is not something to look for.
+const MAX_WORDS: usize = 200;
 
 /// What to look for.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -62,6 +64,125 @@ pub enum SearchEvent {
     Closed,
 }
 
+/// Search of a text. Its bar is kept once closed, for the next time.
+#[derive(Default)]
+pub struct Finder {
+    bar: Option<(Entity<SearchBar>, Subscription)>,
+    is_open: bool,
+}
+
+impl Finder {
+    pub fn is_open(&self) -> bool {
+        self.is_open
+    }
+
+    /// Bar on screen.
+    pub fn bar(&self) -> Option<&Entity<SearchBar>> {
+        self.bar.as_ref().map(|(bar, _)| bar).filter(|_| self.is_open)
+    }
+
+    pub fn height(&self, cx: &App) -> Pixels {
+        self.bar().map_or(px(0.), |bar| TOOLBAR_HEIGHT * if bar.read(cx).has_replacement() { 2. } else { 1. })
+    }
+}
+
+/// Text with a search of its own.
+pub trait Searchable: Sized + 'static {
+    fn finder(&mut self) -> &mut Finder;
+
+    fn selected_words(&self, cx: &App) -> Option<String>;
+
+    /// Looks again in the text, from the place on screen when something else `is_new`.
+    fn find(&mut self, criteria: &Criteria, is_new: bool, cx: &mut Context<Self>);
+
+    fn go_to_next(&mut self, is_back: bool, cx: &mut Context<Self>);
+
+    fn found(&self, cx: &App) -> Found;
+
+    /// Leaves the text without any match, and takes the focus back.
+    fn end_search(&mut self, window: &mut Window, cx: &mut Context<Self>);
+
+    /// Whether the text can be edited.
+    fn can_replace(&self) -> bool {
+        false
+    }
+
+    fn replace(&mut self, _replacement: &str, _is_all: bool, _window: &mut Window, _cx: &mut Context<Self>) {}
+
+    fn open_search(&mut self, is_replacing: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let words: Option<String> =
+            self.selected_words(cx).filter(|words| words.len() <= MAX_WORDS && !words.contains('\n'));
+        if self.finder().bar.is_none() {
+            let bar: Entity<SearchBar> = cx.new(|cx| SearchBar::new(window, cx));
+            let events: Subscription = cx.subscribe_in(&bar, window, Self::on_search);
+            self.finder().bar = Some((bar, events));
+        }
+        self.finder().is_open = true;
+        if let Some(bar) = self.finder().bar().cloned() {
+            bar.update(cx, |bar, cx| bar.focus(words, is_replacing, window, cx));
+        }
+        self.search_again(true, cx);
+    }
+
+    fn close_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.finder().is_open = false;
+        self.end_search(window, cx);
+        cx.notify();
+    }
+
+    fn search_again(&mut self, is_new: bool, cx: &mut Context<Self>) {
+        let Some(bar) = self.finder().bar().cloned() else { return };
+        let criteria: Criteria = bar.read(cx).criteria().clone();
+        self.find(&criteria, is_new, cx);
+        self.show_found(cx);
+    }
+
+    /// Tells the bar how the search went.
+    fn show_found(&mut self, cx: &mut Context<Self>) {
+        let Some(bar) = self.finder().bar().cloned() else { return };
+        let (found, can_replace): (Found, bool) = (self.found(cx), self.can_replace());
+        bar.update(cx, |bar, cx| bar.show(found, can_replace, cx));
+        cx.notify();
+    }
+
+    fn step(&mut self, is_back: bool, cx: &mut Context<Self>) {
+        if self.finder().is_open {
+            self.go_to_next(is_back, cx);
+            self.show_found(cx);
+        } else {
+            // the last search goes on
+            self.finder().is_open = true;
+            self.search_again(true, cx);
+        }
+    }
+
+    fn on_search(&mut self, bar: &Entity<SearchBar>, event: &SearchEvent, window: &mut Window, cx: &mut Context<Self>) {
+        match event {
+            SearchEvent::Changed => self.search_again(true, cx),
+            SearchEvent::Step { is_back } => self.step(*is_back, cx),
+            SearchEvent::Replace | SearchEvent::ReplaceAll => {
+                if !self.can_replace() { return; }
+                let replacement: String = bar.read(cx).replacement(cx);
+                self.replace(&replacement, matches!(event, SearchEvent::ReplaceAll), window, cx);
+                self.show_found(cx);
+            }
+            SearchEvent::Closed => self.close_search(window, cx),
+        }
+    }
+
+    /// Keys of the search, for the whole section of the text.
+    fn on_search_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let keystroke: &Keystroke = &event.keystroke;
+        match keystroke.key.as_str() {
+            "escape" if self.finder().is_open => self.close_search(window, cx),
+            "f3" if self.finder().bar.is_some() => self.step(keystroke.modifiers.shift, cx),
+            "r" if keystroke.modifiers.secondary(cx) && self.can_replace() => self.open_search(true, window, cx),
+            _ => return,
+        }
+        cx.stop_propagation();
+    }
+}
+
 pub struct SearchBar {
     words: Entity<InputState>,
     replacement: Entity<InputState>,
@@ -106,16 +227,20 @@ impl SearchBar {
         }
     }
 
-    pub fn criteria(&self) -> &Criteria {
+    fn criteria(&self) -> &Criteria {
         &self.criteria
     }
 
-    pub fn replacement(&self, cx: &gpui::App) -> String {
+    fn has_replacement(&self) -> bool {
+        self.can_replace && self.is_replacing
+    }
+
+    fn replacement(&self, cx: &App) -> String {
         self.replacement.read(cx).value().to_string()
     }
 
     /// Puts the cursor in the bar, with the words to look for if there are some.
-    pub fn focus(&mut self, words: Option<String>, is_replacing: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn focus(&mut self, words: Option<String>, is_replacing: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.is_replacing |= is_replacing;
         self.words.update(cx, |input, cx| {
             if let Some(words) = &words {
@@ -132,7 +257,7 @@ impl SearchBar {
     }
 
     /// Tells what was found, and whether it can be replaced.
-    pub fn show(&mut self, found: Found, can_replace: bool, cx: &mut Context<Self>) {
+    fn show(&mut self, found: Found, can_replace: bool, cx: &mut Context<Self>) {
         if (self.found, self.can_replace) == (found, can_replace) { return; }
         (self.found, self.can_replace) = (found, can_replace);
         cx.notify();
@@ -204,13 +329,12 @@ impl SearchBar {
             )
             .child(
                 div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
+                    .flex_none()
                     .px(px(4.))
                     .text_color(rgb(if has_words && current.is_none() { RED } else { TEXT_DIM }))
                     .child(label),
             )
+            .child(div().flex_1())
             .child(
                 icon_button("close-search", "x", "Close (Esc)", true)
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(SearchEvent::Closed))),
@@ -239,7 +363,8 @@ impl SearchBar {
     }
 
     fn field_box(&self) -> Div {
-        div().w(FIELD_WIDTH).min_w(px(140.))
+        // gives its room up before the others
+        div().w(FIELD_WIDTH).min_w(px(120.))
     }
 }
 
@@ -252,6 +377,6 @@ impl Render for SearchBar {
             .w_full()
             .font_family(UI_FONT)
             .child(self.render_search(cx))
-            .when(self.can_replace && self.is_replacing, |bars| bars.child(self.render_replace(cx)))
+            .when(self.has_replacement(), |bars| bars.child(self.render_replace(cx)))
     }
 }

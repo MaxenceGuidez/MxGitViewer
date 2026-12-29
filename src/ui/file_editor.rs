@@ -1,19 +1,18 @@
-//! Edits a file of the working tree, saved by itself. Bars beside the line numbers show what changed since the last commit.
+//! Text of a file. The one of the working tree is edited, and saved by itself: bars beside the line numbers show what
+//! changed since the last commit. Each side of a diff is one of these too.
 
-use super::diff_lines::LINE_HEIGHT;
-use super::diff_panel::END_GAP_ROWS;
 use super::highlight::{Highlighter, Spans, Syntax};
 use super::model::{Document, ModelEvent, RepoModel};
 use super::outline::{Fold, Guide, Lexer, Outline, Pair, indentation};
-use super::search_bar::Criteria;
+use super::search_bar::{Criteria, Finder, Found, Searchable};
 use super::theme::*;
 use super::widgets::{button, icon, icon_button, separator};
 use anyhow::Result;
 use gpui::{
-    AnyElement, App, AppContext as _, Bounds, Context, CursorStyle, Div, Entity, EventEmitter, Focusable as _, HighlightStyle,
-    HitboxBehavior, InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, ParentElement as _, PathBuilder, Pixels,
+    AnyElement, App, AppContext as _, Bounds, Context, CursorStyle, Div, Entity, EventEmitter, FocusHandle, Focusable as _, HighlightStyle,
+    HitboxBehavior, InteractiveElement as _, IntoElement, KeyDownEvent, KeystrokeEvent, MouseButton, ParentElement as _, PathBuilder, Pixels,
     Point, Render, SharedString, StatefulInteractiveElement as _, Styled as _, StyledText, Subscription, Task, Window, anchored,
-    canvas, deferred, div, fill, point, prelude::FluentBuilder as _, px, relative, rgb, size,
+    canvas, deferred, div, fill, point, prelude::FluentBuilder as _, px, relative, rgb, rgba, size,
 };
 use gpui_base::input::{DiagnosticColors, InputEditorStyle, SearchMatcher};
 use gpui_component::ActiveTheme as _;
@@ -25,7 +24,7 @@ use gpui_component::input::{
     Rope, RopeExt as _, SelectAll, TabSize, Undo,
 };
 use gpui_component::menu::{ContextMenuExt as _, PopupMenu};
-use mx_git_viewer::filesystem::text::{self, Fingerprint, Format, Saved, TextFile};
+use mx_git_viewer::filesystem::text::{self, Fingerprint, Format, NotEditable, Saved, TextFile};
 use mx_git_viewer::git::diff::DiffSource;
 use mx_git_viewer::git::line_changes::{Committed, LineChange, LineChangeKind};
 use mx_git_viewer::git::status::{ChangeKind, FileChange};
@@ -36,16 +35,22 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+/// Empty rows that let the last line leave the bottom of the panel.
+const END_GAP_ROWS: usize = 5;
+/// How long a refused edit is explained.
+const HINT_DELAY: Duration = Duration::from_secs(2);
 /// Pause in the typing after which the file is saved.
 const SAVE_DELAY: Duration = Duration::from_millis(500);
 /// Larger texts are compared in the background.
-const SMALL_TEXT: usize = 128 * 1024;
+pub const SMALL_TEXT: usize = 128 * 1024;
 /// Room for the marks, which grow under the mouse.
 const STRIP_WIDTH: Pixels = px(15.);
 /// From the left of a mark to the line that separates the text.
 const MARK_INSET: Pixels = px(12.);
 /// Between that line and the text: the guide of the first column, next to the cursor instead of under it.
 const TEXT_GAP: Pixels = px(1.);
+/// Between the numbers and the text of a side of a diff, where no line separates them.
+const SIDE_GAP: Pixels = px(14.);
 const MARK_WIDTH: Pixels = px(4.);
 const WIDE_MARK_WIDTH: Pixels = px(8.);
 /// Half of the height of the triangle that stands for deleted lines.
@@ -54,6 +59,7 @@ const GUIDE: u32 = 0x313438;
 /// Guide of the brackets at the cursor.
 const GUIDE_ACTIVE: u32 = 0xced0d6;
 const BRACKET: u32 = 0x43454a;
+const SIDE_ACTIVE_LINE: u32 = 0xffffff0d;
 /// Behind what stands for a folded block.
 const FOLDED: u32 = 0x393b40;
 
@@ -66,6 +72,25 @@ pub enum FileEditorEvent {
     Reload,
 }
 
+/// What a text is there for. One that comes with a reason cannot be edited.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Role {
+    File(Option<NotEditable>),
+    /// Beside the other version. Nothing folds, so that both stay level.
+    Side(Option<NotEditable>),
+}
+
+impl Role {
+    fn refusal(self) -> Option<NotEditable> {
+        let (Self::File(refusal) | Self::Side(refusal)) = self;
+        refusal
+    }
+
+    fn is_file(self) -> bool {
+        matches!(self, Self::File(_))
+    }
+}
+
 /// What was last written by this application, or read. Held while the file is written.
 struct Disk {
     known: Fingerprint,
@@ -76,6 +101,7 @@ struct Disk {
 pub struct FileEditor {
     model: Entity<RepoModel>,
     path: String,
+    role: Role,
     pub state: Entity<EditorState>,
     format: Format,
     disk: Arc<Mutex<Disk>>,
@@ -115,6 +141,14 @@ pub struct FileEditor {
     top_row: usize,
     /// Match that the search is at.
     found: Option<Range<usize>>,
+    finder: Finder,
+    /// Of the text and its search.
+    focus: FocusHandle,
+    /// Room that the bars take over the text, at least.
+    room: Pixels,
+    /// Where the user tried to edit a text that is only displayed.
+    hint: Option<Point<Pixels>>,
+    hint_task: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -131,6 +165,7 @@ impl FileEditor {
         path: String,
         file: TextFile,
         committed: Option<Arc<Committed>>,
+        role: Role,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -141,7 +176,7 @@ impl FileEditor {
         let state: Entity<EditorState> = cx.new(|cx| {
             let mut state: EditorState = EditorState::new(window, cx)
                 .soft_wrap(false)
-                .folding(true)
+                .folding(role.is_file())
                 .auto_close(false)
                 // `SearchBar` does it
                 .searchable(false)
@@ -151,14 +186,17 @@ impl FileEditor {
                 .match_brackets(false)
                 .active_line_only_when_focused(true)
                 .scroll_beyond_last_line(Some(END_GAP_ROWS))
-                .gutter_order([GutterColumn::Decorations, GutterColumn::FoldIcons, GutterColumn::LineNumbers])
-                .gutter_decorations_width(STRIP_WIDTH)
                 .tab_size(TabSize { tab_size, hard_tabs: indentation.is_none() })
                 .default_value(file.text);
             state.set_highlighter_factory(factory, cx);
             state.set_context_menu_enabled(false);
-            // stays empty: it only keeps the room of the marks, drawn here for their shapes
-            state.create_gutter_decorations_collection(Vec::new(), cx);
+            if role.is_file() {
+                state = state
+                    .gutter_order([GutterColumn::Decorations, GutterColumn::FoldIcons, GutterColumn::LineNumbers])
+                    .gutter_decorations_width(STRIP_WIDTH);
+                // stays empty: it only keeps the room of the marks, drawn here for their shapes
+                state.create_gutter_decorations_collection(Vec::new(), cx);
+            }
             state
         });
         let ruler: OverviewRulerDecorationCollection =
@@ -170,7 +208,7 @@ impl FileEditor {
             state.set_fold_placeholder_renderer(Some(Rc::new(move |row| render_folded(&drawn.borrow(), row))), cx);
             state.create_range_decorations_collection(Vec::new(), cx)
         });
-        let subscriptions: Vec<Subscription> = vec![
+        let mut subscriptions: Vec<Subscription> = vec![
             cx.subscribe(&state, |this, _, event, cx| match event {
                 InputEvent::Change => this.on_edit(cx),
                 InputEvent::Blur => this.save(cx),
@@ -182,8 +220,12 @@ impl FileEditor {
                     this.top_row = row;
                     cx.emit(FileEditorEvent::Scrolled);
                 }
-                this.show_found(cx);
+                this.unfold_found(cx);
+                if this.finder.is_open() {
+                    this.show_found(cx);
+                }
                 if state.read(cx).selected_range() != this.selection {
+                    this.hint = None;
                     this.match_brackets(cx);
                 }
                 let folds: &[FoldRange] = state.read(cx).display_map().folded_ranges();
@@ -200,10 +242,14 @@ impl FileEditor {
                 async {}
             }),
         ];
+        if role.refusal().is_some() {
+            subscriptions.push(cx.observe_keystrokes(Self::explain));
+        }
         let disk_text: Rope = state.read(cx).text().clone();
         let mut editor: Self = Self {
             model,
             path,
+            role,
             state,
             format: file.format,
             disk: Arc::new(Mutex::new(Disk { known: file.fingerprint, save: 0 })),
@@ -230,11 +276,51 @@ impl FileEditor {
             menu_place: None,
             top_row: 0,
             found: None,
+            finder: Finder::default(),
+            focus: cx.focus_handle(),
+            room: px(0.),
+            hint: None,
+            hint_task: None,
             _subscriptions: subscriptions,
         };
         editor.compare(cx);
         editor.outline_later(cx);
         editor
+    }
+
+    pub fn role(&self) -> Role {
+        self.role
+    }
+
+    pub fn has_focus(&self, window: &Window, cx: &App) -> bool {
+        self.focus.contains_focused(window, cx)
+    }
+
+    /// Tells why nothing happens when the user edits a text that is only displayed.
+    fn explain(&mut self, event: &KeystrokeEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.state.focus_handle(cx).is_focused(window) { return; }
+        let is_command: bool = event.keystroke.modifiers.secondary(cx) && !event.keystroke.modifiers.alt;
+        let is_edit: bool = match event.keystroke.key.as_str() {
+            "v" | "x" | "z" | "y" if is_command => true,
+            "backspace" | "delete" | "enter" | "tab" => true,
+            _ => !is_command && event.keystroke.key_char.is_some(),
+        };
+        if !is_edit { return; }
+        let state: &EditorState = self.state.read(cx);
+        let row: usize = state.text().offset_to_position(state.cursor()).line as usize;
+        let place: Bounds<Pixels> = state
+            .range_to_bounds(&(state.cursor()..state.cursor()))
+            .or_else(|| state.row_bounds(row))
+            .unwrap_or_else(|| state.input_bounds());
+        self.hint = Some(point(place.left(), place.top() + LINE_HEIGHT));
+        self.hint_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(HINT_DELAY).await;
+            let _ = this.update(cx, |this, cx| {
+                this.hint = None;
+                cx.notify();
+            });
+        }));
+        cx.notify();
     }
 
     pub fn text(&self, cx: &App) -> String {
@@ -256,25 +342,8 @@ impl FileEditor {
         });
     }
 
-    pub fn search(&self, criteria: &Criteria, cx: &mut Context<Self>) {
-        self.state.update(cx, |state, cx| {
-            state.set_search_regex(criteria.is_pattern, cx);
-            state.set_search_whole_word(criteria.is_whole_word, cx);
-            state.set_search_query(criteria.words.clone(), !criteria.has_case, cx);
-        });
-    }
-
-    pub fn matcher<'a>(&self, cx: &'a App) -> &'a SearchMatcher {
-        &self.state.read(cx).search_session().matcher
-    }
-
-    /// Goes to the next match, or to the previous one.
-    pub fn step(&self, is_back: bool, cx: &mut Context<Self>) {
-        self.state.update(cx, |state, cx| if is_back { state.previous_search_match(cx) } else { state.next_search_match(cx) });
-    }
-
     /// Scrolls to the current match, if it is out of sight.
-    pub fn show_match(&self, cx: &mut Context<Self>) {
+    fn show_match(&mut self, cx: &mut Context<Self>) {
         let state: &EditorState = self.state.read(cx);
         let matcher: &SearchMatcher = &state.search_session().matcher;
         let Some(found) = matcher.current().and_then(|index| matcher.matched_ranges().get(index).cloned()) else { return };
@@ -282,15 +351,11 @@ impl FileEditor {
         let shown: Range<usize> = state.visible_row_range().unwrap_or_default();
         // the last one can be cut
         if (shown.start..shown.end.saturating_sub(1)).contains(&row) { return; }
-        self.step(true, cx);
-        self.step(false, cx);
+        self.go_to_next(true, cx);
+        self.go_to_next(false, cx);
     }
 
-    pub fn replace(&self, replacement: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.state.update(cx, |state, cx| state.replace_current_search_match(replacement, window, cx));
-    }
-
-    pub fn replace_all(&self, replacement: &str, window: &mut Window, cx: &mut Context<Self>) -> usize {
+    fn replace_all(&self, replacement: &str, window: &mut Window, cx: &mut Context<Self>) -> usize {
         self.state.update(cx, |state, cx| {
             let scroll: Point<Pixels> = state.scroll_offset();
             let count: usize = state.replace_all_search_matches(replacement, window, cx);
@@ -299,35 +364,8 @@ impl FileEditor {
         })
     }
 
-    /// Text that is selected.
-    pub fn selected_words(&self, cx: &App) -> Option<String> {
-        let state: &EditorState = self.state.read(cx);
-        let range: Range<usize> = state.selected_range();
-        (!range.is_empty()).then(|| state.text().slice(range).to_string())
-    }
-
-    /// Leaves the current match selected.
-    pub fn close_search(&self, is_selected: bool, cx: &mut Context<Self>) {
-        self.state.update(cx, |state, cx| {
-            if !state.search_session().is_active() { return; }
-            let matcher: &SearchMatcher = &state.search_session().matcher;
-            let found: Option<Range<usize>> =
-                matcher.current().and_then(|index| matcher.matched_ranges().get(index).cloned());
-            state.close_search(cx);
-            if let Some(found) = found.filter(|_| is_selected) {
-                let scroll: Point<Pixels> = state.scroll_offset();
-                state.set_selected_range(found, cx);
-                state.set_scroll_offset(scroll, cx);
-            }
-        });
-    }
-
-    pub fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
-        self.state.update(cx, |state, cx| state.focus(window, cx));
-    }
-
     /// Unfolds what hides the match that the search goes to.
-    fn show_found(&mut self, cx: &mut Context<Self>) {
+    fn unfold_found(&mut self, cx: &mut Context<Self>) {
         let state: &EditorState = self.state.read(cx);
         let session = state.search_session();
         let found: Option<Range<usize>> = match session.is_active() {
@@ -344,8 +382,19 @@ impl FileEditor {
     }
 
     /// Room that bars take over the text.
-    pub fn bars_height(&self) -> Pixels {
-        if self.is_conflicted { TOOLBAR_HEIGHT } else { px(0.) }
+    pub fn bars_height(&self, cx: &App) -> Pixels {
+        let strips: usize = usize::from(self.is_conflicted) + usize::from(self.reason().is_some());
+        self.finder.height(cx) + TOOLBAR_HEIGHT * strips as f32
+    }
+
+    /// Keeps the text level with another one.
+    pub fn set_room(&mut self, room: Pixels) {
+        self.room = room;
+    }
+
+    /// Said over a file that cannot be edited.
+    fn reason(&self) -> Option<&'static str> {
+        self.role.refusal().filter(|_| self.role.is_file()).map(|refusal| refusal.0)
     }
 
     pub fn committed(&self) -> Option<Arc<Committed>> {
@@ -371,8 +420,8 @@ impl FileEditor {
         self.outline_later(cx);
     }
 
-    fn is_edited(&self, cx: &App) -> bool {
-        *self.state.read(cx).text() != self.disk_text
+    pub fn is_edited(&self, cx: &App) -> bool {
+        self.role.refusal().is_none() && *self.state.read(cx).text() != self.disk_text
     }
 
     fn set_conflicted(&mut self, is_conflicted: bool, cx: &mut Context<Self>) {
@@ -409,6 +458,7 @@ impl FileEditor {
     }
 
     fn write(&mut self, is_forced: bool, cx: &mut Context<Self>) {
+        if self.role.refusal().is_some() { return; }
         self.is_saving = true;
         self.saves += 1;
         let text: Rope = self.state.read(cx).text().clone();
@@ -710,11 +760,15 @@ impl FileEditor {
 
     /// Replaces the arrows of the editor. It goes before it, since the editor takes its style back whenever it is drawn.
     fn render_arrows(&self) -> impl IntoElement + use<> {
-        let state: Entity<EditorState> = self.state.clone();
+        let (state, is_file): (Entity<EditorState>, bool) = (self.state.clone(), self.role.is_file());
         let set_style = move |area: Bounds<Pixels>, window: &mut Window, cx: &mut App| {
             let mouse: Point<Pixels> = window.mouse_position();
             let is_near: bool = area.contains(&mouse) && separator_left(state.read(cx)).is_some_and(|left| mouse.x < left);
-            let style: InputEditorStyle = editor_style(is_near, cx);
+            let mut style: InputEditorStyle = editor_style(is_near, cx);
+            if !is_file {
+                // over the colors of the changes
+                style.editor_active_line = Some(rgba(SIDE_ACTIVE_LINE).into());
+            }
             state.update(cx, |state, _| state.set_editor_style(style));
         };
         canvas(set_style, |_, (), _, _| ()).absolute().top_0().left_0().size_full()
@@ -750,7 +804,9 @@ impl FileEditor {
                 let state: &EditorState = this.state.read(cx);
                 let Some(left) = separator_left(state) else { return };
                 let area: Bounds<Pixels> = state.input_bounds();
-                window.paint_quad(fill(Bounds::new(point(left, whole.top()), size(px(1.), whole.size.height)), rgb(GUIDE)));
+                if this.role.is_file() {
+                    window.paint_quad(fill(Bounds::new(point(left, whole.top()), size(px(1.), whole.size.height)), rgb(GUIDE)));
+                }
                 this.paint_guides(state, left, window);
                 for (index, change) in this.changes.iter().enumerate() {
                     let Some(bounds) = mark_bounds(state, change, left - MARK_INSET) else { continue };
@@ -1099,14 +1155,18 @@ impl Render for FileEditor {
             .opened
             .zip(self.menu_place)
             .and_then(|(index, place)| self.render_menu(index, place, cx));
+        let bars: Pixels = self.bars_height(cx);
+        let is_editable: bool = self.role.refusal().is_none();
+        let hint: Option<AnyElement> = self.hint.zip(self.role.refusal()).map(|(place, refusal)| render_hint(place, refusal));
         let state: Entity<EditorState> = self.state.clone();
         let numbers: GutterStyle = GutterStyle::default()
-            .with_gap(TEXT_GAP)
+            .with_gap(if self.role.is_file() { TEXT_GAP } else { SIDE_GAP })
             .with_line_number_color(rgb(0x5a5d63).into())
             .with_active_line_number_color(rgb(TEXT_DIM).into());
         let editor: Editor = Editor::new(&self.state)
             .appearance(false)
             .bordered(false)
+            .readonly(!is_editable)
             .gutter_style(numbers)
             .h(relative(1.))
             .font_family(MONO_FONT)
@@ -1116,7 +1176,12 @@ impl Render for FileEditor {
             .flex()
             .flex_col()
             .size_full()
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::on_search_key))
+            .children(self.finder.bar().cloned())
             .when(self.is_conflicted, |view| view.child(self.render_conflict(cx)))
+            .children(self.reason().map(|reason| strip(reason).text_color(rgb(TEXT_DIM))))
+            .when(self.room > bars, |view| view.child(div().flex_none().h(self.room - bars)))
             .child(
                 div()
                     .id("file-editor")
@@ -1162,18 +1227,97 @@ impl Render for FileEditor {
                     .context_menu(move |menu: PopupMenu, _, cx| {
                         let has_selection: bool = !state.read(cx).selected_range().is_empty();
                         menu.action_context(state.focus_handle(cx))
-                            .menu("Undo", Box::new(Undo))
-                            .menu("Redo", Box::new(Redo))
-                            .separator()
-                            .menu_with_enable("Cut", Box::new(Cut), has_selection)
+                            .when(is_editable, |menu| {
+                                menu.menu("Undo", Box::new(Undo))
+                                    .menu("Redo", Box::new(Redo))
+                                    .separator()
+                                    .menu_with_enable("Cut", Box::new(Cut), has_selection)
+                            })
                             .menu_with_enable("Copy", Box::new(Copy), has_selection)
-                            .menu("Paste", Box::new(Paste))
+                            .when(is_editable, |menu| menu.menu("Paste", Box::new(Paste)))
                             .separator()
                             .menu("Select all", Box::new(SelectAll))
                     }),
             )
             .children(menu)
+            .children(hint)
     }
+}
+
+impl Searchable for FileEditor {
+    fn finder(&mut self) -> &mut Finder {
+        &mut self.finder
+    }
+
+    fn selected_words(&self, cx: &App) -> Option<String> {
+        let state: &EditorState = self.state.read(cx);
+        let range: Range<usize> = state.selected_range();
+        (!range.is_empty()).then(|| state.text().slice(range).to_string())
+    }
+
+    fn find(&mut self, criteria: &Criteria, is_new: bool, cx: &mut Context<Self>) {
+        self.state.update(cx, |state, cx| {
+            state.set_search_regex(criteria.is_pattern, cx);
+            state.set_search_whole_word(criteria.is_whole_word, cx);
+            state.set_search_query(criteria.words.clone(), !criteria.has_case, cx);
+        });
+        if is_new {
+            self.show_match(cx);
+        }
+    }
+
+    fn go_to_next(&mut self, is_back: bool, cx: &mut Context<Self>) {
+        self.state.update(cx, |state, cx| if is_back { state.previous_search_match(cx) } else { state.next_search_match(cx) });
+    }
+
+    fn found(&self, cx: &App) -> Found {
+        Found::of(&self.state.read(cx).search_session().matcher)
+    }
+
+    /// The current match stays selected.
+    fn end_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.state.update(cx, |state, cx| {
+            let matcher: &SearchMatcher = &state.search_session().matcher;
+            let found: Option<Range<usize>> =
+                matcher.current().and_then(|index| matcher.matched_ranges().get(index).cloned());
+            state.close_search(cx);
+            if let Some(found) = found {
+                let scroll: Point<Pixels> = state.scroll_offset();
+                state.set_selected_range(found, cx);
+                state.set_scroll_offset(scroll, cx);
+            }
+            state.focus(window, cx);
+        });
+    }
+
+    fn can_replace(&self) -> bool {
+        self.role.refusal().is_none()
+    }
+
+    fn replace(&mut self, replacement: &str, is_all: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if !is_all {
+            self.state.update(cx, |state, cx| state.replace_current_search_match(replacement, window, cx));
+            return;
+        }
+        let count: usize = self.replace_all(replacement, window, cx);
+        let message: String = if count == 1 { "1 match replaced".into() } else { format!("{count} matches replaced") };
+        self.model.update(cx, |model, cx| model.notice(message, false, cx));
+    }
+}
+
+/// Says why an edit was refused, under the cursor.
+fn render_hint(place: Point<Pixels>, NotEditable(reason): NotEditable) -> AnyElement {
+    let hint: Div = div()
+        .px(px(10.))
+        .py(px(5.))
+        .rounded(CONTROL_RADIUS)
+        .border_1()
+        .border_color(rgb(CONTROL_BORDER))
+        .bg(rgb(RAISED))
+        .shadow_lg()
+        .font_family(UI_FONT)
+        .child(reason);
+    deferred(anchored().position(place).snap_to_window_with_margin(px(8.)).child(hint)).with_priority(1).into_any_element()
 }
 
 /// Colors the lines on screen. Only block comments make a line depend on the ones above.

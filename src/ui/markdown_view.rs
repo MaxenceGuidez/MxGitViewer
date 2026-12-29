@@ -1,13 +1,13 @@
 use super::highlight::{Highlighter, Spans, Syntax};
 use super::image_view;
 use super::model::{Document, ModelEvent, RepoModel};
-use super::search_bar::Criteria;
+use super::search_bar::{Criteria, Finder, Found, Searchable};
 use super::theme::*;
 use super::widgets::empty_state;
 use anyhow::{Context as _, Result, ensure};
 use gpui::{
-    AnyElement, App, AppContext as _, ClickEvent, Context, Div, Entity, ImageCacheError, ImageSource, InteractiveElement as _,
-    IntoElement, ListOffset, ParentElement as _, Pixels, RenderImage, ScrollEvent, SharedString, SharedUri, StyleRefinement, Styled as _,
+    AnyElement, App, AppContext as _, ClickEvent, Context, Div, Entity, FocusHandle, ImageCacheError, ImageSource,
+    InteractiveElement as _, IntoElement, ListOffset, ParentElement as _, Pixels, Render, RenderImage, ScrollEvent, SharedString, SharedUri, StyleRefinement, Styled as _,
     Subscription, WeakEntity, Window, canvas, div, px, rgb,
 };
 use gpui_base::input::{Rope, SearchMatcher};
@@ -212,81 +212,89 @@ fn reveal(text: &mut TextViewState, offset: usize, cx: &mut Context<TextViewStat
     let _ = text.reveal_range(place.start..place.start, cx);
 }
 
-struct Page {
+/// One version of a file, with its search.
+pub struct Page {
+    model: Entity<RepoModel>,
+    path: String,
+    /// The version before comes first.
+    side: usize,
     commit: Option<ObjectId>,
     text: Entity<TextViewState>,
     pictures: Pictures,
-}
-
-/// Search in the pages, as in one text where the version before comes first.
-#[derive(Default)]
-struct FoundText {
+    follow: Option<Rc<Follow>>,
+    /// Kept, since another one parses the text again.
+    extensions: MarkdownExtensions,
+    /// Room of the page, known once it was drawn.
+    width: Pixels,
+    focus: FocusHandle,
+    finder: Finder,
     matcher: SearchMatcher,
-    /// What was searched. Pages are parsed again when their text changes.
-    texts: [Option<RenderedText>; 2],
-    /// Where the text of the second side starts.
-    split: usize,
+    /// What was searched. The page is parsed again when its text changes.
+    searched: Option<RenderedText>,
+    _changes: Subscription,
 }
 
 /// Formatted versions of a file, before and after a change. A file alone only has the latter.
 pub struct Pages {
     model: Entity<RepoModel>,
     path: String,
-    sides: [Option<Page>; 2],
+    sides: [Option<Entity<Page>>; 2],
     is_change: bool,
     follow: Option<Rc<Follow>>,
-    found: Option<FoundText>,
-    /// Kept, since another one parses the text again.
-    extensions: MarkdownExtensions,
-    /// Room of the page, known once it was drawn.
-    width: Pixels,
 }
 
 impl Pages {
-    pub fn new<T: 'static>(
+    pub fn new(
         model: Entity<RepoModel>,
         path: String,
         sources: [Option<Source>; 2],
         twins: Option<Twins>,
         is_change: bool,
-        cx: &mut Context<T>,
+        cx: &mut App,
     ) -> Self {
-        let sides: [Option<Page>; 2] = sources.map(|source| source.map(|source| Page::new(source, cx)));
-        let extensions: MarkdownExtensions = MarkdownExtensions::default()
-            .frontmatter()
-            .block_parser(|node, _| match node {
-                Node::Html(html) if html.value == END_MARK => Some(MarkdownNode::new("end", ())),
-                _ => None,
-            })
-            .block_renderer("end", |_, _, _| div().h(END_GAP));
-        Self { model, path, sides, is_change, follow: twins.map(Follow::new), found: None, extensions, width: px(0.) }
+        let mut pages: Self = Self { model, path, sides: [None, None], is_change, follow: None };
+        pages.update(sources, twins, cx);
+        pages
     }
 
     /// Takes other versions of the same file, without moving in the pages that go on.
-    pub fn update<T: 'static>(&mut self, sources: [Option<Source>; 2], twins: Option<Twins>, cx: &mut Context<T>) {
+    pub fn update(&mut self, sources: [Option<Source>; 2], twins: Option<Twins>, cx: &mut App) {
         let leader: usize = self.follow.take().map_or(1, |follow| follow.leader.get());
         self.follow = twins.map(Follow::new);
         if let Some(follow) = &self.follow {
             follow.lead(leader, None);
         }
-        for (side, source) in self.sides.iter_mut().zip(sources) {
-            match (side.as_mut(), source) {
-                (Some(page), Some(source)) if page.commit == source.commit => {
-                    page.text.update(cx, |text, cx| text.set_text(&with_end(&source.text), cx));
+        for (index, source) in sources.into_iter().enumerate() {
+            let side: &mut Option<Entity<Page>> = &mut self.sides[index];
+            match (side.as_ref(), source) {
+                (Some(page), Some(source)) if page.read(cx).commit == source.commit => {
+                    page.update(cx, |page, cx| {
+                        page.text.update(cx, |text, cx| text.set_text(&with_end(&source.text), cx));
+                    });
                 }
                 (_, source) => {
-                    if let Some(old) = std::mem::replace(side, source.map(|source| Page::new(source, cx))) {
-                        old.release(cx);
-                    }
+                    let page = |source: Source| {
+                        let (model, path): (Entity<RepoModel>, String) = (self.model.clone(), self.path.clone());
+                        cx.new(|cx| Page::new(model, path, index, source, cx))
+                    };
+                    *side = source.map(page);
                 }
             }
+            if let Some(page) = side {
+                page.update(cx, |page, _| page.follow = self.follow.clone());
+            }
         }
+    }
+
+    pub fn side(&self, side: usize) -> Option<&Entity<Page>> {
+        self.sides[side].as_ref()
     }
 
     /// Brings what a place of the source gives to the top of the page.
     pub fn scroll_to_source(&self, offset: usize, cx: &mut App) {
         let Some(page) = &self.sides[1] else { return };
-        page.text.update(cx, |text, cx| {
+        let text: Entity<TextViewState> = page.read(cx).text.clone();
+        text.update(cx, |text, cx| {
             if offset == 0 {
                 text.list_state().scroll_to(ListOffset::default());
                 cx.notify();
@@ -302,131 +310,20 @@ impl Pages {
         });
     }
 
-    fn texts(&self, cx: &App) -> [Option<RenderedText>; 2] {
-        self.sides.each_ref().map(|side| side.as_ref().map(|page| page.text.read(cx).rendered_text()))
-    }
-
-    /// Tells when a page changes, or only moves.
-    pub fn observe<T: 'static>(&self, on_change: fn(&mut T, &mut Context<T>), cx: &mut Context<T>) -> Vec<Subscription> {
-        let sides = self.sides.iter().flatten();
-        sides.map(|page| cx.observe(&page.text, move |view, _, cx| on_change(view, cx))).collect()
-    }
-
-    /// Whether the pages have another text than the one that was searched.
-    pub fn is_search_outdated(&self, cx: &App) -> bool {
-        self.found.as_ref().is_some_and(|found| found.texts != self.texts(cx))
-    }
-
-    /// Looks for something in the pages, from the place on screen when it `is_new`.
-    pub fn find(&mut self, criteria: &Criteria, is_new: bool, cx: &mut App) {
-        let texts: [Option<RenderedText>; 2] = self.texts(cx);
-        let [before, after] = texts.each_ref().map(|text| text.as_ref().map_or("", |text| searchable(text.as_str())));
-        let mut found: FoundText = self.found.take().unwrap_or_default();
-        found.split = before.len() + 1;
-        criteria.find(&mut found.matcher, &Rope::from(format!("{before}\n{after}").as_str()));
-        found.texts = texts;
-        if is_new {
-            let side: usize = self.follow.as_ref().map_or(1, |follow| follow.leader.get());
-            let place: usize = self.sides[side].as_ref().and_then(|page| place_on_screen(page.text.read(cx))).unwrap_or(0);
-            found.matcher.update_cursor_by_offset(place + if side == 1 { found.split } else { 0 });
-        }
-        self.found = Some(found);
-        self.show_found(is_new, cx);
-    }
-
-    pub fn step(&mut self, is_back: bool, cx: &mut App) {
-        let Some(found) = &mut self.found else { return };
-        if is_back { found.matcher.next_back() } else { found.matcher.next() };
-        self.show_found(true, cx);
-    }
-
-    pub fn matcher(&self) -> Option<&SearchMatcher> {
-        self.found.as_ref().map(|found| &found.matcher)
-    }
-
-    pub fn close_search(&mut self, cx: &mut App) {
-        if self.found.take().is_none() { return; }
-        for page in self.sides.iter().flatten() {
-            page.text.update(cx, |text, cx| text.clear_range_highlights(cx));
-        }
-    }
-
-    /// Words selected in a page.
-    pub fn selected_words(&self, cx: &App) -> Option<String> {
-        self.sides.iter().flatten().map(|page| page.text.read(cx).selected_text()).find(|words| !words.is_empty())
-    }
-
-    /// Colors the matches, and scrolls to the current one if asked to.
-    fn show_found(&self, is_revealed: bool, cx: &mut App) {
-        let Some(FoundText { matcher, split, .. }) = &self.found else { return };
-        let (ranges, current): (Rc<Vec<Range<usize>>>, Option<usize>) = (matcher.matched_ranges(), matcher.current());
-        let first: usize = current.unwrap_or(0).saturating_sub(COLORED_MATCHES);
-        for (side, page) in self.sides.iter().enumerate() {
-            let Some(page) = page else { continue };
-            // a pattern can take the end of a side with it
-            let here = |range: &Range<usize>| match side {
-                0 => (range.end < *split).then(|| range.clone()),
-                _ => (range.start >= *split).then(|| range.start - split..range.end - split),
-            };
-            let highlights: Vec<RangeHighlight> = ranges
-                .iter()
-                .enumerate()
-                .skip(first)
-                .take(2 * COLORED_MATCHES)
-                .filter_map(|(index, range)| {
-                    let color: u32 = if current == Some(index) { FOUND_CURRENT } else { FOUND };
-                    Some(RangeHighlight::new(here(range)?, rgb(color)))
-                })
-                .collect();
-            let shown: Option<Range<usize>> =
-                current.filter(|_| is_revealed).and_then(|index| ranges.get(index)).and_then(here);
-            if let (Some(_), Some(follow)) = (&shown, &self.follow) {
-                follow.lead(side, Some(page.text.read(cx).list_state().logical_scroll_top()));
-            }
-            page.text.update(cx, |text, cx| {
-                let _ = text.set_range_highlights(highlights, cx);
-                if let Some(shown) = shown {
-                    let _ = text.reveal_range(shown, cx);
-                }
-            });
-        }
-    }
-
-    /// Gives back the room that the pictures take on the graphics card.
-    pub fn release(self, cx: &mut App) {
-        self.sides.into_iter().flatten().for_each(|page| page.release(cx));
-    }
-
-    /// `set_width` keeps the room of a page in these pages.
-    pub fn render<T: 'static>(&self, set_width: fn(&mut T, Pixels), cx: &mut Context<T>) -> Div {
-        let (view, known): (WeakEntity<T>, Pixels) = (cx.weak_entity(), self.width);
-        // the margins depend on the room, only known while drawing
-        let measure = canvas(
-            move |bounds, window, cx| {
-                let width: Pixels = bounds.size.width;
-                if width == known { return; }
-                window.defer(cx, move |_, cx| {
-                    let _ = view.update(cx, |view, cx| {
-                        set_width(view, width);
-                        cx.notify();
-                    });
-                });
-            },
-            |_, (), _, _| (),
-        );
-        let measure: Div = div().absolute().inset_0().child(measure.size_full());
+    pub fn render(&self, cx: &App) -> Div {
         let row: Div = div().flex().size_full();
-        if !self.is_change { return row.child(self.render_side(1, None, cx).child(measure)); }
+        if !self.is_change { return row.child(self.render_side(1, None)); }
         // before the texts, which keep the wheel for themselves
-        row.children(self.render_follow())
-            .child(self.render_side(0, Some("Before"), cx).child(measure).border_r_1().border_color(rgb(BORDER)))
-            .child(self.render_side(1, Some("After"), cx))
+        row.children(self.render_follow(cx))
+            .child(self.render_side(0, Some("Before")).border_r_1().border_color(rgb(BORDER)))
+            .child(self.render_side(1, Some("After")))
     }
 
     /// Compares both sides once they are drawn.
-    fn render_follow(&self) -> Option<Div> {
+    fn render_follow(&self, cx: &App) -> Option<Div> {
         let follow: Rc<Follow> = self.follow.clone()?;
-        let texts: [Entity<TextViewState>; 2] = [self.sides[0].as_ref()?.text.clone(), self.sides[1].as_ref()?.text.clone()];
+        let text = |side: usize| Some(self.sides[side].as_ref()?.read(cx).text.clone());
+        let texts: [Entity<TextViewState>; 2] = [text(0)?, text(1)?];
         let compare = canvas(
             |_, _, _| (),
             move |_, (), window, cx| {
@@ -449,13 +346,9 @@ impl Pages {
         Some(div().absolute().child(compare))
     }
 
-    pub fn set_width(&mut self, width: Pixels) {
-        self.width = width;
-    }
-
-    fn render_side<T: 'static>(&self, index: usize, title: Option<&'static str>, cx: &mut Context<T>) -> Div {
+    fn render_side(&self, index: usize, title: Option<&'static str>) -> Div {
         let view: AnyElement = match &self.sides[index] {
-            Some(page) => self.render_page(index, page, cx),
+            Some(page) => page.clone().into_any_element(),
             None => empty_state(if index == 0 { "New file" } else { "Deleted file" }).into_any_element(),
         };
         let header: Option<Div> = title.map(|title| {
@@ -479,31 +372,126 @@ impl Pages {
             .children(header)
             .child(div().flex_1().min_h_0().child(view))
     }
+}
 
-    fn render_page<T: 'static>(&self, index: usize, page: &Page, cx: &mut Context<T>) -> AnyElement {
+impl Page {
+    fn new(model: Entity<RepoModel>, path: String, side: usize, source: Source, cx: &mut Context<Self>) -> Self {
+        let text: Entity<TextViewState> = cx.new(|cx| TextViewState::markdown(&with_end(&source.text), cx).hit_testable(true));
+        let changes: Subscription = cx.observe(&text, |page, text, cx| {
+            if page.finder.is_open() && page.searched.as_ref() != Some(&text.read(cx).rendered_text()) {
+                page.search_again(false, cx);
+            }
+        });
+        // gives back the room that the pictures take on the graphics card
+        cx.on_release(|page, cx| {
+            let pictures: Vec<Arc<RenderImage>> = match page.pictures.lock() {
+                Ok(mut pictures) => pictures.drain().filter_map(|(_, picture)| picture?.ok()).collect(),
+                Err(_) => return,
+            };
+            for picture in pictures {
+                cx.drop_image(picture, None);
+            }
+        })
+        .detach();
+        let extensions: MarkdownExtensions = MarkdownExtensions::default()
+            .frontmatter()
+            .block_parser(|node, _| match node {
+                Node::Html(html) if html.value == END_MARK => Some(MarkdownNode::new("end", ())),
+                _ => None,
+            })
+            .block_renderer("end", |_, _, _| div().h(END_GAP));
+        Self {
+            model,
+            path,
+            side,
+            commit: source.commit,
+            text,
+            pictures: Pictures::default(),
+            follow: None,
+            extensions,
+            width: px(0.),
+            focus: cx.focus_handle(),
+            finder: Finder::default(),
+            matcher: SearchMatcher::new(),
+            searched: None,
+            _changes: changes,
+        }
+    }
+
+    pub fn has_focus(&self, window: &Window, cx: &App) -> bool {
+        self.focus.contains_focused(window, cx)
+    }
+
+    /// Room that the search takes over the page.
+    pub fn bars_height(&self, cx: &App) -> Pixels {
+        self.finder.height(cx)
+    }
+
+    /// Colors the matches, and scrolls to the current one if asked to.
+    fn show_matches(&self, is_revealed: bool, cx: &mut App) {
+        let (ranges, current): (Rc<Vec<Range<usize>>>, Option<usize>) = (self.matcher.matched_ranges(), self.matcher.current());
+        let first: usize = current.unwrap_or(0).saturating_sub(COLORED_MATCHES);
+        let colored = ranges.iter().enumerate().skip(first).take(2 * COLORED_MATCHES);
+        let highlights: Vec<RangeHighlight> = colored
+            .map(|(index, range)| {
+                RangeHighlight::new(range.clone(), rgb(if current == Some(index) { FOUND_CURRENT } else { FOUND }))
+            })
+            .collect();
+        let shown: Option<Range<usize>> =
+            current.filter(|_| is_revealed).and_then(|index| ranges.get(index).cloned());
+        if let (Some(_), Some(follow)) = (&shown, &self.follow) {
+            follow.lead(self.side, Some(self.text.read(cx).list_state().logical_scroll_top()));
+        }
+        self.text.update(cx, |text, cx| {
+            let _ = text.set_range_highlights(highlights, cx);
+            if let Some(shown) = shown {
+                let _ = text.reveal_range(shown, cx);
+            }
+        });
+    }
+
+    fn render_page(&self, cx: &mut Context<Self>) -> AnyElement {
+        let (view, known): (WeakEntity<Self>, Pixels) = (cx.weak_entity(), self.width);
+        // the margins depend on the room, only known while drawing
+        let measure = canvas(
+            move |bounds, window, cx| {
+                let width: Pixels = bounds.size.width;
+                if width == known { return; }
+                window.defer(cx, move |_, cx| {
+                    let _ = view.update(cx, |view, cx| {
+                        view.width = width;
+                        cx.notify();
+                    });
+                });
+            },
+            |_, (), _, _| (),
+        );
         let margin: Pixels = ((self.width - PAGE_WIDTH) / 2.).max(MIN_MARGIN);
         let width: Pixels = self.width;
-        let scrolled: Entity<TextViewState> = page.text.clone();
-        let (model, path, text) = (self.model.clone(), self.path.clone(), page.text.downgrade());
-        let view: TextView = TextView::new(&page.text)
+        let scrolled: Entity<TextViewState> = self.text.clone();
+        let (model, path, text) = (self.model.clone(), self.path.clone(), self.text.downgrade());
+        let page: TextView = TextView::new(&self.text)
             .style(style())
             .markdown_extensions(self.extensions.clone())
             .code_block_highlighter(highlight)
             .selectable(true)
             .scrollable(true)
-            .image_source(page.resolver(self.model.read(cx).workdir.clone(), self.path.clone()))
+            .image_source(self.resolver(self.model.read(cx).workdir.clone(), self.path.clone()))
             .on_link_click(move |link, event, window, cx| follow(link, event, &path, &model, &text, window, cx))
             .px(margin)
             .pt(px(12.))
             .text_size(PAGE_FONT_SIZE)
             .line_height(gpui::relative(1.6));
-        let dragged: Option<Rc<Follow>> = self.follow.clone();
-        let clicked: Entity<TextViewState> = page.text.clone();
+        let (side, dragged): (usize, Option<Rc<Follow>>) = (self.side, self.follow.clone());
+        let clicked: Entity<TextViewState> = self.text.clone();
         div()
-            .size_full()
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .child(div().absolute().inset_0().child(measure.size_full()))
             .capture_any_mouse_down(move |_, _, cx| {
                 if let Some(follow) = &dragged {
-                    follow.lead(index, Some(clicked.read(cx).list_state().logical_scroll_top()));
+                    follow.lead(side, Some(clicked.read(cx).list_state().logical_scroll_top()));
                 }
             })
             // the text only scrolls by itself where it is
@@ -515,25 +503,8 @@ impl Pages {
                 state.list_state().scroll_by(-event.delta.pixel_delta(window.line_height()).y);
                 window.refresh();
             })
-            .child(view)
+            .child(page)
             .into_any_element()
-    }
-}
-
-impl Page {
-    fn new(source: Source, cx: &mut App) -> Self {
-        let text: Entity<TextViewState> = cx.new(|cx| TextViewState::markdown(&with_end(&source.text), cx).hit_testable(true));
-        Self { commit: source.commit, text, pictures: Pictures::default() }
-    }
-
-    fn release(self, cx: &mut App) {
-        let pictures: Vec<Arc<RenderImage>> = match self.pictures.lock() {
-            Ok(mut pictures) => pictures.drain().filter_map(|(_, picture)| picture?.ok()).collect(),
-            Err(_) => return,
-        };
-        for picture in pictures {
-            cx.drop_image(picture, None);
-        }
     }
 
     /// Finds pictures in the repository. The ones on the web are never downloaded, and leave their name.
@@ -568,6 +539,54 @@ impl Page {
                 None
             })
         }
+    }
+}
+
+impl Searchable for Page {
+    fn finder(&mut self) -> &mut Finder {
+        &mut self.finder
+    }
+
+    fn selected_words(&self, cx: &App) -> Option<String> {
+        Some(self.text.read(cx).selected_text()).filter(|words| !words.is_empty())
+    }
+
+    fn find(&mut self, criteria: &Criteria, is_new: bool, cx: &mut Context<Self>) {
+        let rendered: RenderedText = self.text.read(cx).rendered_text();
+        criteria.find(&mut self.matcher, &Rope::from(searchable(rendered.as_str())));
+        self.searched = Some(rendered);
+        if is_new {
+            self.matcher.update_cursor_by_offset(place_on_screen(self.text.read(cx)).unwrap_or(0));
+        }
+        self.show_matches(is_new, cx);
+    }
+
+    fn go_to_next(&mut self, is_back: bool, cx: &mut Context<Self>) {
+        if is_back { self.matcher.next_back() } else { self.matcher.next() };
+        self.show_matches(true, cx);
+    }
+
+    fn found(&self, _cx: &App) -> Found {
+        Found::of(&self.matcher)
+    }
+
+    fn end_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.searched = None;
+        self.text.update(cx, |text, cx| text.clear_range_highlights(cx));
+        self.focus.focus(window, cx);
+    }
+}
+
+impl Render for Page {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::on_search_key))
+            .children(self.finder.bar().cloned())
+            .child(self.render_page(cx))
     }
 }
 

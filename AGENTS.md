@@ -18,9 +18,10 @@ Speed is the main feature: judge every change by its cost at startup, on refresh
   - `command.rs`: every call to the `git` executable
   - `clone.rs`: `git clone` with its progress
   - `diff.rs`: side-by-side rows, with their text in one arena, and the content of a file with only some of its rows
-    applied
+    applied. `between` compares two texts without `git`, while the user types
   - `status.rs`: complete read of the status; `touched.rs` reads it again only where files changed
-  - `contents.rs`: where each version of a file is, and its bytes, for what is not text
+  - `contents.rs`: where each version of a file is, and its bytes, for what is not text; `export` writes one for another
+    application
   - `files.rs`: directories and ignored paths of the working tree
   - `init.rs`: turns a folder into a repository, and suggests its `.gitignore`
   - `line_changes.rs`: lines of a file that changed since the last commit, for the marks beside its text
@@ -28,6 +29,7 @@ Speed is the main feature: judge every change by its cost at startup, on refresh
 - `src/filesystem/`: files of the user, no interface code: create, rename, paste
   - `text.rs`: reads and saves a text without changing its encoding or line endings, and tells when the disk changed
   - `shell.rs`: clipboard of files and recycle bin of Windows
+  - `properties.rs`: what the "Properties" dialog tells about a file or a folder
 - `src/images/`: decodes pictures, no interface code; `EXTENSIONS` tells which files are some
 - `src/changelists/`: JetBrains changelists; `live.rs` talks to the plugin of a running IDE
 - `jetbrains-plugin/`: that plugin, in Java, built by `build.ps1` against an installed IDE
@@ -39,10 +41,12 @@ Speed is the main feature: judge every change by its cost at startup, on refresh
   - `repo_view.rs`: arranges the panels from `Layout`; `layout.rs` holds the current one and moves borders
   - `status_bar.rs`: path of the file on screen, and what is running
   - `viewer_panel.rs`: background of the window, tabs of files and diffs, each one a `DiffPanel`
-  - `diff_lines.rs`: paints the lines of a `DiffPanel` and their boxes straight to the window
-  - `file_editor.rs`: text of a file, with its marks, its saves and its conflicts, inside a `DiffPanel`
-  - `search_bar.rs`: the only search and replace bar. It only tells what the user wants, the `DiffPanel` searches
-  - `drops.rs`: files dragged from other applications, between Windows and GPUI
+  - `diff_view.rs`: both sides of a diff, each one a `FileEditor`, kept level, with the boxes of the commit in between
+  - `file_editor.rs`: one text, with its marks, its saves and its conflicts. Its `Role` tells whether it is a file or a side
+    of a diff, and why it cannot be edited
+  - `search_bar.rs`: the only search and replace bar. Each text and each page has its own, through `Searchable`
+  - `drops.rs`: files dragged from other applications and to them, between Windows and GPUI
+  - `properties_dialog.rs`: properties of a file or a folder
   - `outline.rs`: blocks of a text that fold, its indentation guides, and the pair of brackets at the cursor
   - `file_menu.rs`: right-click menu of a file, the same in the files and on the tabs
   - `image_view.rs`: draws pictures, in place of the text of a `DiffPanel`
@@ -107,14 +111,18 @@ Speed is the main feature: judge every change by its cost at startup, on refresh
   language. Texts over 128 KB are read in the background
 - A folded block never hides what the user goes to: the search and the marks of changes open it
 - `Ctrl+F` searches the history when it has the focus or when nothing else can be searched, the open file otherwise
+- `Ctrl+F` and `Ctrl+R` act on the section that has the focus, the one that can be edited otherwise
+- The left side of a diff is never written. The right side is the file itself when the diff is about local changes, and as
+  read-only as the left one when it is about a commit
 - An entry of `file_menu` that cannot apply here is left out; one that cannot apply now is disabled
 - A `DiffPanel` shows its content through `View`: editor, split or preview, whatever the type of file. The selector
   floats over the text and moves down with the bars of the editor
 - `ModelEvent::RepositoryChanged` opens the folder again when its `.git` appears or goes away
-- Every text is searched with the same bar and the same matcher. The replace bar only shows over a text that can be
-  edited, and pictures have no bar
+- Every text is searched with the same bar and the same matcher, one per section. The replace bar only shows over a text
+  that can be edited, and pictures have no bar
 - A file from outside of the repository is a `Document::File` with its whole path: `is_outside` tells. Git, the history
-  and the watcher know nothing about it, so it is read again when its tab or the window comes back
+  and the watcher know nothing about it, so it is read again when its tab or the window comes back. Its tab is orange,
+  with a banner over its content
 
 ## Drops
 
@@ -122,6 +130,11 @@ Speed is the main feature: judge every change by its cost at startup, on refresh
   be dropped there. Dropping there anyway shows the reason
 - Never tell Windows that files moved: the other application would delete the ones that this one is moving
 - Moves and copies follow the Explorer: files move on their own drive and are copied to another one
+- Rows and tabs of files call `drops::carry` as they start to be dragged. Windows then owns the drag until its end, even
+  over this window, where GPUI only gets the moves of the mouse and keeps the value given to `on_drag`
+- Other applications copy the files that leave unless the user holds Shift. Nothing is deleted here after a drop, whatever
+  the other application answers
+- A file of a commit leaves as it was there: its version waits for a day in the `dragged` folder of `Settings`
 
 ## Partial commits
 

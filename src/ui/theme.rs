@@ -29,14 +29,16 @@ pub const IN_HEAD_HOVER: u32 = 0x2d3344;
 pub const GREEN: u32 = 0x73bd79;
 pub const RED: u32 = 0xe0716c;
 pub const YELLOW: u32 = 0xf5d273;
+/// Files from outside of the repository.
+pub const ORANGE: u32 = 0xe8a25c;
+pub const ORANGE_TINT: u32 = 0xe8a25c1c;
+pub const ORANGE_ACTIVE: u32 = 0x4a3a2b;
 pub const PURPLE: u32 = 0xb086e8;
 pub const REF_GREEN: u32 = 0x5da963;
 
 pub const DIFF_ADDED: u32 = 0x1f3427;
 pub const DIFF_REMOVED: u32 = 0x3a2326;
 pub const DIFF_CHANGED: u32 = 0x1e2f49;
-pub const DIFF_ADDED_WORD: u32 = 0x2f5c3c;
-pub const DIFF_REMOVED_WORD: u32 = 0x6b3338;
 pub const DIFF_CHANGED_WORD: u32 = 0x2f5187;
 pub const DIFF_EMPTY: u32 = 0x1f2023;
 
@@ -52,10 +54,13 @@ pub const ROW_HEIGHT: Pixels = px(26.);
 pub const TREE_ROW_HEIGHT: Pixels = px(24.);
 pub const TITLE_BAR_HEIGHT: Pixels = px(40.);
 pub const TOOLBAR_HEIGHT: Pixels = px(40.);
+/// Of a line of text.
+pub const LINE_HEIGHT: Pixels = px(20.);
 pub const STATUS_BAR_HEIGHT: Pixels = px(24.);
 /// Shared by every button, field and tab, so that they line up.
 pub const CONTROL_HEIGHT: Pixels = px(28.);
 pub const CONTROL_RADIUS: Pixels = px(6.);
+pub const ISLAND_RADIUS: Pixels = px(9.);
 
 pub fn change_color(kind: ChangeKind) -> Rgba {
     rgb(match kind {

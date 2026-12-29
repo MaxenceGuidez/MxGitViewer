@@ -1,5 +1,6 @@
 //! Changes to the files of the working tree, always at the request of the user.
 
+pub mod properties;
 pub mod shell;
 pub mod text;
 

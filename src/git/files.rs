@@ -1,6 +1,7 @@
-use super::command;
+use super::{ObjectId, command};
 use anyhow::Result;
 use rustc_hash::FxHashSet;
+use std::borrow::Cow;
 use std::path::Path;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -84,6 +85,37 @@ pub fn read_files(workdir: &Path) -> Result<Vec<String>> {
 /// Directories leading to a path, each with a trailing slash.
 pub fn directories_of(path: &str) -> impl Iterator<Item = &str> {
     path.match_indices('/').map(|(end, _)| &path[..=end])
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LastCommit {
+    pub id: ObjectId,
+    pub subject: String,
+    pub author: String,
+    pub time: i64,
+}
+
+/// Commit of HEAD that last touched a file, or anything in a folder. The root is empty.
+pub fn read_last_commit(workdir: &Path, path: &str) -> Result<Option<LastCommit>> {
+    let place: &str = if path.is_empty() { "." } else { path };
+    let args: [&str; 6] = ["--literal-pathspecs", "log", "-1", "--format=%H%x00%an%x00%at%x00%s", "--", place];
+    let output: Vec<u8> = command::read(workdir, &args)?;
+    let line: Cow<'_, str> = String::from_utf8_lossy(&output);
+    let mut fields = line.trim_end().splitn(4, '\0');
+    let (Some(id), Some(author), Some(time), Some(subject)) = (fields.next(), fields.next(), fields.next(), fields.next())
+    else {
+        return Ok(None);
+    };
+    Ok(Some(LastCommit {
+        id: ObjectId::from_hex(id.as_bytes())?,
+        subject: subject.to_owned(),
+        author: author.to_owned(),
+        time: time.parse()?,
+    }))
+}
+
+pub fn is_ignored(workdir: &Path, path: &str) -> bool {
+    !path.is_empty() && command::read(workdir, &["check-ignore", "--quiet", "--", path]).is_ok()
 }
 
 /// Ignored paths. A directory ignored as a whole is one entry with a trailing slash.

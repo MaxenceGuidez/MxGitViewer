@@ -1,3 +1,5 @@
+use super::model::{RepoModel, native_path};
+use super::properties_dialog::PropertiesDialog;
 use super::theme::*;
 use gpui::{
     AnyElement, App, ClickEvent, ClipboardItem, Context, DispatchPhase, Div, ElementId, Entity, Hsla, InteractiveElement as _, IntoElement,
@@ -12,7 +14,7 @@ use gpui_component::tooltip::Tooltip;
 use gpui_component::{IconName, WindowExt as _};
 use mx_git_viewer::git::status::{ChangeKind, FileChange};
 use mx_git_viewer::images;
-use std::path::{MAIN_SEPARATOR_STR, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 const FADE: Duration = Duration::from_millis(220);
@@ -347,13 +349,13 @@ pub fn file_label(change: &FileChange) -> Div {
 /// "Open in…" and "Copy…" submenus of files, given by their relative path. The first one is opened.
 pub fn path_menus(
     menu: PopupMenu,
-    workdir: PathBuf,
+    model: &Entity<RepoModel>,
     paths: Vec<String>,
     window: &mut Window,
     cx: &mut Context<PopupMenu>,
 ) -> PopupMenu {
-    let absolute = move |path: &String| workdir.join(path.trim_end_matches('/').replace('/', MAIN_SEPARATOR_STR));
-    let files: Vec<PathBuf> = paths.iter().map(absolute).collect();
+    let workdir: PathBuf = model.read(cx).workdir.clone();
+    let files: Vec<PathBuf> = paths.iter().map(|path| native_path(&workdir, path)).collect();
     let Some(first) = files.first().cloned() else { return menu };
     let join = |lines: Vec<String>| lines.join("\n");
     let names: String =
@@ -361,6 +363,13 @@ pub fn path_menus(
     let absolutes: String = join(files.iter().map(|file| file.to_string_lossy().into_owned()).collect());
     let has_relatives: bool = !paths.iter().any(|path| Path::new(path).is_absolute());
     let relatives: String = join(paths.iter().map(|path| path.trim_end_matches('/').to_owned()).collect());
+    // only of what is there, one at a time
+    let properties: Option<PopupMenuItem> = (paths.len() == 1).then(|| {
+        let (model, path): (Entity<RepoModel>, String) = (model.clone(), paths[0].clone());
+        PopupMenuItem::new("Properties")
+            .disabled(!first.exists())
+            .on_click(move |_, window, cx| PropertiesDialog::open(&model, &path, window, cx))
+    });
     menu.submenu("Open in…", window, cx, move |menu, _, _| {
         let (shown, entered): (PathBuf, PathBuf) = (first.clone(), first.clone());
         menu.item(PopupMenuItem::new("Explorer").on_click(move |_, _, _| open_in_explorer(&shown)))
@@ -375,6 +384,7 @@ pub fn path_menus(
             .item(entry("Absolute path", &absolutes))
             .when(has_relatives, |menu| menu.item(entry("Relative path", &relatives)))
     })
+    .when_some(properties, |menu, properties| menu.separator().item(properties))
 }
 
 /// Opens a terminal in a directory, or in the one of a file.

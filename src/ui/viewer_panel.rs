@@ -10,7 +10,8 @@ use super::theme::*;
 use super::widgets::{button, close_button, dragged_label, file_icon, icon, toolbar};
 use gpui::{
     AnyElement, App, AppContext as _, ClickEvent, Context, DragMoveEvent, Entity, ExternalPaths, InteractiveElement as _, IntoElement, MouseButton,
-    ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px, rgb,
+    ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _,
+    px, rgb, rgba,
 };
 use gpui_component::Disableable as _;
 use gpui_component::button::ButtonVariants as _;
@@ -143,7 +144,7 @@ impl ViewerPanel {
 
     /// Looks for some words in the file on screen. Returns whether it can.
     pub fn search(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        self.tabs.get(self.active).is_some_and(|tab| tab.update(cx, |tab, cx| tab.search(false, window, cx)))
+        self.tabs.get(self.active).is_some_and(|tab| tab.update(cx, |tab, cx| tab.search(window, cx)))
     }
 
     pub fn close_active(&mut self, cx: &mut Context<Self>) {
@@ -192,6 +193,7 @@ impl ViewerPanel {
     fn color_of(&self, document: &Document, cx: &App) -> gpui::Rgba {
         match document {
             Document::Diff { source: DiffSource::Commit { .. }, change } => change_color(change.kind),
+            _ if document.is_outside() => rgb(ORANGE),
             _ => self.model.read(cx).change_of(document.path()).map_or(rgb(TEXT), |change| change_color(change.kind)),
         }
     }
@@ -217,6 +219,9 @@ impl ViewerPanel {
         let is_active: bool = index == self.active;
         let name: String = document.file_name().to_owned();
         let label: String = name.clone();
+        let is_outside: bool = document.is_outside();
+        let dragged: Document = document.clone();
+        let workdir: PathBuf = self.model.read(cx).workdir.clone();
         let glyph: AnyElement = glyph_of(document);
         let tooltip: String = match document {
             Document::File { path } => path.clone(),
@@ -240,7 +245,8 @@ impl ViewerPanel {
             .pr(px(5.))
             .gap(px(6.))
             .rounded(CONTROL_RADIUS)
-            .when(is_active, |tab| tab.bg(rgb(SELECTION_INACTIVE)))
+            .when(is_outside, |tab| tab.bg(rgba(ORANGE_TINT)))
+            .when(is_active, |tab| tab.bg(rgb(if is_outside { ORANGE_ACTIVE } else { SELECTION_INACTIVE })))
             .when(!is_active, |tab| tab.hover(|style| style.bg(rgb(HOVER))))
             .when(self.quiet != Some(index), |tab| {
                 tab.tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
@@ -261,7 +267,10 @@ impl ViewerPanel {
                     })),
             )
             .on_click(cx.listener(move |this, _, _, cx| this.activate(index, cx)))
-            .on_drag(DraggedFile(index), move |_, _, _, cx| cx.new(|_| dragged_label(label.clone())))
+            .on_drag(DraggedFile(index), move |_, _, window, cx| {
+                drops::carry(vec![dragged.clone()], workdir.clone(), window, cx);
+                cx.new(|_| dragged_label(label.clone()))
+            })
             .drag_over::<DraggedFile>(|style, _, _, _| style.bg(rgb(SELECTION)))
             .on_drop(cx.listener(move |this, moved: &DraggedFile, _, cx| this.move_tab(moved.0, index, cx)))
             .on_aux_click(cx.listener(move |this, event: &ClickEvent, _, cx| {

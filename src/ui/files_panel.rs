@@ -4,9 +4,11 @@ use super::file_picker::{FilePicker, Files};
 use super::layout::{SharedLayout, is_simple, layout, update_layout};
 use super::model::{Document, ModelEvent, RepoModel, native_path};
 use super::theme::*;
-use super::widgets::{chevron, file_icon, icon, icon_button, menu_button, panel_header, separator, toggle_button, toolbar};
+use super::widgets::{
+    chevron, dragged_label, file_icon, icon, icon_button, menu_button, panel_header, separator, toggle_button, toolbar,
+};
 use gpui::{
-    AnyElement, App, Context, DragMoveEvent, Entity, ExternalPaths, FocusHandle, InteractiveElement as _, IntoElement,
+    AnyElement, App, AppContext as _, Context, DragMoveEvent, Entity, ExternalPaths, FocusHandle, InteractiveElement as _, IntoElement,
     KeyDownEvent, ParentElement as _, Pixels, Point, Render, Rgba, ScrollHandle, ScrollStrategy,
     StatefulInteractiveElement as _, Styled as _, Subscription, Task, UniformListScrollHandle, Window, div,
     prelude::FluentBuilder as _, px, rgb, rgba, uniform_list,
@@ -362,6 +364,7 @@ impl FilesPanel {
 
     fn render_rows(&mut self, range: Range<usize>, _window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let dropped_in: Option<&String> = self.dropped_in.as_ref().filter(|_| cx.has_active_drag());
+        let workdir: PathBuf = self.model.read(cx).workdir.clone();
         range
             .filter_map(|index| Some((index, self.rows.get(index)?)))
             .map(|(index, row)| {
@@ -370,6 +373,10 @@ impl FilesPanel {
                 let is_open: bool = is_directory && self.open.contains(&row.path);
                 let path: String = row.path.clone();
                 let context: String = row.path.clone();
+                let label: String = row.name.clone();
+                let document: Document = Document::File { path: row.path.clone() };
+                let workdir: PathBuf = workdir.clone();
+                let dragged: ExternalPaths = ExternalPaths([native_path(&workdir, &path)].into_iter().collect());
                 let base = div()
                     .id(index)
                     .flex()
@@ -398,6 +405,10 @@ impl FilesPanel {
                         div().flex_1().min_w_0().truncate().text_color(rgb(TEXT_FAINT)).child(directory)
                     }))
                     .on_click(cx.listener(move |this, _, _, cx| this.click(&path, is_directory, cx)))
+                    .on_drag(dragged, move |_, _, window, cx| {
+                        drops::carry(vec![document.clone()], workdir.clone(), window, cx);
+                        cx.new(|_| dragged_label(label.clone()))
+                    })
                     .on_any_mouse_down(cx.listener(move |this, _, _, cx| {
                         this.selected = Some(context.clone());
                         this.is_row_pressed = true;
@@ -446,14 +457,14 @@ impl Render for FilesPanel {
             .child(panel_header("Files"))
             .child(
                 toolbar()
+                    .child(icon_button("refresh-files", "refresh-cw", "Refresh", true).on_click(cx.listener(
+                        |this, _, _, cx| this.model.update(cx, |model, cx| model.refresh(cx)),
+                    )))
                     .child(
                         menu_button("new-entry", icon("plus", px(16.), rgb(TEXT)))
                             .tooltip("New")
                             .dropdown_menu(move |menu, _, _| new_entries(menu, &made, "")),
                     )
-                    .child(icon_button("refresh-files", "refresh-cw", "Refresh", true).on_click(cx.listener(
-                        |this, _, _, cx| this.model.update(cx, |model, cx| model.refresh(cx)),
-                    )))
                     .child(icon_button("find-files", "search", "Find files (Ctrl+P)", true).on_click(cx.listener(
                         |this, _, window, cx| find_files(&this.model, window, cx),
                     )))
