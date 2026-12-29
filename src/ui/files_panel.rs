@@ -1,24 +1,31 @@
-use super::file_menu::{self, file_menu};
+use super::drops::{self, Answer};
+use super::file_menu::{self, file_menu, new_entries};
 use super::file_picker::{FilePicker, Files};
 use super::layout::{SharedLayout, is_simple, layout, update_layout};
-use super::model::{Document, ModelEvent, RepoModel};
+use super::model::{Document, ModelEvent, RepoModel, native_path};
 use super::theme::*;
-use super::widgets::{chevron, file_icon, icon, icon_button, panel_header, separator, toggle_button, toolbar};
+use super::widgets::{chevron, file_icon, icon, icon_button, menu_button, panel_header, separator, toggle_button, toolbar};
 use gpui::{
-    AnyElement, App, Context, Entity, FocusHandle, InteractiveElement as _, IntoElement, KeyDownEvent,
-    ParentElement as _, Render, Rgba, ScrollStrategy, StatefulInteractiveElement as _, Styled as _, Subscription, Task,
-    UniformListScrollHandle, Window, div, prelude::FluentBuilder as _, px, rgb, uniform_list,
+    AnyElement, App, Context, DragMoveEvent, Entity, ExternalPaths, FocusHandle, InteractiveElement as _, IntoElement,
+    KeyDownEvent, ParentElement as _, Pixels, Point, Render, Rgba, ScrollHandle, ScrollStrategy,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Task, UniformListScrollHandle, Window, div,
+    prelude::FluentBuilder as _, px, rgb, rgba, uniform_list,
 };
-use gpui_component::menu::ContextMenuExt as _;
+use gpui_component::menu::{ContextMenuExt as _, DropdownMenu as _};
 use gpui_component::scroll::Scrollbar;
 use mx_git_viewer::git::files::{self, Entry};
 use mx_git_viewer::git::status::{ChangeKind, FileChange};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::ops::Range;
 use std::path::PathBuf;
+use std::time::Duration;
 
 /// Whole directories can be picked by mistake.
-const MAX_OPENED: usize = 30;
+pub const MAX_OPENED: usize = 30;
+
+/// Time on a closed directory after which it opens for what is dragged.
+const OPEN_DELAY: Duration = Duration::from_millis(700);
+const DROP_TARGET: u32 = 0x3871e140;
 
 #[derive(Clone, Debug)]
 struct Row {
@@ -50,6 +57,10 @@ pub struct FilesPanel {
     focus: FocusHandle,
     /// The mouse went down on a row, not beside them.
     is_row_pressed: bool,
+    /// Directory that files dragged from outside would go into. The root is empty.
+    dropped_in: Option<String>,
+    /// Opens the closed directory they stay on.
+    waiting: Option<(String, Task<()>)>,
     is_visible: bool,
     is_stale: bool,
     refresh_task: Option<Task<()>>,
@@ -93,6 +104,8 @@ impl FilesPanel {
             wanted: None,
             focus: cx.focus_handle(),
             is_row_pressed: false,
+            dropped_in: None,
+            waiting: None,
             is_visible: false,
             is_stale: true,
             refresh_task: None,
@@ -286,6 +299,58 @@ impl FilesPanel {
         cx.notify();
     }
 
+    fn row_at(&self, position: Point<Pixels>) -> Option<&Row> {
+        let list: &ScrollHandle = &self.scroll.0.borrow().base_handle;
+        if !list.bounds().contains(&position) { return None; }
+        self.rows.get(((position.y - list.bounds().top() - list.offset().y) / TREE_ROW_HEIGHT) as usize)
+    }
+
+    /// Tells what files dragged from outside would do here.
+    fn drag_over(&mut self, event: &DragMoveEvent<ExternalPaths>, cx: &mut Context<Self>) {
+        let position: Point<Pixels> = event.event.position;
+        let mut directory: Option<String> = None;
+        if event.bounds.contains(&position) {
+            let row: Option<&Row> = self.row_at(position);
+            let model: &RepoModel = self.model.read(cx);
+            let (path, name): (String, String) = match row {
+                Some(row) => (row.path.clone(), row.name.clone()),
+                None => (String::new(), model.name.to_string()),
+            };
+            let answer: Answer = match row.is_none_or(|row| row.is_directory) {
+                true => drops::answer_of(&native_path(&model.workdir, &path), name, event.drag(cx).paths()),
+                false => Answer::Refused("Files go into a folder, or under the list for the root of the repository".into()),
+            };
+            directory = (!matches!(answer, Answer::Refused(_))).then_some(path);
+            drops::answer(answer);
+        }
+        if self.dropped_in == directory { return; }
+        self.waiting = directory.clone().filter(|path| !path.is_empty() && !self.open.contains(path)).map(|path| {
+            let wanted: String = path.clone();
+            let wait: Task<()> = cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(OPEN_DELAY).await;
+                let _ = this.update(cx, |this, cx| {
+                    if cx.has_active_drag() && !this.open.contains(&wanted) {
+                        this.toggle(&wanted, cx);
+                    }
+                });
+            });
+            (path, wait)
+        });
+        self.dropped_in = directory;
+        cx.notify();
+    }
+
+    fn drop_files(&mut self, paths: &ExternalPaths, cx: &mut Context<Self>) {
+        self.waiting = None;
+        let Some(directory) = self.dropped_in.take() else { return };
+        let paths: Vec<PathBuf> = paths.paths().to_vec();
+        self.model.update(cx, |model, cx| {
+            let is_move: bool = drops::is_move(&paths, &native_path(&model.workdir, &directory));
+            model.drop_files(paths, directory, is_move, cx);
+        });
+        cx.notify();
+    }
+
     fn color(&self, row: &Row) -> Rgba {
         if row.is_ignored { return rgb(IGNORED); }
         match self.kinds.get(&row.path) {
@@ -296,6 +361,7 @@ impl FilesPanel {
     }
 
     fn render_rows(&mut self, range: Range<usize>, _window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let dropped_in: Option<&String> = self.dropped_in.as_ref().filter(|_| cx.has_active_drag());
         range
             .filter_map(|index| Some((index, self.rows.get(index)?)))
             .map(|(index, row)| {
@@ -315,7 +381,8 @@ impl FilesPanel {
                     .gap(px(5.))
                     .rounded(px(5.))
                     .when(is_selected, |row| row.bg(rgb(SELECTION)))
-                    .when(!is_selected, |row| row.hover(|style| style.bg(rgb(HOVER))));
+                    .when(!is_selected, |row| row.hover(|style| style.bg(rgb(HOVER))))
+                    .when(dropped_in == Some(&row.path), |row| row.bg(rgba(DROP_TARGET)));
                 let base = if is_directory {
                     let glyph: &str = if is_open { "folder-open" } else { "folder" };
                     let color: u32 = if row.is_ignored { IGNORED } else { FOLDER };
@@ -368,13 +435,22 @@ impl Render for FilesPanel {
         let is_simple: bool = is_simple(cx);
         let count: usize = self.rows.len();
         let panel: Entity<Self> = cx.entity();
+        let made: Entity<RepoModel> = self.model.clone();
+        let is_root_dropped_in: bool = self.dropped_in.as_deref() == Some("") && cx.has_active_drag();
         div()
             .flex()
             .flex_col()
             .size_full()
+            .on_drag_move(cx.listener(|this, event: &DragMoveEvent<ExternalPaths>, _, cx| this.drag_over(event, cx)))
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| this.drop_files(paths, cx)))
             .child(panel_header("Files"))
             .child(
                 toolbar()
+                    .child(
+                        menu_button("new-entry", icon("plus", px(16.), rgb(TEXT)))
+                            .tooltip("New")
+                            .dropdown_menu(move |menu, _, _| new_entries(menu, &made, "")),
+                    )
                     .child(icon_button("refresh-files", "refresh-cw", "Refresh", true).on_click(cx.listener(
                         |this, _, _, cx| this.model.update(cx, |model, cx| model.refresh(cx)),
                     )))
@@ -426,6 +502,7 @@ impl Render for FilesPanel {
                     .flex_1()
                     .min_h_0()
                     .p(px(6.))
+                    .when(is_root_dropped_in, |area| area.bg(rgba(DROP_TARGET)))
                     .child(
                         uniform_list("file-rows", count, cx.processor(Self::render_rows))
                             .size_full()

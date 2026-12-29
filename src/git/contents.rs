@@ -37,21 +37,35 @@ impl Version {
                 std::fs::read(path)?
             }
         };
-        let Some(id) = pointer_target(&content) else { return Ok(content) };
+        let Some((id, _)) = pointer_target(&content) else { return Ok(content) };
         let stored: PathBuf =
             gix::open(workdir)?.common_dir().join("lfs/objects").join(&id[..2]).join(&id[2..4]).join(id);
         let size: u64 = stored.metadata().ok().context("Git LFS did not download this version")?.len();
         ensure!(size <= MAX_SIZE, "File is too large to display");
         Ok(std::fs::read(stored)?)
     }
+
+    /// Size of the whole content, even when Git LFS did not download it.
+    pub fn weight(&self, workdir: &Path) -> Result<u64> {
+        let id: &ObjectId = match self {
+            Self::Blob(id) => id,
+            Self::Disk { size, .. } => return Ok(*size),
+        };
+        let repo: gix::Repository = gix::open(workdir)?;
+        let size: u64 = repo.find_header(*id)?.size();
+        if size > MAX_POINTER_SIZE as u64 { return Ok(size); }
+        Ok(pointer_target(&repo.find_object(*id)?.data).map_or(size, |(_, size)| size))
+    }
 }
 
-/// Identifier of the content that a pointer of Git LFS stands for.
-fn pointer_target(content: &[u8]) -> Option<&str> {
+/// Identifier and size of the content that a pointer of Git LFS stands for.
+fn pointer_target(content: &[u8]) -> Option<(&str, u64)> {
     if content.len() > MAX_POINTER_SIZE || !content.starts_with(POINTER_START) { return None; }
-    let id: &str = std::str::from_utf8(content).ok()?.lines().find_map(|line| line.strip_prefix("oid sha256:"))?;
+    let field = |name: &str| std::str::from_utf8(content).ok()?.lines().find_map(|line| line.strip_prefix(name));
+    let id: &str = field("oid sha256:")?;
+    let size: u64 = field("size ")?.trim().parse().ok()?;
     // it becomes a path
-    (id.len() == 64 && id.bytes().all(|byte| byte.is_ascii_hexdigit())).then_some(id)
+    (id.len() == 64 && id.bytes().all(|byte| byte.is_ascii_hexdigit())).then_some((id, size))
 }
 
 fn committed(repo: &gix::Repository, commit: ObjectId, path: &str) -> Result<Option<Version>> {
@@ -102,7 +116,7 @@ mod tests {
     fn only_real_pointers_lead_to_a_file() {
         let id: String = "0123456789abcdef".repeat(4);
         let pointer = |id: &str| format!("version https://git-lfs.github.com/spec/v1\noid sha256:{id}\nsize 12\n").into_bytes();
-        assert_eq!(pointer_target(&pointer(&id)), Some(id.as_str()));
+        assert_eq!(pointer_target(&pointer(&id)), Some((id.as_str(), 12)));
         assert_eq!(pointer_target(&pointer(&"../".repeat(21))), None);
         assert_eq!(pointer_target(&pointer("..")), None);
         assert_eq!(pointer_target(b"\x89PNG"), None);

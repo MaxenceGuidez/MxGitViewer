@@ -6,6 +6,7 @@ mod commit_panel;
 mod details_panel;
 mod diff_lines;
 mod diff_panel;
+mod drops;
 mod file_editor;
 mod file_menu;
 mod file_picker;
@@ -23,6 +24,7 @@ mod model;
 mod outline;
 mod prompt;
 mod repo_view;
+mod search_bar;
 mod settings_dialog;
 mod status_bar;
 mod tab_strip;
@@ -73,6 +75,7 @@ pub fn run(requested: Option<PathBuf>) {
         .detach();
         cx.open_window(options, move |window, cx| {
             window.set_window_title("MxGitViewer");
+            drops::install(window, cx);
             let workspace: Entity<Workspace> = cx.new(|cx| Workspace::new(settings, requested, window, cx));
             cx.new(|cx| Root::new(workspace, window, cx))
         })

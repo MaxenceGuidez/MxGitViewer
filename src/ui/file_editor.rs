@@ -5,6 +5,7 @@ use super::diff_panel::END_GAP_ROWS;
 use super::highlight::{Highlighter, Spans, Syntax};
 use super::model::{Document, ModelEvent, RepoModel};
 use super::outline::{Fold, Guide, Lexer, Outline, Pair, indentation};
+use super::search_bar::Criteria;
 use super::theme::*;
 use super::widgets::{button, icon, icon_button, separator};
 use anyhow::Result;
@@ -14,7 +15,7 @@ use gpui::{
     Point, Render, SharedString, StatefulInteractiveElement as _, Styled as _, StyledText, Subscription, Task, Window, anchored,
     canvas, deferred, div, fill, point, prelude::FluentBuilder as _, px, relative, rgb, size,
 };
-use gpui_base::input::{DiagnosticColors, InputEditorStyle};
+use gpui_base::input::{DiagnosticColors, InputEditorStyle, SearchMatcher};
 use gpui_component::ActiveTheme as _;
 use gpui_component::button::ButtonVariants as _;
 use gpui_component::input::{
@@ -39,14 +40,12 @@ use std::time::Duration;
 const SAVE_DELAY: Duration = Duration::from_millis(500);
 /// Larger texts are compared in the background.
 const SMALL_TEXT: usize = 128 * 1024;
-/// Bar of the search, drawn by the editor.
-const SEARCH_HEIGHT: Pixels = px(32.);
 /// Room for the marks, which grow under the mouse.
-const STRIP_WIDTH: Pixels = px(8.);
+const STRIP_WIDTH: Pixels = px(15.);
 /// From the left of a mark to the line that separates the text.
-const MARK_INSET: Pixels = px(10.);
-/// Between that line and the text.
-const TEXT_GAP: Pixels = px(8.);
+const MARK_INSET: Pixels = px(12.);
+/// Between that line and the text: the guide of the first column, next to the cursor instead of under it.
+const TEXT_GAP: Pixels = px(1.);
 const MARK_WIDTH: Pixels = px(4.);
 const WIDE_MARK_WIDTH: Pixels = px(8.);
 /// Half of the height of the triangle that stands for deleted lines.
@@ -114,7 +113,6 @@ pub struct FileEditor {
     opened: Option<usize>,
     menu_place: Option<Point<Pixels>>,
     top_row: usize,
-    is_searching: bool,
     /// Match that the search is at.
     found: Option<Range<usize>>,
     _subscriptions: Vec<Subscription>,
@@ -145,6 +143,8 @@ impl FileEditor {
                 .soft_wrap(false)
                 .folding(true)
                 .auto_close(false)
+                // `SearchBar` does it
+                .searchable(false)
                 .smart_indent(false)
                 // drawn here, to follow the brackets
                 .indent_guides(false)
@@ -181,11 +181,6 @@ impl FileEditor {
                 if this.top_row != row {
                     this.top_row = row;
                     cx.emit(FileEditorEvent::Scrolled);
-                }
-                let is_searching: bool = state.read(cx).search_session().is_active();
-                if this.is_searching != is_searching {
-                    this.is_searching = is_searching;
-                    cx.emit(FileEditorEvent::Arranged);
                 }
                 this.show_found(cx);
                 if state.read(cx).selected_range() != this.selection {
@@ -234,7 +229,6 @@ impl FileEditor {
             opened: None,
             menu_place: None,
             top_row: 0,
-            is_searching: false,
             found: None,
             _subscriptions: subscriptions,
         };
@@ -262,8 +256,74 @@ impl FileEditor {
         });
     }
 
-    pub fn search(&self, cx: &mut Context<Self>) {
-        self.state.update(cx, |state, cx| state.open_search(false, cx));
+    pub fn search(&self, criteria: &Criteria, cx: &mut Context<Self>) {
+        self.state.update(cx, |state, cx| {
+            state.set_search_regex(criteria.is_pattern, cx);
+            state.set_search_whole_word(criteria.is_whole_word, cx);
+            state.set_search_query(criteria.words.clone(), !criteria.has_case, cx);
+        });
+    }
+
+    pub fn matcher<'a>(&self, cx: &'a App) -> &'a SearchMatcher {
+        &self.state.read(cx).search_session().matcher
+    }
+
+    /// Goes to the next match, or to the previous one.
+    pub fn step(&self, is_back: bool, cx: &mut Context<Self>) {
+        self.state.update(cx, |state, cx| if is_back { state.previous_search_match(cx) } else { state.next_search_match(cx) });
+    }
+
+    /// Scrolls to the current match, if it is out of sight.
+    pub fn show_match(&self, cx: &mut Context<Self>) {
+        let state: &EditorState = self.state.read(cx);
+        let matcher: &SearchMatcher = &state.search_session().matcher;
+        let Some(found) = matcher.current().and_then(|index| matcher.matched_ranges().get(index).cloned()) else { return };
+        let row: usize = state.text().offset_to_position(found.start.min(state.text().len())).line as usize;
+        let shown: Range<usize> = state.visible_row_range().unwrap_or_default();
+        // the last one can be cut
+        if (shown.start..shown.end.saturating_sub(1)).contains(&row) { return; }
+        self.step(true, cx);
+        self.step(false, cx);
+    }
+
+    pub fn replace(&self, replacement: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.state.update(cx, |state, cx| state.replace_current_search_match(replacement, window, cx));
+    }
+
+    pub fn replace_all(&self, replacement: &str, window: &mut Window, cx: &mut Context<Self>) -> usize {
+        self.state.update(cx, |state, cx| {
+            let scroll: Point<Pixels> = state.scroll_offset();
+            let count: usize = state.replace_all_search_matches(replacement, window, cx);
+            state.set_scroll_offset(scroll, cx);
+            count
+        })
+    }
+
+    /// Text that is selected.
+    pub fn selected_words(&self, cx: &App) -> Option<String> {
+        let state: &EditorState = self.state.read(cx);
+        let range: Range<usize> = state.selected_range();
+        (!range.is_empty()).then(|| state.text().slice(range).to_string())
+    }
+
+    /// Leaves the current match selected.
+    pub fn close_search(&self, is_selected: bool, cx: &mut Context<Self>) {
+        self.state.update(cx, |state, cx| {
+            if !state.search_session().is_active() { return; }
+            let matcher: &SearchMatcher = &state.search_session().matcher;
+            let found: Option<Range<usize>> =
+                matcher.current().and_then(|index| matcher.matched_ranges().get(index).cloned());
+            state.close_search(cx);
+            if let Some(found) = found.filter(|_| is_selected) {
+                let scroll: Point<Pixels> = state.scroll_offset();
+                state.set_selected_range(found, cx);
+                state.set_scroll_offset(scroll, cx);
+            }
+        });
+    }
+
+    pub fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
+        self.state.update(cx, |state, cx| state.focus(window, cx));
     }
 
     /// Unfolds what hides the match that the search goes to.
@@ -285,8 +345,7 @@ impl FileEditor {
 
     /// Room that bars take over the text.
     pub fn bars_height(&self) -> Pixels {
-        let conflict: Pixels = if self.is_conflicted { TOOLBAR_HEIGHT } else { px(0.) };
-        conflict + if self.is_searching { SEARCH_HEIGHT } else { px(0.) }
+        if self.is_conflicted { TOOLBAR_HEIGHT } else { px(0.) }
     }
 
     pub fn committed(&self) -> Option<Arc<Committed>> {
@@ -658,7 +717,7 @@ impl FileEditor {
             let style: InputEditorStyle = editor_style(is_near, cx);
             state.update(cx, |state, _| state.set_editor_style(style));
         };
-        canvas(set_style, |_, (), _, _| ()).absolute().size_full()
+        canvas(set_style, |_, (), _, _| ()).absolute().top_0().left_0().size_full()
     }
 
     fn render_marks(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -701,10 +760,12 @@ impl FileEditor {
             },
         )
         .absolute()
+        .top_0()
+        .left_0()
         .size_full()
     }
 
-    /// `separator` is the line on the left of the text, which stands for the guide of its first column.
+    /// `separator` is the line on the left of the text, which goes on from top to bottom.
     fn paint_guides(&self, state: &EditorState, separator: Pixels, window: &mut Window) {
         let area: Bounds<Pixels> = state.input_bounds();
         let Some(origin) = state.text_origin_offset() else { return };
@@ -726,7 +787,8 @@ impl FileEditor {
             let start: usize = rows.partition_point(|(row, _)| *row < guide.rows.start);
             &rows[start..rows.partition_point(|(row, _)| *row < guide.rows.end).max(start)]
         };
-        for guide in &self.lexer.borrow().outline.guides {
+        // the line on the left of the text already is the one of the first column
+        for guide in self.lexer.borrow().outline.guides.iter().filter(|guide| guide.column > 0) {
             let left: Pixels = left_of(guide.column);
             if left >= text_left {
                 paint(on_screen(guide), left, GUIDE);

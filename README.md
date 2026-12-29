@@ -13,12 +13,16 @@ windows, without opening a project in an IDE.
   DDS, EXR and more, animated ones included. HEIC and the raw files of cameras use the codecs installed in Windows
 - Markdown files as formatted pages, with their images, their tables and links that open the files they lead to. A
   diff can show both versions of the page
-- Markdown files and SVG images as code, as they look, or both side by side
+- Markdown files and SVG images in three views: editor, editor and preview, or preview
+- One search for every text, with whole words, case and expressions: files, diffs and pages of Markdown. It also replaces
+  in files that can be edited
 - Files edited in place, saved as you type, without autocompletion
 - Blocks of code, comments and sections of Markdown that fold, indentation guides, and the brackets around the cursor
 - Changes since the last commit marked beside the line numbers: a click shows the old lines, goes to the next change,
   rolls back or opens the diff
 - Files and folders created, renamed, copied, moved and deleted, with the clipboard of Windows and its recycle bin
+- Files dropped from the Explorer: on the list of files, they move or are copied where they are dropped, `Ctrl` copies and
+  `Shift` moves. In the middle of the window, they open, even from outside of the repository
 - Commit of whole files, blocks of changes or single lines
 - Changelists that can be dragged in any order, commit and push, rollback and stash
 - Files of the working directory, as a tree or a flat list, colored by Git status, with or without the hidden ones
@@ -51,6 +55,8 @@ windows, without opening a project in an IDE.
 | `Alt+9` | Show or hide the history |
 | `Ctrl+P` | Find files |
 | `Ctrl+F` | Search the open file, or the history when it has the focus or no file is open |
+| `F3`, `Shift+F3` | Go to the next or previous result |
+| `Ctrl+R` | Replace in the open file |
 | `F2`, `Delete` | In the files, rename or delete |
 | `Ctrl+C`, `Ctrl+X`, `Ctrl+V` | In the files, copy, cut or paste them |
 | `Ctrl+S` | Save the open file now |

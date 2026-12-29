@@ -65,6 +65,11 @@ impl Document {
         }
     }
 
+    /// File that the user dropped from somewhere else, known by its whole path. Git has nothing to tell about it.
+    pub fn is_outside(&self) -> bool {
+        Path::new(self.path()).is_absolute()
+    }
+
     pub fn file_name(&self) -> &str {
         self.path().rsplit('/').next().unwrap_or_default()
     }
@@ -1153,16 +1158,28 @@ impl RepoModel {
                 }
                 Ok(pasted)
             },
-            |pasted, cx| {
-                for Pasted { path, from } in pasted {
-                    if let Some(from) = from {
-                        cx.emit(ModelEvent::Moved { from, to: Some(path.clone()) });
-                    }
-                    cx.emit(ModelEvent::Created(path));
-                }
-            },
+            Self::tell_pasted,
             cx,
         );
+    }
+
+    /// Puts files dropped by the user in a directory.
+    pub fn drop_files(&mut self, paths: Vec<PathBuf>, directory: String, is_move: bool, cx: &mut Context<Self>) {
+        self.change_files(
+            if is_move { "Moving files…" } else { "Copying files…" },
+            move |workdir| filesystem::paste(workdir, &paths, &directory, is_move),
+            Self::tell_pasted,
+            cx,
+        );
+    }
+
+    fn tell_pasted(pasted: Vec<Pasted>, cx: &mut Context<Self>) {
+        for Pasted { path, from } in pasted {
+            if let Some(from) = from {
+                cx.emit(ModelEvent::Moved { from, to: Some(path.clone()) });
+            }
+            cx.emit(ModelEvent::Created(path));
+        }
     }
 
     pub fn git(&mut self, label: impl Into<SharedString>, args: &[&str], cx: &mut Context<Self>) {

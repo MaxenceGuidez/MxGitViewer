@@ -1,4 +1,4 @@
-use super::diff_lines::{BlockBox, BoxKind, Boxes, Comments, LINE_HEIGHT, LineRow, Middle, RowLook, Shaper};
+use super::diff_lines::{BlockBox, BoxKind, Boxes, Comments, FoundRows, LINE_HEIGHT, LineRow, Mark, Middle, RowLook, Shaper};
 use super::file_editor::{FileEditor, FileEditorEvent, strip};
 use super::highlight::Syntax;
 use super::image_view::{self, Picture, Pictures};
@@ -6,13 +6,14 @@ use super::inclusion::Inclusion;
 use super::layout::is_simple;
 use super::markdown_view::{Pages, Source, Twins, is_markdown};
 use super::model::{Document, ModelEvent, RepoModel};
+use super::search_bar::{Criteria, Found, SearchBar, SearchEvent};
 use super::theme::*;
-use super::widgets::{checkbox, empty_state, icon, icon_button, separator, toolbar};
+use super::widgets::{checkbox, empty_state, icon, icon_button, separator, toolbar, weight};
 use crate::memory;
 use anyhow::{Context as _, Result};
 use gpui::{
     AnyElement, AnyWindowHandle, App, AppContext as _, ClickEvent, Context, Div, Entity, FocusHandle, Focusable,
-    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Point, Render, ScrollStrategy, SharedString,
+    InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Pixels, Point, Render, ScrollStrategy, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, Task, UniformListScrollHandle, Window, div,
     prelude::FluentBuilder as _, px, rgb, uniform_list,
 };
@@ -39,18 +40,42 @@ pub const END_GAP_ROWS: usize = 5;
 
 /// Kept free at the end of a bar, under the choice of the view.
 const SELECTOR_ROOM: Pixels = px(96.);
+/// Kept free on the right of a match.
+const MATCH_ROOM: Pixels = px(140.);
+/// A longer selection is not something to look for.
+const MAX_WORDS: usize = 200;
 const MIN_SIDE_WIDTH: Pixels = px(160.);
 
 /// Pause in the typing after which the page beside is drawn again.
 const PAGE_DELAY: Duration = Duration::from_millis(150);
 
-/// Ways to see a file that is more than its text.
+/// Ways to see a file that is more than its text, for every type of file that has a preview.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum View {
-    Source,
+    Editor,
     /// Text on the left, result on the right.
     Split,
-    Rendered,
+    Preview,
+}
+
+impl View {
+    /// Every one, with its icon and its name.
+    const CHOICES: [(Self, &str, &str); 3] = [
+        (Self::Editor, "view-editor", "Editor"),
+        (Self::Split, "view-split", "Editor and preview"),
+        (Self::Preview, "view-preview", "Preview"),
+    ];
+}
+
+/// Search in what is on screen. Kept once closed, for the next time.
+struct Search {
+    bar: Entity<SearchBar>,
+    is_open: bool,
+    /// For the lines that no editor holds.
+    rows: Option<FoundRows>,
+    /// Pages are read in the background, and change with the text beside them.
+    pages: Vec<Subscription>,
+    _events: Subscription,
 }
 
 struct Loaded {
@@ -60,6 +85,8 @@ struct Loaded {
     widest: usize,
     /// What the colors of a line depend on, besides its text.
     comments: Comments,
+    /// Said in place of the lines.
+    notice: Option<String>,
 }
 
 /// Text of a document.
@@ -106,8 +133,7 @@ pub struct DiffPanel {
     wanted: Option<usize>,
     /// Row that stands out, after `wanted`.
     selected: Option<usize>,
-    /// The search opens with the text.
-    is_search_wanted: bool,
+    search: Option<Search>,
     shaper: Shaper,
     scroll: UniformListScrollHandle,
     focus: FocusHandle,
@@ -122,8 +148,14 @@ pub struct DiffPanel {
 }
 
 impl DiffPanel {
-    pub fn new(model: Entity<RepoModel>, document: Document, window: &Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(model: Entity<RepoModel>, document: Document, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let subscriptions: Vec<Subscription> = vec![
+            // nothing watches the folders outside of the repository
+            cx.observe_window_activation(window, |this, window, cx| {
+                if this.document.is_outside() && window.is_window_active() {
+                    this.follow_worktree(cx);
+                }
+            }),
             cx.subscribe(&model, |this, _, event, cx| {
                 if matches!(event, ModelEvent::StatusChanged) {
                     this.follow_worktree(cx);
@@ -141,10 +173,10 @@ impl DiffPanel {
             }),
         ];
         let view: View = match (&document, images::is_image(document.path())) {
-            (_, true) => View::Rendered,
-            (Document::File { path }, _) if is_markdown(path) => View::Rendered,
+            (_, true) => View::Preview,
+            (Document::File { path }, _) if is_markdown(path) => View::Preview,
             // changes are easier to tell from the source
-            _ => View::Source,
+            _ => View::Editor,
         };
         let mut panel: Self = Self {
             model,
@@ -163,7 +195,7 @@ impl DiffPanel {
             anchor: None,
             wanted: None,
             selected: None,
-            is_search_wanted: false,
+            search: None,
             shaper: Shaper::default(),
             scroll: UniformListScrollHandle::new(),
             focus: cx.focus_handle(),
@@ -179,11 +211,11 @@ impl DiffPanel {
     }
 
     pub fn set_visible(&mut self, is_visible: bool, cx: &mut Context<Self>) {
-        self.is_visible = is_visible;
+        let was_visible: bool = std::mem::replace(&mut self.is_visible, is_visible);
         if !is_visible {
             self.shaper.clear();
         }
-        if is_visible && self.is_stale {
+        if is_visible && (self.is_stale || !was_visible && self.document.is_outside()) {
             self.follow_worktree(cx);
         }
         if let Some(editor) = self.editor.as_ref().filter(|_| !is_visible) {
@@ -208,7 +240,7 @@ impl DiffPanel {
             editor.update(cx, |editor, cx| editor.set_path(path, cx));
         }
         if !self.has_views() {
-            self.view = if images::is_image(self.document.path()) { View::Rendered } else { View::Source };
+            self.view = if images::is_image(self.document.path()) { View::Preview } else { View::Editor };
         }
         self.follow_worktree(cx);
     }
@@ -248,12 +280,12 @@ impl DiffPanel {
         let has_head: bool = model.has_head();
         let document: Document = self.document.clone();
         let change: Option<FileChange> = model.change_of(document.path()).cloned();
-        let is_repository: bool = model.is_repository();
+        let has_versions: bool = model.is_repository() && !document.is_outside();
         let known: Vec<Arc<Picture>> = self.pictures.iter().flat_map(Pictures::all).cloned().collect();
         let view: View = self.view;
         let is_file: bool = matches!(document, Document::File { .. });
         // a hidden editor still follows its file
-        let has_body: bool = view != View::Rendered || self.editor.is_some();
+        let has_body: bool = view != View::Preview || self.editor.is_some();
         let (committed, saves): (Option<Arc<Committed>>, usize) =
             self.editor.as_ref().map_or((None, 0), |editor| (editor.read(cx).committed(), editor.read(cx).saves()));
         let svg: gpui::SvgRenderer = cx.svg_renderer();
@@ -262,11 +294,11 @@ impl DiffPanel {
                 (false, _) => None,
                 (true, true) => {
                     let change: Option<&FileChange> = change.as_ref();
-                    Some(read_file(&workdir, &document, has_head, is_repository.then_some((change, committed)))?)
+                    Some(read_file(&workdir, &document, has_head, has_versions.then_some((change, committed)))?)
                 }
                 (true, false) => Some(Body::Rows(memory::on_own_thread(|| read(&workdir, &document, has_head))?, None)),
             };
-            let visual: Option<Result<Visual>> = (view != View::Source).then(|| {
+            let visual: Option<Result<Visual>> = (view != View::Editor).then(|| {
                 if images::is_image(document.path()) {
                     return read_images(&workdir, &document, &known, &svg).map(Visual::Images);
                 }
@@ -349,9 +381,7 @@ impl DiffPanel {
         if let Some(old) = old_pages {
             old.release(cx);
         }
-        if std::mem::take(&mut self.is_search_wanted) {
-            self.search(cx);
-        }
+        self.find(false, cx);
         if let Some(line) = self.wanted.take() {
             self.go_to_line(line, window, cx);
         } else if is_new_file {
@@ -380,7 +410,10 @@ impl DiffPanel {
         let (model, path): (Entity<RepoModel>, String) = (self.model.clone(), self.document.path().to_owned());
         let editor: Entity<FileEditor> = cx.new(|cx| FileEditor::new(model, path, file, committed, window, cx));
         cx.subscribe(&editor, |this, _, event, cx| match event {
-            FileEditorEvent::Edited => this.draw_page_later(cx),
+            FileEditorEvent::Edited => {
+                this.draw_page_later(cx);
+                this.show_found(cx);
+            }
             FileEditorEvent::Scrolled => this.follow_editor(cx),
             FileEditorEvent::Arranged => cx.notify(),
             FileEditorEvent::Reload => this.load(false, cx),
@@ -413,17 +446,168 @@ impl DiffPanel {
         }
     }
 
-    /// Opens the search of the text. Returns false when there is no text to edit.
-    pub fn search(&mut self, cx: &mut Context<Self>) -> bool {
-        let is_file: bool = matches!(self.document, Document::File { .. });
-        if is_file && self.has_views() && self.view == View::Rendered {
-            self.is_search_wanted = true;
-            self.set_view(View::Split, cx);
-            return true;
-        }
-        let Some(editor) = self.editor.as_ref().filter(|_| self.drawn != View::Rendered) else { return false };
-        editor.update(cx, |editor, cx| editor.search(cx));
+    /// Pictures have nothing to search.
+    fn has_text(&self) -> bool {
+        self.view != View::Preview || !images::is_image(self.document.path())
+    }
+
+    /// Editor that is on screen.
+    fn shown_editor(&self) -> Option<&Entity<FileEditor>> {
+        self.editor.as_ref().filter(|_| self.drawn != View::Preview && self.loaded.is_none())
+    }
+
+    /// Opens the search. Returns false when there is no text on screen.
+    pub fn search(&mut self, is_replacing: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !self.has_text() { return false; }
+        let words: Option<String> = match self.shown_editor() {
+            Some(editor) => editor.read(cx).selected_words(cx),
+            None => self.pages.as_ref().and_then(|pages| pages.selected_words(cx)),
+        };
+        let words: Option<String> = words.filter(|words| words.len() <= MAX_WORDS && !words.contains('\n'));
+        let search: &mut Search = self.search.get_or_insert_with(|| {
+            let bar: Entity<SearchBar> = cx.new(|cx| SearchBar::new(window, cx));
+            let events: Subscription = cx.subscribe_in(&bar, window, Self::on_search);
+            Search { bar, is_open: true, rows: None, pages: Vec::new(), _events: events }
+        });
+        search.is_open = true;
+        search.bar.clone().update(cx, |bar, cx| bar.focus(words, is_replacing, window, cx));
+        self.find(true, cx);
+        cx.notify();
         true
+    }
+
+    fn on_search(&mut self, _: &Entity<SearchBar>, event: &SearchEvent, window: &mut Window, cx: &mut Context<Self>) {
+        match event {
+            SearchEvent::Changed => self.find(true, cx),
+            SearchEvent::Step { is_back } => self.step(*is_back, cx),
+            SearchEvent::Replace | SearchEvent::ReplaceAll => {
+                let (Some(search), Some(editor)) = (&self.search, self.shown_editor().cloned()) else { return };
+                let replacement: String = search.bar.read(cx).replacement(cx);
+                if matches!(event, SearchEvent::Replace) {
+                    editor.update(cx, |editor, cx| editor.replace(&replacement, window, cx));
+                } else {
+                    let count: usize = editor.update(cx, |editor, cx| editor.replace_all(&replacement, window, cx));
+                    let message: String = if count == 1 { "1 match replaced".into() } else { format!("{count} matches replaced") };
+                    self.model.update(cx, |model, cx| model.notice(message, false, cx));
+                }
+                self.show_found(cx);
+            }
+            SearchEvent::Closed => self.close_search(window, cx),
+        }
+    }
+
+    fn close_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(search) = &mut self.search else { return };
+        search.is_open = false;
+        search.rows = None;
+        search.pages.clear();
+        let shown: Option<Entity<FileEditor>> = self.shown_editor().cloned();
+        if let Some(editor) = &self.editor {
+            editor.update(cx, |editor, cx| editor.close_search(shown.is_some(), cx));
+        }
+        if let Some(pages) = &mut self.pages {
+            pages.close_search(cx);
+        }
+        match shown {
+            Some(editor) => editor.update(cx, |editor, cx| editor.focus(window, cx)),
+            None => self.focus.focus(window, cx),
+        }
+        cx.notify();
+    }
+
+    /// Looks again in what is on screen, from there when something else `is_new`.
+    fn find(&mut self, is_new: bool, cx: &mut Context<Self>) {
+        let shown: Option<Entity<FileEditor>> = self.shown_editor().cloned();
+        let Some(search) = self.search.as_mut().filter(|search| search.is_open) else { return };
+        let criteria: Criteria = search.bar.read(cx).criteria().clone();
+        search.rows = search.rows.take().filter(|_| is_new);
+        if self.drawn != View::Preview && let Some(loaded) = &self.loaded {
+            let rows: &mut FoundRows = search.rows.get_or_insert_with(|| FoundRows::new(&loaded.diff));
+            rows.find(&criteria);
+            rows.start_at(rows_on_screen(&self.scroll).start);
+            if is_new {
+                self.show_found_row();
+            }
+        } else if let Some(editor) = shown {
+            // the page beside it was searched when it was alone
+            if let Some(pages) = &mut self.pages {
+                pages.close_search(cx);
+            }
+            editor.update(cx, |editor, cx| {
+                editor.search(&criteria, cx);
+                if is_new {
+                    editor.show_match(cx);
+                }
+            });
+        } else if let Some(pages) = &mut self.pages {
+            if !is_new || search.pages.is_empty() {
+                search.pages = pages.observe(Self::follow_pages, cx);
+            }
+            pages.find(&criteria, is_new, cx);
+        }
+        self.show_found(cx);
+    }
+
+    fn follow_pages(&mut self, cx: &mut Context<Self>) {
+        if self.drawn == View::Preview && self.pages.as_ref().is_some_and(|pages| pages.is_search_outdated(cx)) {
+            self.find(false, cx);
+        }
+    }
+
+    fn step(&mut self, is_back: bool, cx: &mut Context<Self>) {
+        let Some(search) = &mut self.search else { return };
+        if !std::mem::replace(&mut search.is_open, true) {
+            self.find(true, cx);
+        } else if let Some(rows) = &mut search.rows {
+            if is_back { rows.matcher.next_back() } else { rows.matcher.next() };
+            self.show_found_row();
+        } else if let Some(editor) = self.shown_editor() {
+            editor.update(cx, |editor, cx| editor.step(is_back, cx));
+        } else if let Some(pages) = &mut self.pages {
+            pages.step(is_back, cx);
+        }
+        self.show_found(cx);
+    }
+
+    /// Tells the bar how the search went.
+    fn show_found(&self, cx: &mut Context<Self>) {
+        let Some(search) = self.search.as_ref().filter(|search| search.is_open) else { return };
+        let editor: Option<&Entity<FileEditor>> = self.shown_editor();
+        let found: Found = match (&search.rows, editor) {
+            (Some(rows), _) => Found::of(&rows.matcher),
+            (None, Some(editor)) => Found::of(editor.read(cx).matcher(cx)),
+            (None, None) => self.pages.as_ref().and_then(Pages::matcher).map(Found::of).unwrap_or_default(),
+        };
+        let can_replace: bool = editor.is_some();
+        search.bar.update(cx, |bar, cx| bar.show(found, can_replace, cx));
+        cx.notify();
+    }
+
+    /// Scrolls to the current match, if it is out of sight.
+    fn show_found_row(&mut self) {
+        let Some((row, _, place)) = self.search.as_ref().and_then(|search| search.rows.as_ref()?.current()) else { return };
+        if !rows_on_screen(&self.scroll).contains(&row) {
+            self.scroll.scroll_to_item(row, ScrollStrategy::Center);
+        }
+        let width: Pixels = self.scroll.0.borrow().base_handle.bounds().size.width;
+        let is_diff: bool = matches!(self.document, Document::Diff { .. });
+        let side: Pixels = if is_diff { width / 2. } else { width } - MATCH_ROOM;
+        let left: Pixels = px(place as f32 * CHARACTER_WIDTH);
+        if left < self.horizontal || left > self.horizontal + side {
+            self.horizontal = (left - side / 2.).max(px(0.));
+        }
+    }
+
+    fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let keystroke: &gpui::Keystroke = &event.keystroke;
+        let is_searching: bool = self.search.as_ref().is_some_and(|search| search.is_open);
+        match keystroke.key.as_str() {
+            "escape" if is_searching => self.close_search(window, cx),
+            "f3" if self.search.is_some() && self.has_text() => self.step(keystroke.modifiers.shift, cx),
+            "r" if keystroke.modifiers.secondary(cx) && self.shown_editor().is_some() => drop(self.search(true, window, cx)),
+            _ => return,
+        }
+        cx.stop_propagation();
     }
 
     /// A row found from elsewhere stands out until the next click.
@@ -495,8 +679,8 @@ impl DiffPanel {
 
     /// Shows a line of the working tree, counted from zero, or the ones deleted before it.
     pub fn go_to_line(&mut self, line: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if self.view != View::Source {
-            self.set_view(View::Source, cx);
+        if self.view != View::Editor {
+            self.set_view(View::Editor, cx);
             self.loaded = None;
         }
         if let Some(editor) = &self.editor {
@@ -543,7 +727,10 @@ impl DiffPanel {
                     Middle::Column(Some(Boxes { is_included, block }))
                 }
             };
-            rows.push(LineRow::new(halves, look, middle, self.horizontal).selected(self.selected == Some(index)));
+            let found: Option<&FoundRows> = self.search.as_ref().and_then(|search| search.rows.as_ref());
+            let marks: Vec<Mark> = found.map_or_else(Vec::new, |rows| rows.marks_of(index));
+            let row: LineRow = LineRow::new(halves, look, middle, self.horizontal);
+            rows.push(row.selected(self.selected == Some(index)).marked(marks));
         }
         self.shaper = shaper;
         rows
@@ -618,20 +805,14 @@ impl DiffPanel {
     /// Choice of the view, over the corner of the content.
     fn render_selector(&self, cx: &mut Context<Self>) -> Option<Div> {
         if !self.has_views() { return None; }
-        let (glyph, name): (&str, &str) = match is_markdown(self.document.path()) {
-            true => ("book-open-text", "Page"),
-            false => ("image", "Image"),
-        };
-        let choices: [(View, &str, &str); 3] =
-            [(View::Source, "code-xml", "Code"), (View::Split, "columns-2", "Side by side"), (View::Rendered, glyph, name)];
         // a diff already has two sides
         let is_file: bool = matches!(self.document, Document::File { .. });
         let bars: Pixels = match &self.editor {
-            Some(editor) if self.drawn == View::Source => editor.read(cx).bars_height(),
-            None if self.drawn == View::Source && self.not_editable.is_some() => TOOLBAR_HEIGHT,
+            Some(editor) if self.drawn == View::Editor => editor.read(cx).bars_height(),
+            None if self.drawn == View::Editor && self.not_editable.is_some() => TOOLBAR_HEIGHT,
             _ => px(0.),
         };
-        let choices = choices.into_iter().filter(|(view, _, _)| is_file || *view != View::Split);
+        let choices = View::CHOICES.into_iter().filter(|(view, _, _)| is_file || *view != View::Split);
         Some(
             div()
                 .absolute()
@@ -657,10 +838,10 @@ impl DiffPanel {
                         .w(px(30.))
                         .h(px(22.))
                         .rounded(px(5.))
-                        .when(is_on, |choice| choice.bg(rgb(SELECTION)))
+                        .when(is_on, |choice| choice.bg(rgb(CONTROL_ACTIVE)))
                         .when(!is_on, |choice| choice.hover(|style| style.bg(rgb(CONTROL_HOVER))))
                         .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
-                        .child(icon(glyph, px(15.), rgb(if is_on { TEXT } else { TEXT_DIM })))
+                        .child(icon(glyph, px(16.), rgb(if is_on { TEXT } else { TEXT_DIM })))
                         .on_click(cx.listener(move |this, _, _, cx| this.set_view(view, cx)))
                 })),
         )
@@ -739,7 +920,7 @@ impl DiffPanel {
         if let (Some(editor), None) = (&self.editor, &self.loaded) { return editor.clone().into_any_element(); }
         let reason: Option<Div> = self.not_editable.map(|reason| strip(reason.0).text_color(rgb(TEXT_DIM)));
         let count: usize = self.loaded.as_ref().map_or(0, |loaded| loaded.diff.rows.len());
-        let notice: Option<&'static str> = self.loaded.as_ref().and_then(|loaded| loaded.diff.notice);
+        let notice: Option<String> = self.loaded.as_ref().and_then(|loaded| loaded.notice.clone());
         let tools: Option<Div> = matches!(self.document, Document::Diff { .. }).then(|| self.render_tools(cx));
         div()
             .flex()
@@ -870,7 +1051,32 @@ fn read(workdir: &Path, document: &Document, has_head: bool) -> Result<Loaded> {
         .max()
         .unwrap_or_default();
     let keys: Vec<RowKey> = diff.rows.iter().filter_map(|row| row.key).collect();
-    Ok(Loaded { diff, keys, widest, comments })
+    let has_weight: bool = diff.notice.is_some_and(|notice| notice == diff::BINARY || notice == diff::TOO_LARGE);
+    let weights: Option<String> = has_weight.then(|| weights(workdir, document).ok()).flatten();
+    let notice: Option<String> = diff.notice.map(|notice| match weights {
+        Some(weights) => format!("{notice}, {weights}"),
+        None => notice.to_owned(),
+    });
+    Ok(Loaded { diff, keys, widest, comments, notice })
+}
+
+/// Size of a file, before and after a change if there is one.
+fn weights(workdir: &Path, document: &Document) -> Result<String> {
+    let versions: [Option<Version>; 2] = match document {
+        Document::Diff { source, change } => contents::versions(workdir, source, change)?,
+        Document::File { path } => [None, Version::on_disk(workdir, path)],
+    };
+    let weights: Vec<String> =
+        versions.iter().flatten().map(|version| version.weight(workdir).map(weight)).collect::<Result<_>>()?;
+    Ok(weights.join(" → "))
+}
+
+/// Whole rows on screen.
+fn rows_on_screen(scroll: &UniformListScrollHandle) -> Range<usize> {
+    let list: &gpui::ScrollHandle = &scroll.0.borrow().base_handle;
+    let row_at = |height: Pixels| (height.max(px(0.)) / LINE_HEIGHT) as usize;
+    let top: Pixels = -list.offset().y;
+    row_at(top + LINE_HEIGHT - px(1.))..row_at(top + list.bounds().size.height)
 }
 
 impl Loaded {
@@ -901,11 +1107,19 @@ impl Focusable for DiffPanel {
 
 impl Render for DiffPanel {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let view: Div = div().relative().size_full().track_focus(&self.focus);
+        let bar: Option<Entity<SearchBar>> =
+            self.search.as_ref().filter(|search| search.is_open && self.has_text()).map(|search| search.bar.clone());
+        let view: Div = div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::on_key))
+            .children(bar);
         if let Some(error) = &self.error { return view.child(empty_state(error.clone())); }
         let content: AnyElement = match self.drawn {
-            View::Source => self.render_text(cx),
-            View::Rendered => self.render_visual(cx),
+            View::Editor => self.render_text(cx),
+            View::Preview => self.render_visual(cx),
             View::Split => {
                 let (text, visual): (AnyElement, AnyElement) = (self.render_text(cx), self.render_visual(cx));
                 let side = || resizable_panel().size_range(MIN_SIDE_WIDTH..Pixels::MAX);
@@ -915,6 +1129,6 @@ impl Render for DiffPanel {
                     .into_any_element()
             }
         };
-        view.child(content).children(self.render_selector(cx))
+        view.child(div().relative().flex_1().min_h_0().child(content).children(self.render_selector(cx)))
     }
 }

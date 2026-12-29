@@ -1,6 +1,7 @@
 use super::diff_panel::DiffPanel;
+use super::drops::{self, Answer};
 use super::file_menu::file_menu;
-use super::files_panel::moved;
+use super::files_panel::{MAX_OPENED, moved};
 use super::init_dialog::InitDialog;
 use super::layout::is_simple;
 use super::model::{Document, RepoModel};
@@ -8,14 +9,16 @@ use super::tab_strip::{Behavior, TabStrip, move_item};
 use super::theme::*;
 use super::widgets::{button, close_button, dragged_label, file_icon, icon, toolbar};
 use gpui::{
-    AnyElement, App, AppContext as _, ClickEvent, Context, Entity, InteractiveElement as _, IntoElement, MouseButton,
+    AnyElement, App, AppContext as _, ClickEvent, Context, DragMoveEvent, Entity, ExternalPaths, InteractiveElement as _, IntoElement, MouseButton,
     ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px, rgb,
 };
 use gpui_component::Disableable as _;
 use gpui_component::button::ButtonVariants as _;
 use gpui_component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
 use gpui_component::tooltip::Tooltip;
+use mx_git_viewer::filesystem;
 use mx_git_viewer::git::diff::DiffSource;
+use std::path::PathBuf;
 
 /// Position of the tab being moved.
 #[derive(Clone, Copy)]
@@ -139,8 +142,8 @@ impl ViewerPanel {
     }
 
     /// Looks for some words in the file on screen. Returns whether it can.
-    pub fn search(&self, cx: &mut Context<Self>) -> bool {
-        self.tabs.get(self.active).is_some_and(|tab| tab.update(cx, |tab, cx| tab.search(cx)))
+    pub fn search(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.tabs.get(self.active).is_some_and(|tab| tab.update(cx, |tab, cx| tab.search(false, window, cx)))
     }
 
     pub fn close_active(&mut self, cx: &mut Context<Self>) {
@@ -345,7 +348,23 @@ fn render_empty(is_simple: bool) -> gpui::Div {
 
 impl Render for ViewerPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let view: gpui::Div = div().flex().flex_col().size_full();
+        let view: gpui::Div = div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .on_drag_move(|event: &DragMoveEvent<ExternalPaths>, _, cx| {
+                if !event.bounds.contains(&event.event.position) { return; }
+                drops::answer(match event.drag(cx).paths().iter().any(|path| path.is_file()) {
+                    true => Answer::Open,
+                    false => Answer::Refused("Only files open here. Drop folders on the list of files.".into()),
+                });
+            })
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
+                let workdir: PathBuf = this.model.read(cx).workdir.clone();
+                for path in paths.paths().iter().filter(|path| path.is_file()).take(MAX_OPENED) {
+                    this.open(Document::File { path: filesystem::path_in(&workdir, path) }, window, cx);
+                }
+            }));
         let Some(active) = self.tabs.get(self.active).cloned() else {
             return view.child(match self.model.read(cx).is_repository() {
                 true => render_empty(is_simple(cx)),

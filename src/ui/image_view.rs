@@ -1,5 +1,5 @@
 use super::theme::*;
-use super::widgets::empty_state;
+use super::widgets::{empty_state, weight};
 use anyhow::Result;
 use gpui::{
     App, Bounds, Corners, Div, IntoElement, ParentElement as _, Pixels, Point, RenderImage, Size, Styled as _, SvgRenderer, SvgSize,
@@ -184,12 +184,7 @@ impl Picture {
     }
 
     fn description(&self) -> String {
-        let weight: String = match self.weight {
-            weight if weight < 1_000 => format!("{weight} B"),
-            weight if weight < 1_000_000 => format!("{:.1} KB", weight as f64 / 1e3),
-            weight => format!("{:.1} MB", weight as f64 / 1e6),
-        };
-        format!("{} × {}, {weight}", self.width, self.height)
+        format!("{} × {}, {}", self.width, self.height, weight(self.weight as u64))
     }
 
     /// Smallest copy that still has a pixel for each one of the screen.

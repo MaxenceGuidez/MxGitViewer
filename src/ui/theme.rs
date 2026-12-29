@@ -40,6 +40,10 @@ pub const DIFF_REMOVED_WORD: u32 = 0x6b3338;
 pub const DIFF_CHANGED_WORD: u32 = 0x2f5187;
 pub const DIFF_EMPTY: u32 = 0x1f2023;
 
+/// Behind what a search finds, the same as in the editor of the library.
+pub const FOUND: u32 = 0x525865;
+pub const FOUND_CURRENT: u32 = 0x2e4d89;
+
 pub const UI_FONT: &str = "Inter";
 pub const MONO_FONT: &str = "JetBrains Mono";
 pub const FONT_SIZE: Pixels = px(13.);

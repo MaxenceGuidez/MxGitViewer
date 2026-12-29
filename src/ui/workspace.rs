@@ -1,5 +1,6 @@
 use super::branch_picker::BranchPicker;
 use super::clone_dialog::CloneDialog;
+use super::drops::{self, Answer};
 use super::git_updates::GitUpdates;
 use super::init_dialog::InitDialog;
 use super::layout::{SharedLayout, appearance, chosen_layout, is_simple, update_appearance, update_layout};
@@ -11,7 +12,8 @@ use super::theme::*;
 use super::widgets::{button, close_button, dragged_label, icon, icon_button, menu_button, notify};
 use anyhow::Result;
 use gpui::{
-    AnyElement, App, AppContext as _, ClickEvent, Context, DismissEvent, Div, Entity, Focusable as _, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
+    AnyElement, App, AppContext as _, ClickEvent, Context, DismissEvent, Div, DragMoveEvent, Entity, ExternalPaths,
+    Focusable as _, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
     PathPromptOptions, Render, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Subscription, Task,
     Window, WindowBounds, div, prelude::FluentBuilder as _, px, rgb,
 };
@@ -614,6 +616,18 @@ impl Workspace {
             .items_center()
             .justify_center()
             .gap(px(18.))
+            .on_drag_move(|event: &DragMoveEvent<ExternalPaths>, _, cx| {
+                if !event.bounds.contains(&event.event.position) { return; }
+                drops::answer(match event.drag(cx).paths().iter().any(|path| path.is_dir()) {
+                    true => Answer::Open,
+                    false => Answer::Refused("Only a folder can be opened here".into()),
+                });
+            })
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
+                for path in paths.paths().iter().filter(|path| path.is_dir()) {
+                    this.open(path, window, cx);
+                }
+            }))
             .child(div().text_size(px(22.)).font_weight(gpui::FontWeight::SEMIBOLD).child("MxGitViewer"))
             .child(
                 div()
@@ -702,11 +716,6 @@ impl Render for Workspace {
             .font_family(UI_FONT)
             .text_size(FONT_SIZE)
             .text_color(rgb(TEXT))
-            .on_drop(cx.listener(|this, paths: &gpui::ExternalPaths, window, cx| {
-                for path in paths.paths() {
-                    this.open(path, window, cx);
-                }
-            }))
             .child(
                 TitleBar::new().h(TITLE_BAR_HEIGHT).bg(rgb(WINDOW)).child(bar),
             )

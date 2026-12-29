@@ -44,6 +44,11 @@ pub fn toggle_button(id: impl Into<ElementId>, name: &str, tooltip: impl Into<Sh
     icon_button(id, name, tooltip, true).when(is_on, |button| button.bg(rgb(SELECTION)))
 }
 
+/// Option at the end of a field.
+pub fn field_toggle(id: &'static str, name: &str, tooltip: &'static str, is_on: bool) -> Stateful<Div> {
+    toggle_button(id, name, tooltip, is_on).size(px(22.)).rounded(px(4.))
+}
+
 /// Text button. Color it with a variant such as `primary` or `outline`.
 pub fn button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Button {
     let label: SharedString = label.into();
@@ -65,6 +70,16 @@ pub fn field(state: &Entity<InputState>) -> Input {
 
 pub fn search_field(state: &Entity<InputState>) -> Input {
     field(state).cleanable(true).prefix(icon("search", px(14.), rgb(TEXT_DIM)))
+}
+
+/// Size of a file, in the units of the Explorer.
+pub fn weight(bytes: u64) -> String {
+    match bytes {
+        0..1_000 => format!("{bytes} B"),
+        1_000..1_000_000 => format!("{:.1} KB", bytes as f64 / 1e3),
+        1_000_000..1_000_000_000 => format!("{:.1} MB", bytes as f64 / 1e6),
+        _ => format!("{:.1} GB", bytes as f64 / 1e9),
+    }
 }
 
 /// Copies a text and says so. `what` starts the sentence, "Path" for "Path copied".
@@ -139,12 +154,20 @@ pub fn closes_from_title_bar() -> impl IntoElement {
 
 /// Message at the corner of the window, with a cross as large as the one of dialogs.
 pub fn notify(message: impl Into<SharedString>, is_error: bool, window: &mut Window, cx: &mut App) {
-    let message: SharedString = message.into();
-    let (glyph, color): (&str, u32) = if is_error { ("circle-x", RED) } else { ("info", LINK) };
+    let (glyph, color): (&'static str, u32) = if is_error { ("circle-x", RED) } else { ("info", LINK) };
+    show_notice(message.into(), glyph, color, is_error, window, cx);
+}
+
+/// Tells why something cannot be done. Nothing went wrong, so the message leaves by itself.
+pub fn refuse(reason: impl Into<SharedString>, window: &mut Window, cx: &mut App) {
+    show_notice(reason.into(), "ban", RED, false, window, cx);
+}
+
+fn show_notice(message: SharedString, glyph: &'static str, color: u32, is_kept: bool, window: &mut Window, cx: &mut App) {
     // drawn as a whole here, so that a middle click closes it from anywhere
     let notification: Notification = Notification::new()
         .closable(false)
-        .autohide(!is_error)
+        .autohide(!is_kept)
         .p(px(0.))
         .content(move |_, _, cx| {
             div()
@@ -285,7 +308,8 @@ fn badge(label: &'static str, background: u32, color: u32) -> AnyElement {
 /// Icon telling the file type apart at a glance.
 pub fn file_icon(name: &str) -> AnyElement {
     let extension: String = name.rsplit_once('.').map(|(_, extension)| extension.to_lowercase()).unwrap_or_default();
-    let glyph = |name: &str, color: u32| icon(name, px(15.), rgb(color)).into_any_element();
+    // as wide as a badge, so that names line up
+    let glyph = |name: &str, color: u32| icon(name, px(16.), rgb(color)).into_any_element();
     match extension.as_str() {
         "ts" | "mts" | "cts" => badge("TS", 0x2f7fd1, 0xffffff),
         "js" | "mjs" | "cjs" => badge("JS", 0xe5c84b, 0x26282c),
@@ -335,6 +359,7 @@ pub fn path_menus(
     let names: String =
         join(files.iter().filter_map(|file| Some(file.file_name()?.to_string_lossy().into_owned())).collect());
     let absolutes: String = join(files.iter().map(|file| file.to_string_lossy().into_owned()).collect());
+    let has_relatives: bool = !paths.iter().any(|path| Path::new(path).is_absolute());
     let relatives: String = join(paths.iter().map(|path| path.trim_end_matches('/').to_owned()).collect());
     menu.submenu("Open in…", window, cx, move |menu, _, _| {
         let (shown, entered): (PathBuf, PathBuf) = (first.clone(), first.clone());
@@ -348,7 +373,7 @@ pub fn path_menus(
         };
         menu.item(entry("Name", &names))
             .item(entry("Absolute path", &absolutes))
-            .item(entry("Relative path", &relatives))
+            .when(has_relatives, |menu| menu.item(entry("Relative path", &relatives)))
     })
 }
 

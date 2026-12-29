@@ -6,10 +6,10 @@ use super::model::{Document, ModelEvent, RepoModel};
 use super::prompt::{self, Prompt};
 use super::theme::*;
 use super::time;
-use super::widgets::{close_button, copy, empty_state, icon, icon_button, menu_button, search_field, separator, toggle_button, toolbar};
+use super::widgets::{close_button, copy, empty_state, field_toggle, icon, icon_button, menu_button, search_field, separator, toggle_button, toolbar};
 use gpui::{
     AnyElement, App, AppContext as _, Context, Div, Entity, FocusHandle, Focusable, InteractiveElement as _, IntoElement,
-    KeyDownEvent, MouseButton, MouseDownEvent, ParentElement as _, Render, ScrollStrategy, SharedString, Stateful,
+    KeyDownEvent, MouseButton, MouseDownEvent, ParentElement as _, Render, ScrollStrategy, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, UniformListScrollHandle, Window, div,
     prelude::FluentBuilder as _, px, rgb, uniform_list,
 };
@@ -311,10 +311,6 @@ impl LogPanel {
         })
     }
 
-    fn toggle(&self, id: &'static str, glyph: &str, tooltip: &'static str, is_on: bool) -> Stateful<Div> {
-        toggle_button(id, glyph, tooltip, is_on).size(px(22.)).rounded(px(4.))
-    }
-
     fn render_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let filter: Filter = self.model.read(cx).filter.clone();
         let has_selection: bool = self.model.read(cx).selected.is_some();
@@ -356,12 +352,12 @@ impl LogPanel {
                                 // as far from the side as from the top and bottom of the field
                                 .mr(px(-10.))
                                 .children(is_shown(filter.regex).then(|| {
-                                    self.toggle("regex", "regex", "Regular expression", filter.regex).on_click(cx.listener(
+                                    field_toggle("regex", "regex", "Regular expression", filter.regex).on_click(cx.listener(
                                         |this, _, _, cx| this.update_filter(cx, |filter| filter.regex = !filter.regex),
                                     ))
                                 }))
                                 .children(is_shown(filter.match_case).then(|| {
-                                    self.toggle("case", "case-sensitive", "Match case", filter.match_case).on_click(
+                                    field_toggle("case", "case-sensitive", "Match case", filter.match_case).on_click(
                                         cx.listener(|this, _, _, cx| {
                                             this.update_filter(cx, |filter| filter.match_case = !filter.match_case);
                                         }),

@@ -10,6 +10,7 @@ use gpui::{
 };
 use gpui_component::Sizable as _;
 use gpui_component::spinner::Spinner;
+use std::path::Path;
 use std::time::Duration;
 
 /// What ends before this is not worth telling.
@@ -84,11 +85,12 @@ impl StatusBar {
         }
     }
 
-    /// Path of the file on screen, from the root of the repository.
+    /// Path of the file on screen, from the root of the repository if it is there.
     fn render_path(&self, cx: &App) -> Option<AnyElement> {
         let path: String = self.viewer.read(cx).path(cx)?;
-        let root: String = self.model.read(cx).name.to_string();
-        let parts: Vec<String> = std::iter::once(root).chain(path.split('/').map(str::to_owned)).collect();
+        let is_outside: bool = Path::new(&path).is_absolute();
+        let root: Option<String> = (!is_outside).then(|| self.model.read(cx).name.to_string());
+        let parts: Vec<String> = root.into_iter().chain(path.split('/').map(str::to_owned)).collect();
         let last: usize = parts.len() - 1;
         Some(
             div()

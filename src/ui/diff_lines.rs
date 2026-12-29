@@ -2,12 +2,14 @@
 //! than their text, on every frame of a scroll.
 
 use super::highlight::{Highlighter, Spans, Syntax};
+use super::search_bar::Criteria;
 use super::theme::*;
 use gpui::{
     App, BorderStyle, Bounds, ContentMask, Element, ElementId, GlobalElementId, HighlightStyle, Hsla, InspectorElementId,
     LayoutId, Pixels, Point, Rgba, ShapedLine, SharedString, Style, TextAlign, TextRun, TextStyle, TransformationMatrix,
     Window, combine_highlights, fill, point, px, quad, relative, rgb, rgba, size, transparent_black,
 };
+use gpui_base::input::{Rope, SearchMatcher};
 use mx_git_viewer::git::diff::{DiffRow, FileDiff, Line, RowKind};
 use rustc_hash::FxHashMap;
 use std::ops::Range;
@@ -247,6 +249,74 @@ impl Middle {
     }
 }
 
+/// Part of a line that the search found.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Mark {
+    /// None on both sides, which have the same text.
+    pub side: Option<usize>,
+    pub range: Range<usize>,
+    pub is_current: bool,
+}
+
+/// Search in the lines of a diff, or of a file that cannot be edited.
+pub struct FoundRows {
+    pub matcher: SearchMatcher,
+    text: Rope,
+    /// Place in the text, row and side of every line. Lines that are the same on both sides count once.
+    lines: Vec<(usize, usize, Option<usize>)>,
+}
+
+impl FoundRows {
+    pub fn new(diff: &FileDiff) -> Self {
+        let mut text: String = String::new();
+        let mut lines: Vec<(usize, usize, Option<usize>)> = Vec::new();
+        for (index, row) in diff.rows.iter().enumerate() {
+            let is_same: bool = row.kind == RowKind::Context;
+            let sides: [Option<&Line>; 2] = [row.left.as_ref().filter(|_| !is_same), row.right.as_ref()];
+            for (side, line) in sides.into_iter().enumerate() {
+                let Some(line) = line else { continue };
+                lines.push((text.len(), index, (!is_same).then_some(side)));
+                text.push_str(diff.text(line));
+                text.push('\n');
+            }
+        }
+        Self { matcher: SearchMatcher::new(), text: Rope::from(text.as_str()), lines }
+    }
+
+    pub fn find(&mut self, criteria: &Criteria) {
+        criteria.find(&mut self.matcher, &self.text);
+    }
+
+    /// Starts from a row.
+    pub fn start_at(&mut self, row: usize) {
+        let line: usize = self.lines.partition_point(|(_, index, _)| *index < row);
+        self.matcher.update_cursor_by_offset(self.lines.get(line).map_or(0, |(start, ..)| *start));
+    }
+
+    /// Row of the current match, and where it is in its line.
+    pub fn current(&self) -> Option<(usize, Option<usize>, usize)> {
+        let start: usize = self.matcher.matched_ranges().get(self.matcher.current()?)?.start;
+        let (from, row, side) = self.lines[self.lines.partition_point(|(from, ..)| *from <= start) - 1];
+        Some((row, side, start - from))
+    }
+
+    pub fn marks_of(&self, row: usize) -> Vec<Mark> {
+        let ranges = self.matcher.matched_ranges();
+        let first: usize = self.lines.partition_point(|(_, index, _)| *index < row);
+        let mut marks: Vec<Mark> = Vec::new();
+        for (index, &(start, _, side)) in self.lines.iter().enumerate().skip(first).take_while(|(_, line)| line.1 == row) {
+            let end: usize = self.lines.get(index + 1).map_or(self.text.len(), |line| line.0) - 1;
+            let from: usize = ranges.partition_point(|range| range.end <= start);
+            marks.extend(ranges.iter().enumerate().skip(from).take_while(|(_, range)| range.start < end).map(|(rank, range)| Mark {
+                side,
+                range: range.start.max(start) - start..range.end.min(end) - start,
+                is_current: self.matcher.current() == Some(rank),
+            }));
+        }
+        marks
+    }
+}
+
 /// Row of the list.
 pub struct LineRow {
     halves: Halves,
@@ -255,15 +325,20 @@ pub struct LineRow {
     /// How far the text is scrolled to the right.
     horizontal: Pixels,
     is_selected: bool,
+    marks: Vec<Mark>,
 }
 
 impl LineRow {
     pub fn new(halves: Halves, look: RowLook, middle: Middle, horizontal: Pixels) -> Self {
-        Self { halves, look, middle, horizontal, is_selected: false }
+        Self { halves, look, middle, horizontal, is_selected: false, marks: Vec::new() }
     }
 
     pub fn selected(self, is_selected: bool) -> Self {
         Self { is_selected, ..self }
+    }
+
+    pub fn marked(self, marks: Vec<Mark>) -> Self {
+        Self { marks, ..self }
     }
 
     /// Middle column of a row on screen.
@@ -285,6 +360,16 @@ impl LineRow {
         let origin: Point<Pixels> = clip.origin - point(self.horizontal, px(0.));
         window.with_content_mask(Some(ContentMask { bounds: clip }), |window| {
             let _ = text.paint_background(origin, LINE_HEIGHT, TextAlign::Left, None, window, cx);
+            for mark in self.marks.iter().filter(|mark| mark.side.is_none_or(|marked| marked == side)) {
+                let (left, right): (Pixels, Pixels) = (text.x_for_index(mark.range.start), text.x_for_index(mark.range.end));
+                let bounds: Bounds<Pixels> = Bounds::new(origin + point(left, px(0.)), size(right - left, LINE_HEIGHT));
+                if !mark.is_current {
+                    window.paint_quad(fill(bounds, rgb(FOUND)));
+                    continue;
+                }
+                // the rows and the words that changed are blue too
+                window.paint_quad(quad(bounds, px(2.), rgb(FOUND_CURRENT), px(1.), rgb(LINK), BorderStyle::Solid));
+            }
             let _ = text.paint(origin, LINE_HEIGHT, TextAlign::Left, None, window, cx);
         });
     }

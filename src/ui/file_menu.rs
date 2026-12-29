@@ -25,6 +25,8 @@ pub fn file_menu(
 ) -> PopupMenu {
     let state: &RepoModel = model.read(cx);
     let workdir: PathBuf = state.workdir.clone();
+    // opened from somewhere else, so it only is a tab
+    if shown.is_some_and(Document::is_outside) { return path_menus(menu, workdir, vec![path.to_owned()], window, cx); }
     let is_folder: bool = path.is_empty() || path.ends_with('/');
     let is_root: bool = path.is_empty();
     let is_on_disk: bool = workdir.join(path).exists();
@@ -66,14 +68,7 @@ pub fn file_menu(
         let (made, directory): (Entity<RepoModel>, String) = (model.clone(), directory_of(path).to_owned());
         if is_folder {
             menu = menu
-                .submenu("New…", window, cx, move |menu, _, _| {
-                    let entry = |label: &'static str, is_folder: bool| {
-                        let (model, directory): (Entity<RepoModel>, String) = (made.clone(), directory.clone());
-                        PopupMenuItem::new(label)
-                            .on_click(move |_, window, cx| ask_new(&model, &directory, is_folder, window, cx))
-                    };
-                    menu.item(entry("File", false)).item(entry("Folder", true))
-                })
+                .submenu("New…", window, cx, move |menu, _, _| new_entries(menu, &made, &directory))
                 .separator();
         }
         menu = menu
@@ -91,6 +86,15 @@ pub fn file_menu(
             .separator();
     }
     path_menus(menu, workdir, vec![path.to_owned()], window, cx)
+}
+
+/// What can be made in a folder.
+pub fn new_entries(menu: PopupMenu, model: &Entity<RepoModel>, directory: &str) -> PopupMenu {
+    let entry = |label: &'static str, is_folder: bool| {
+        let (model, directory): (Entity<RepoModel>, String) = (model.clone(), directory.to_owned());
+        PopupMenuItem::new(label).on_click(move |_, window, cx| ask_new(&model, &directory, is_folder, window, cx))
+    };
+    menu.item(entry("File", false)).item(entry("Folder", true))
 }
 
 /// Folder that a new file goes into, next to a file or inside of a folder.
@@ -119,7 +123,7 @@ pub fn paste(model: &Entity<RepoModel>, path: &str, cx: &mut App) {
 /// Icon that a name being typed gives.
 fn icon_of(is_folder: bool) -> fn(&str) -> AnyElement {
     match is_folder {
-        true => |_| icon("folder", px(15.), rgb(FOLDER)).into_any_element(),
+        true => |_| icon("folder", px(16.), rgb(FOLDER)).into_any_element(),
         false => |name| file_icon(name.rsplit(['/', '\\']).next().unwrap_or_default()),
     }
 }

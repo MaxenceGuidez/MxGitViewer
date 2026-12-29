@@ -1,15 +1,19 @@
 use super::highlight::{Highlighter, Spans, Syntax};
 use super::image_view;
 use super::model::{Document, ModelEvent, RepoModel};
+use super::search_bar::Criteria;
 use super::theme::*;
 use super::widgets::empty_state;
 use anyhow::{Context as _, Result, ensure};
 use gpui::{
     AnyElement, App, AppContext as _, ClickEvent, Context, Div, Entity, ImageCacheError, ImageSource, InteractiveElement as _,
     IntoElement, ListOffset, ParentElement as _, Pixels, RenderImage, ScrollEvent, SharedString, SharedUri, StyleRefinement, Styled as _,
-    WeakEntity, Window, canvas, div, px, rgb,
+    Subscription, WeakEntity, Window, canvas, div, px, rgb,
 };
-use gpui_base::text::{CaretAffinity, CodeBlock, MarkdownExtensions, MarkdownNode, markdown_ast::Node};
+use gpui_base::input::{Rope, SearchMatcher};
+use gpui_base::text::{
+    CaretAffinity, CodeBlock, MarkdownExtensions, MarkdownNode, RangeHighlight, RenderedText, markdown_ast::Node,
+};
 use gpui_base::{TextView, TextViewState, TextViewStyle};
 use mx_git_viewer::git::ObjectId;
 use mx_git_viewer::git::contents::{self, Version};
@@ -26,6 +30,8 @@ const PAGE_FONT_SIZE: Pixels = px(15.);
 /// Longer lines are hard to follow.
 const PAGE_WIDTH: Pixels = px(860.);
 const MIN_MARGIN: Pixels = px(28.);
+/// Matches that are colored on each side of the current one: a page can have thousands.
+const COLORED_MATCHES: usize = 1000;
 
 /// Same room under the last line as in the source.
 const END_GAP: Pixels = px(100.);
@@ -212,6 +218,16 @@ struct Page {
     pictures: Pictures,
 }
 
+/// Search in the pages, as in one text where the version before comes first.
+#[derive(Default)]
+struct FoundText {
+    matcher: SearchMatcher,
+    /// What was searched. Pages are parsed again when their text changes.
+    texts: [Option<RenderedText>; 2],
+    /// Where the text of the second side starts.
+    split: usize,
+}
+
 /// Formatted versions of a file, before and after a change. A file alone only has the latter.
 pub struct Pages {
     model: Entity<RepoModel>,
@@ -219,6 +235,7 @@ pub struct Pages {
     sides: [Option<Page>; 2],
     is_change: bool,
     follow: Option<Rc<Follow>>,
+    found: Option<FoundText>,
     /// Kept, since another one parses the text again.
     extensions: MarkdownExtensions,
     /// Room of the page, known once it was drawn.
@@ -242,7 +259,7 @@ impl Pages {
                 _ => None,
             })
             .block_renderer("end", |_, _, _| div().h(END_GAP));
-        Self { model, path, sides, is_change, follow: twins.map(Follow::new), extensions, width: px(0.) }
+        Self { model, path, sides, is_change, follow: twins.map(Follow::new), found: None, extensions, width: px(0.) }
     }
 
     /// Takes other versions of the same file, without moving in the pages that go on.
@@ -283,6 +300,96 @@ impl Pages {
             // its place is not known
             reveal(text, offset, cx);
         });
+    }
+
+    fn texts(&self, cx: &App) -> [Option<RenderedText>; 2] {
+        self.sides.each_ref().map(|side| side.as_ref().map(|page| page.text.read(cx).rendered_text()))
+    }
+
+    /// Tells when a page changes, or only moves.
+    pub fn observe<T: 'static>(&self, on_change: fn(&mut T, &mut Context<T>), cx: &mut Context<T>) -> Vec<Subscription> {
+        let sides = self.sides.iter().flatten();
+        sides.map(|page| cx.observe(&page.text, move |view, _, cx| on_change(view, cx))).collect()
+    }
+
+    /// Whether the pages have another text than the one that was searched.
+    pub fn is_search_outdated(&self, cx: &App) -> bool {
+        self.found.as_ref().is_some_and(|found| found.texts != self.texts(cx))
+    }
+
+    /// Looks for something in the pages, from the place on screen when it `is_new`.
+    pub fn find(&mut self, criteria: &Criteria, is_new: bool, cx: &mut App) {
+        let texts: [Option<RenderedText>; 2] = self.texts(cx);
+        let [before, after] = texts.each_ref().map(|text| text.as_ref().map_or("", |text| searchable(text.as_str())));
+        let mut found: FoundText = self.found.take().unwrap_or_default();
+        found.split = before.len() + 1;
+        criteria.find(&mut found.matcher, &Rope::from(format!("{before}\n{after}").as_str()));
+        found.texts = texts;
+        if is_new {
+            let side: usize = self.follow.as_ref().map_or(1, |follow| follow.leader.get());
+            let place: usize = self.sides[side].as_ref().and_then(|page| place_on_screen(page.text.read(cx))).unwrap_or(0);
+            found.matcher.update_cursor_by_offset(place + if side == 1 { found.split } else { 0 });
+        }
+        self.found = Some(found);
+        self.show_found(is_new, cx);
+    }
+
+    pub fn step(&mut self, is_back: bool, cx: &mut App) {
+        let Some(found) = &mut self.found else { return };
+        if is_back { found.matcher.next_back() } else { found.matcher.next() };
+        self.show_found(true, cx);
+    }
+
+    pub fn matcher(&self) -> Option<&SearchMatcher> {
+        self.found.as_ref().map(|found| &found.matcher)
+    }
+
+    pub fn close_search(&mut self, cx: &mut App) {
+        if self.found.take().is_none() { return; }
+        for page in self.sides.iter().flatten() {
+            page.text.update(cx, |text, cx| text.clear_range_highlights(cx));
+        }
+    }
+
+    /// Words selected in a page.
+    pub fn selected_words(&self, cx: &App) -> Option<String> {
+        self.sides.iter().flatten().map(|page| page.text.read(cx).selected_text()).find(|words| !words.is_empty())
+    }
+
+    /// Colors the matches, and scrolls to the current one if asked to.
+    fn show_found(&self, is_revealed: bool, cx: &mut App) {
+        let Some(FoundText { matcher, split, .. }) = &self.found else { return };
+        let (ranges, current): (Rc<Vec<Range<usize>>>, Option<usize>) = (matcher.matched_ranges(), matcher.current());
+        let first: usize = current.unwrap_or(0).saturating_sub(COLORED_MATCHES);
+        for (side, page) in self.sides.iter().enumerate() {
+            let Some(page) = page else { continue };
+            // a pattern can take the end of a side with it
+            let here = |range: &Range<usize>| match side {
+                0 => (range.end < *split).then(|| range.clone()),
+                _ => (range.start >= *split).then(|| range.start - split..range.end - split),
+            };
+            let highlights: Vec<RangeHighlight> = ranges
+                .iter()
+                .enumerate()
+                .skip(first)
+                .take(2 * COLORED_MATCHES)
+                .filter_map(|(index, range)| {
+                    let color: u32 = if current == Some(index) { FOUND_CURRENT } else { FOUND };
+                    Some(RangeHighlight::new(here(range)?, rgb(color)))
+                })
+                .collect();
+            let shown: Option<Range<usize>> =
+                current.filter(|_| is_revealed).and_then(|index| ranges.get(index)).and_then(here);
+            if let (Some(_), Some(follow)) = (&shown, &self.follow) {
+                follow.lead(side, Some(page.text.read(cx).list_state().logical_scroll_top()));
+            }
+            page.text.update(cx, |text, cx| {
+                let _ = text.set_range_highlights(highlights, cx);
+                if let Some(shown) = shown {
+                    let _ = text.reveal_range(shown, cx);
+                }
+            });
+        }
     }
 
     /// Gives back the room that the pictures take on the graphics card.
@@ -462,6 +569,19 @@ impl Page {
             })
         }
     }
+}
+
+/// Text of a page without the mark of its end.
+fn searchable(text: &str) -> &str {
+    text.rfind(END_MARK).map_or(text, |end| &text[..end])
+}
+
+/// Place in the text of what is at the top of a page.
+fn place_on_screen(text: &TextViewState) -> Option<usize> {
+    let hit = text.source_offset_for_point(text.list_state().viewport_bounds().origin)?;
+    let rendered: RenderedText = text.rendered_text();
+    let end: usize = rendered.source().len();
+    rendered.range_for_source(hit.offset().min(end)..end).map(|range| range.start)
 }
 
 /// Text of a page, followed by the room under it.

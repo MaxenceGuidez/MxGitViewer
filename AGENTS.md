@@ -41,6 +41,8 @@ Speed is the main feature: judge every change by its cost at startup, on refresh
   - `viewer_panel.rs`: background of the window, tabs of files and diffs, each one a `DiffPanel`
   - `diff_lines.rs`: paints the lines of a `DiffPanel` and their boxes straight to the window
   - `file_editor.rs`: text of a file, with its marks, its saves and its conflicts, inside a `DiffPanel`
+  - `search_bar.rs`: the only search and replace bar. It only tells what the user wants, the `DiffPanel` searches
+  - `drops.rs`: files dragged from other applications, between Windows and GPUI
   - `outline.rs`: blocks of a text that fold, its indentation guides, and the pair of brackets at the cursor
   - `file_menu.rs`: right-click menu of a file, the same in the files and on the tabs
   - `image_view.rs`: draws pictures, in place of the text of a `DiffPanel`
@@ -70,6 +72,7 @@ Speed is the main feature: judge every change by its cost at startup, on refresh
 - Anything that takes time shows in the status bar, through `RepoModel::activity`, and nowhere else. The simple
   interface has no bar: `StatusBar` draws the activity over the corner of the panels
 - Copy to the clipboard with `widgets::copy`, which tells the user
+- Icons that `gpui-component` does not have are in `assets/icons`, listed in `assets.rs`
 - The `Zone` of a panel's button decides where it opens; a zone shows one panel at a time
 - A hidden panel or tab does no work: it catches up when it is shown
 - `RepoView` keeps what panels drew (`kept`) until they are notified, by the model, the layout or themselves: a panel
@@ -105,9 +108,20 @@ Speed is the main feature: judge every change by its cost at startup, on refresh
 - A folded block never hides what the user goes to: the search and the marks of changes open it
 - `Ctrl+F` searches the history when it has the focus or when nothing else can be searched, the open file otherwise
 - An entry of `file_menu` that cannot apply here is left out; one that cannot apply now is disabled
-- A `DiffPanel` shows its content through `View`: source, split or rendered. The selector floats over the text and moves
-  down with the bars of the editor
+- A `DiffPanel` shows its content through `View`: editor, split or preview, whatever the type of file. The selector
+  floats over the text and moves down with the bars of the editor
 - `ModelEvent::RepositoryChanged` opens the folder again when its `.git` appears or goes away
+- Every text is searched with the same bar and the same matcher. The replace bar only shows over a text that can be
+  edited, and pictures have no bar
+- A file from outside of the repository is a `Document::File` with its whole path: `is_outside` tells. Git, the history
+  and the watcher know nothing about it, so it is read again when its tab or the window comes back
+
+## Drops
+
+- The area under the mouse calls `drops::answer` on every move, which decides the cursor. Without an answer, nothing can
+  be dropped there. Dropping there anyway shows the reason
+- Never tell Windows that files moved: the other application would delete the ones that this one is moving
+- Moves and copies follow the Explorer: files move on their own drive and are copied to another one
 
 ## Partial commits
 

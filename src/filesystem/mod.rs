@@ -84,6 +84,24 @@ pub struct Pasted {
     pub from: Option<String>,
 }
 
+/// Fails with the reason why something cannot go into a folder.
+pub fn check_paste(source: &Path, folder: &Path, is_move: bool) -> Result<()> {
+    let name: String = source.file_name().context("A whole drive cannot go into a folder")?.to_string_lossy().into_owned();
+    ensure!(!is_inside(folder, source), "{name} cannot go into itself");
+    ensure!(!(is_move && source.parent().is_some_and(|parent| is_same(parent, folder))), "{name} already is in this folder");
+    Ok(())
+}
+
+/// Path of a file from the root of the working tree, or its whole path when it is somewhere else.
+pub fn path_in(workdir: &Path, path: &Path) -> String {
+    if path != workdir && is_inside(path, workdir) {
+        let parts: Vec<String> =
+            path.iter().skip(workdir.iter().count()).map(|part| part.to_string_lossy().into_owned()).collect();
+        return parts.join("/");
+    }
+    path.to_string_lossy().replace('\\', "/")
+}
+
 /// Copies files and folders into a directory, or moves them. Nothing there is ever replaced.
 pub fn paste(workdir: &Path, sources: &[PathBuf], directory: &str, is_move: bool) -> Result<Vec<Pasted>> {
     let target: PathBuf = workdir.join(directory);
@@ -214,6 +232,17 @@ mod tests {
         rename(workdir, "one.txt", "two.txt")?;
         assert_eq!(command::run(workdir, &["ls-files"])?.trim(), "two.txt");
         Ok(())
+    }
+
+    #[test]
+    fn dropped_files_are_told_apart() {
+        let root: PathBuf = PathBuf::from("a").join("Repo");
+        assert_eq!(path_in(&root, &PathBuf::from("A").join("repo").join("src").join("B.rs")), "src/B.rs");
+        assert_eq!(path_in(&root, &PathBuf::from("a").join("Repo2").join("b.rs")), "a/Repo2/b.rs");
+        let file: PathBuf = root.join("b.rs");
+        assert!(check_paste(&file, &root, true).is_err() && check_paste(&file, &root, false).is_ok());
+        assert!(check_paste(&root, &root.join("src"), false).is_err());
+        assert!(check_paste(&file, &root.join("src"), true).is_ok());
     }
 
     #[test]

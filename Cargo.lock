@@ -4602,6 +4602,7 @@ dependencies = [
  "mimalloc",
  "notify",
  "quick-xml 0.43.0",
+ "raw-window-handle",
  "re_rav1d",
  "regex",
  "rustc-hash 2.1.5",
@@ -4612,6 +4613,7 @@ dependencies = [
  "tempfile",
  "uuid",
  "windows 0.62.2",
+ "windows-core 0.62.2",
  "windows-sys 0.101.0",
  "winresource",
 ]

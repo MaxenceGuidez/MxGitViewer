@@ -8,6 +8,8 @@ use std::ops::Range;
 use std::path::Path;
 
 const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+pub const BINARY: &str = "Binary file";
+pub const TOO_LARGE: &str = "File is too large to display";
 const MAX_FILE_SIZE: usize = 8 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -259,8 +261,8 @@ fn is_binary(content: &[u8]) -> bool {
 }
 
 fn added_rows(content: &[u8]) -> Result<Vec<RawRow<'_>>, &'static str> {
-    if content.len() > MAX_FILE_SIZE { return Err("File is too large to display"); }
-    if is_binary(content) { return Err("Binary file"); }
+    if content.len() > MAX_FILE_SIZE { return Err(TOO_LARGE); }
+    if is_binary(content) { return Err(BINARY); }
     if content.is_empty() { return Err("File is empty"); }
     Ok(content
         .split_inclusive(|&byte| byte == b'\n')
@@ -276,7 +278,7 @@ fn added_rows(content: &[u8]) -> Result<Vec<RawRow<'_>>, &'static str> {
 
 fn split_rows(output: &[u8]) -> Result<Vec<RawRow<'_>>, &'static str> {
     if output.is_empty() { return Err("Contents are identical"); }
-    if output.len() > 2 * MAX_FILE_SIZE { return Err("File is too large to display"); }
+    if output.len() > 2 * MAX_FILE_SIZE { return Err(TOO_LARGE); }
     let mut rows: Vec<RawRow<'_>> = Vec::new();
     let mut removed: Vec<RawLine<'_>> = Vec::new();
     let mut added: Vec<RawLine<'_>> = Vec::new();
@@ -284,7 +286,7 @@ fn split_rows(output: &[u8]) -> Result<Vec<RawRow<'_>>, &'static str> {
     let mut previous: u8 = 0;
     for raw in output.strip_suffix(b"\n").unwrap_or(output).split(|&byte| byte == b'\n') {
         let Some((old, new)) = numbers.as_mut() else {
-            if raw.starts_with(b"Binary files ") { return Err("Binary file"); }
+            if raw.starts_with(b"Binary files ") { return Err(BINARY); }
             numbers = hunk_start(raw);
             continue;
         };
@@ -470,7 +472,7 @@ mod tests {
     #[test]
     fn reports_binary_files() {
         let diff: FileDiff = display(split_rows(b"diff --git a/i.png b/i.png\nBinary files a/i.png and b/i.png differ\n"));
-        assert_eq!(diff.notice, Some("Binary file"));
+        assert_eq!(diff.notice, Some(BINARY));
     }
 
     #[test]
