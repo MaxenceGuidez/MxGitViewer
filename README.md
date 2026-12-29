@@ -9,8 +9,9 @@ windows, without opening a project in an IDE.
 - Complete history of a file, followed through its renames: right-click its tab or its row, then **Show history**
 - Commit details with changed files, as a tree or a flat list
 - Side-by-side diff with syntax highlighting and word-level changes. The current version is edited right there, the old one
-  is read-only
-- The commit you are on is ringed in the graph. With local changes, a hollow node, **Uncommitted changes**, sits above it
+  is read-only. The arrows take the cursor from a change to the next, on the side where it is
+- The commit you are on is ringed in the graph. With local changes, a hollow node, **Uncommitted changes**, sits above it:
+  right-click it to roll everything back
 - Images of about any format, in files and before and after a change: PNG, JPEG, GIF, WebP, AVIF, JPEG XL, SVG, TIFF, PSD,
   DDS, EXR and more, animated ones included. HEIC and the raw files of cameras use the codecs installed in Windows
 - Markdown files as formatted pages, with their images, their tables and links that open the files they lead to. A
@@ -68,7 +69,6 @@ windows, without opening a project in an IDE.
 | `Ctrl+C`, `Ctrl+X`, `Ctrl+V` | In the files, copy, cut or paste them |
 | `Ctrl+S` | Save the open file now |
 | `Enter` or double click | In the history of a file, open what the commit changed in it |
-| `Ctrl+Enter` | Commit, from the message field |
 | `F5` | Refresh |
 | `Ctrl+W` | Close the open file or diff |
 | `Ctrl+Shift+M` | Switch between the simple and the complete interface |

@@ -304,8 +304,7 @@ impl CommitPanel {
     /// Asks which files to roll back among all of them, starting with some selected.
     fn rollback(&mut self, selected: Vec<FileChange>, window: &mut Window, cx: &mut Context<Self>) {
         let model: Entity<RepoModel> = self.model.clone();
-        let entries: Vec<Entry> =
-            model.read(cx).status.changes.iter().filter(|change| change.kind != ChangeKind::Untracked).map(Entry::from).collect();
+        let entries: Vec<Entry> = tracked(&model.read(cx).status.changes).map(Entry::from).collect();
         if entries.is_empty() { return; }
         FilePicker::new(Files::Listed(entries), "Rollback")
             .message("Local modifications of the selected files are permanently lost. New files are kept as unversioned.")
@@ -573,7 +572,7 @@ impl CommitPanel {
 
     fn render_toolbar(&self, cx: &mut Context<Self>) -> Div {
         let model: &RepoModel = self.model.read(cx);
-        let has_tracked: bool = model.status.changes.iter().any(|change| change.kind != ChangeKind::Untracked);
+        let has_tracked: bool = tracked(&model.status.changes).next().is_some();
         let is_clean: bool = model.has_status && model.status.changes.is_empty();
         let bar: Div = toolbar()
             .child(icon_button("refresh-changes", "refresh-cw", "Refresh", true).on_click(cx.listener(
@@ -669,6 +668,28 @@ fn untracked<'a>(changes: impl Iterator<Item = &'a FileChange>) -> Vec<String> {
 
 fn section_key(list: Option<&Changelist>) -> String {
     list.map_or_else(|| "//unversioned".to_owned(), |list| format!("//{}", list.id))
+}
+
+/// Asks before every local modification is lost.
+pub fn ask_roll_back_all(model: &Entity<RepoModel>, window: &mut Window, cx: &mut App) {
+    let prompt: Prompt = Prompt::new("Roll back every change?", "Rollback")
+        .message(
+            "All files go back to the last commit. Local modifications are permanently lost, staged ones too. \
+             New files are kept as unversioned.",
+        )
+        .danger();
+    let model: Entity<RepoModel> = model.clone();
+    prompt::open(prompt, window, cx, move |_, _, cx| {
+        model.update(cx, |model, cx| {
+            let changes: Vec<FileChange> = tracked(&model.status.changes).cloned().collect();
+            model.execute("Rolling back…", None, move |workdir| roll_back(workdir, &changes), cx).detach();
+        });
+    });
+}
+
+/// Changes that a rollback can undo.
+pub fn tracked(changes: &[FileChange]) -> impl Iterator<Item = &FileChange> {
+    changes.iter().filter(|change| change.kind != ChangeKind::Untracked)
 }
 
 fn roll_back(workdir: &Path, changes: &[FileChange]) -> Result<()> {
@@ -943,12 +964,6 @@ impl Render for CommitPanel {
                     .flex_1()
                     .min_h_0()
                     .font_family(MONO_FONT)
-                    .capture_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
-                        if event.keystroke.key == "enter" && event.keystroke.modifiers.secondary(cx) {
-                            cx.stop_propagation();
-                            this.commit(false, window, cx);
-                        }
-                    }))
                     .child(Textarea::new(&self.message).h(relative(1.)).text_size(FONT_SIZE)),
             )
             .child(

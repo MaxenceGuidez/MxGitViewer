@@ -26,8 +26,8 @@ const COLUMNS: usize = 2;
 enum Page {
     Branches,
     Colors,
-    Files,
     Editor,
+    Files,
     Shortcuts,
 }
 
@@ -208,19 +208,18 @@ const SHORTCUTS: &[Section] = &[
         ],
     },
     Section {
-        title: "Files, changes and history",
+        title: "Files and history",
         topics: &[
             topic(Sample::Keys(&["F2"]), "Rename", "In the files"),
             topic(Sample::Keys(&["Delete"]), "Delete", "In the files. They go to the recycle bin"),
             topic(Sample::Keys(&["Ctrl+C", "Ctrl+X", "Ctrl+V"]), "Copy, cut or paste", "In the files, also from and to the Explorer"),
-            topic(Sample::Keys(&["Ctrl+Enter"]), "Commit", "From the message"),
             topic(Sample::Keys(&["Enter"]), "Open the change", "In the history of a file"),
         ],
     },
 ];
 
 impl Page {
-    const ALL: [Self; 5] = [Self::Branches, Self::Colors, Self::Files, Self::Editor, Self::Shortcuts];
+    const ALL: [Self; 5] = [Self::Branches, Self::Colors, Self::Editor, Self::Files, Self::Shortcuts];
 
     fn name(self) -> &'static str {
         match self {
@@ -457,7 +456,7 @@ impl Render for HelpDialog {
         let content: AnyElement = match self.page {
             _ if found.is_empty() => empty_state("Nothing found").into_any_element(),
             Page::Files => self.render_kinds(cx),
-            page => render_page(page, &query, &self.page_scroll),
+            page => render_page(page, query, &self.page_scroll),
         };
         let entries: Vec<AnyElement> = found
             .into_iter()

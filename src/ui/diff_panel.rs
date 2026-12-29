@@ -133,7 +133,9 @@ pub struct DiffPanel {
 
 impl DiffPanel {
     pub fn new(model: Entity<RepoModel>, document: Document, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let focus: FocusHandle = cx.focus_handle();
         let subscriptions: Vec<Subscription> = vec![
+            cx.on_focus(&focus, window, |this, window, cx| this.focus_diff(window, cx)),
             // nothing watches the folders outside of the repository
             cx.observe_window_activation(window, |this, window, cx| {
                 if this.document.is_outside() && window.is_window_active() {
@@ -169,7 +171,7 @@ impl DiffPanel {
             drawn: view,
             error: None,
             wanted: None,
-            focus: cx.focus_handle(),
+            focus,
             window: window.window_handle(),
             task: None,
             page_task: None,
@@ -403,6 +405,15 @@ impl DiffPanel {
         })
         .detach();
         self.sheet = Some(Sheet::Diff(diff));
+        if self.focus.is_focused(window) {
+            self.focus_diff(window, cx);
+        }
+    }
+
+    /// The focus of the panel belongs to the cursor of its diff, once there is one.
+    fn focus_diff(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(Sheet::Diff(diff)) = self.sheet.as_ref().filter(|_| self.drawn != View::Preview) else { return };
+        diff.update(cx, |diff, cx| diff.focus(window, cx));
     }
 
     fn draw_page_later(&mut self, cx: &mut Context<Self>) {

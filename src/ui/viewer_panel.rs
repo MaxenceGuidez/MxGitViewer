@@ -10,9 +10,9 @@ use super::tab_strip::{Behavior, TabStrip, move_item};
 use super::theme::*;
 use super::widgets::{button, close_button, dragged_label, icon, toolbar};
 use gpui::{
-    AnyElement, App, AppContext as _, ClickEvent, Context, DragMoveEvent, Entity, ExternalPaths, InteractiveElement as _, IntoElement, MouseButton,
-    ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _,
-    px, rgb, rgba,
+    AnyElement, App, AppContext as _, ClickEvent, Context, DragMoveEvent, Entity, ExternalPaths, Focusable as _,
+    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Render, StatefulInteractiveElement as _,
+    Styled as _, Window, div, prelude::FluentBuilder as _, px, rgb, rgba,
 };
 use gpui_component::Disableable as _;
 use gpui_component::button::ButtonVariants as _;
@@ -51,7 +51,7 @@ impl ViewerPanel {
                 background: ISLAND,
                 strip: |panel| &mut panel.strip,
                 describe: Self::describe_tab,
-                activate: |panel, index, _, cx| panel.activate(index, cx),
+                activate: |panel, index, window, cx| panel.activate(index, window, cx),
             }),
         }
     }
@@ -111,14 +111,32 @@ impl ViewerPanel {
             self.tabs.insert(position, tab);
             position
         });
+        self.show_active(cx);
+        self.focus_diff(window, cx);
+    }
+
+    fn activate(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.active = index;
+        self.show_active(cx);
+        self.focus_diff(window, cx);
+    }
+
+    fn show_active(&mut self, cx: &mut Context<Self>) {
         self.strip.show(self.active);
         self.sync(cx);
     }
 
-    fn activate(&mut self, index: usize, cx: &mut Context<Self>) {
-        self.active = index;
-        self.strip.show(index);
-        self.sync(cx);
+    /// Gives the focus to the diff on screen, whose cursor is always there.
+    fn focus_diff(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.tabs.get(self.active) else { return };
+        if matches!(tab.read(cx).document, Document::Diff { .. }) {
+            tab.focus_handle(cx).focus(window, cx);
+        }
+    }
+
+    fn close_from(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.close(index, cx);
+        self.focus_diff(window, cx);
     }
 
     fn close(&mut self, index: usize, cx: &mut Context<Self>) {
@@ -136,7 +154,8 @@ impl ViewerPanel {
 
     /// Shows a tab that cannot be closed, since its edits would be lost.
     fn keep(&mut self, index: usize, cx: &mut Context<Self>) {
-        self.activate(index, cx);
+        self.active = index;
+        self.show_active(cx);
         let name: String = self.tabs[index].read(cx).document.file_name().to_owned();
         self.model.update(cx, |model, cx| {
             model.notice(format!("{name} could not be saved. Choose which version to keep, or undo your edits."), true, cx);
@@ -148,8 +167,8 @@ impl ViewerPanel {
         self.tabs.get(self.active).is_some_and(|tab| tab.update(cx, |tab, cx| tab.search(window, cx)))
     }
 
-    pub fn close_active(&mut self, cx: &mut Context<Self>) {
-        self.close(self.active, cx);
+    pub fn close_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_from(self.active, window, cx);
     }
 
     fn close_all(&mut self, except: Option<usize>, cx: &mut Context<Self>) {
@@ -264,21 +283,21 @@ impl ViewerPanel {
             .child(
                 close_button(("close-file", index))
                     .when(!is_active, |close| close.invisible().group_hover("file-tab", |style| style.visible()))
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                    .on_click(cx.listener(move |this, _, window, cx| {
                         cx.stop_propagation();
-                        this.close(index, cx);
+                        this.close_from(index, window, cx);
                     })),
             )
-            .on_click(cx.listener(move |this, _, _, cx| this.activate(index, cx)))
+            .on_click(cx.listener(move |this, _, window, cx| this.activate(index, window, cx)))
             .on_drag(DraggedFile(index), move |_, _, window, cx| {
                 drops::carry(vec![dragged.clone()], workdir.clone(), window, cx);
                 cx.new(|_| dragged_label(label.clone()))
             })
             .drag_over::<DraggedFile>(|style, _, _, _| style.bg(rgb(SELECTION)))
             .on_drop(cx.listener(move |this, moved: &DraggedFile, _, cx| this.move_tab(moved.0, index, cx)))
-            .on_aux_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+            .on_aux_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 if event.is_middle_click() {
-                    this.close(index, cx);
+                    this.close_from(index, window, cx);
                 }
             }))
             .on_mouse_down(MouseButton::Right, cx.listener(move |this, _, _, cx| {

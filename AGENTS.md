@@ -115,6 +115,10 @@ Speed is the main feature: judge every change by its cost at startup, on refresh
 - A folded block never hides what the user goes to: the search and the marks of changes open it
 - `Ctrl+F` searches the history when it has the focus or when nothing else can be searched, the open file otherwise
 - `Ctrl+F` and `Ctrl+R` act on the section that has the focus, the one that can be edited otherwise
+- The cursor of a diff never goes away: `DiffView::side` is the last side that had the focus. The arrows depend on its line
+  and move it on that side. The focus of a `DiffPanel` goes to it, and `paint_caret` draws it while the focus is elsewhere
+- `keep_level` scrolls a side after the other. A scroll that the editors were asked for only shows once they are drawn: set
+  `followed` along with it, as `show_row` does, or the old place of a side comes back to the other
 - A diff without any change still shows both sides, under a banner. `widgets::banner` draws every one of them
 - The left side of a diff is never written. The right side is the file itself when the diff is about local changes, and as
   read-only as the left one when it is about a commit

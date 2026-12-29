@@ -1,4 +1,5 @@
 use super::branches_panel::ask_new_branch;
+use super::commit_panel::{ask_roll_back_all, tracked};
 use super::details_panel::count_label;
 use super::graph_view::{GraphDecoration, Uncommitted, last_lane, rows_around, text_offset};
 use super::layout::{is_simple, layout, update_layout};
@@ -664,7 +665,13 @@ fn decorations(snapshot: &Snapshot, commit: u32, is_head: bool) -> Option<Div> {
 fn commit_menu(menu: PopupMenu, model: &Entity<RepoModel>, cx: &App) -> PopupMenu {
     let state: &RepoModel = model.read(cx);
     if state.is_on_changes {
-        return menu.item(PopupMenuItem::new("Open changes").on_click(|_, _, cx| open_changes(cx)));
+        let has_tracked: bool = tracked(&state.status.changes).next().is_some();
+        let model: Entity<RepoModel> = model.clone();
+        return menu.item(PopupMenuItem::new("Open changes").on_click(|_, _, cx| open_changes(cx))).item(
+            PopupMenuItem::new("Rollback")
+                .disabled(!has_tracked)
+                .on_click(move |_, window, cx| ask_roll_back_all(&model, window, cx)),
+        );
     }
     let Some(id) = state.selected else { return menu };
     let hash: String = id.to_string();

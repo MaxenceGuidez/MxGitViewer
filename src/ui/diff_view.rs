@@ -10,14 +10,14 @@ use super::widgets::{checkbox, empty_state, icon_button, separator, toolbar};
 use crate::memory;
 use anyhow::{Result, bail};
 use gpui::{
-    AnyElement, App, AppContext as _, BorderStyle, Bounds, ClickEvent, ContentMask, Context, Div, Entity, EventEmitter, Hsla,
-    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Point, Render, ScrollEvent, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Task, TransformationMatrix, Window, canvas, div, fill, point,
-    prelude::FluentBuilder as _, px, quad, rgb, size, transparent_black,
+    AnyElement, App, AppContext as _, BorderStyle, Bounds, ClickEvent, ContentMask, Context, Div, Entity, EventEmitter,
+    Focusable as _, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Point, Render, ScrollEvent,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task, TransformationMatrix, Window, canvas, div,
+    fill, point, prelude::FluentBuilder as _, px, quad, rgb, size, transparent_black,
 };
 use gpui_component::input::{
-    EditorState, LineDecoration, LineDecorationProvider, RangeDecoration, RangeDecorationCollection, RangeDecorationStyle, Rope,
-    RopeExt as _, Spacer, SpacerProvider,
+    EditorState, InputEvent, LineDecoration, LineDecorationProvider, RangeDecoration, RangeDecorationCollection,
+    RangeDecorationStyle, Rope, RopeExt as _, Spacer, SpacerProvider,
 };
 use mx_git_viewer::filesystem::text::{self, NotEditable, TextFile};
 use mx_git_viewer::git::contents::{self, Version};
@@ -38,6 +38,10 @@ const LINE_BOX: (Pixels, Pixels) = (px(27.), px(13.));
 const LEFT_OUT_OPACITY: f32 = 0.5;
 /// Rows over a change that the panel goes to before it was drawn.
 const ROWS_ABOVE: usize = 8;
+
+/// Same as the one of the editors, which only draw it while they have the focus.
+const CARET_WIDTH: Pixels = px(1.);
+const CARET_HEIGHT: f32 = 0.85;
 
 const COMMITTED: NotEditable = NotEditable("This view is read-only");
 
@@ -127,6 +131,15 @@ struct Blank {
     is_colored: bool,
 }
 
+/// Changes around a line, counted from zero.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Around {
+    previous: Option<usize>,
+    /// The one that the line belongs to.
+    current: Option<usize>,
+    next: Option<usize>,
+}
+
 /// Diff on screen, shared with the editors that show it.
 #[derive(Default)]
 struct Shown {
@@ -136,6 +149,8 @@ struct Shown {
     /// Row of every line, on each side.
     rows: [Vec<u32>; 2],
     blanks: [Vec<Blank>; 2],
+    /// How many lines each editor shows, the empty one at the end too.
+    lines: [usize; 2],
     /// File whose rows can be left out of the commit.
     path: Option<String>,
 }
@@ -157,7 +172,27 @@ impl Shown {
             blanks
         });
         let keys: Vec<RowKey> = diff.rows.iter().filter_map(|row| row.key).collect();
-        Self { diff, keys, rows, blanks, path: None }
+        Self { diff, keys, rows, blanks, lines, path: None }
+    }
+
+    /// Lines of a block on a side. Without any there, it is at the line after the blank rows.
+    fn lines_of(&self, block: &Range<usize>, side: usize) -> Range<usize> {
+        let first = |row: usize| self.rows[side].partition_point(|&other| (other as usize) < row);
+        let lines: Range<usize> = first(block.start)..first(block.end);
+        if !lines.is_empty() { return lines; }
+        let line: usize = lines.start.min(self.lines[side].saturating_sub(1));
+        line..line + 1
+    }
+
+    fn around(&self, side: usize, line: usize) -> Around {
+        let blocks: &[Range<usize>] = &self.diff.blocks;
+        let before: usize = blocks.partition_point(|block| self.lines_of(block, side).end <= line);
+        let until: usize = blocks.partition_point(|block| self.lines_of(block, side).start <= line);
+        Around {
+            previous: before.checked_sub(1),
+            current: (before < until).then_some(before),
+            next: (until < blocks.len()).then_some(until),
+        }
     }
 
     /// Block of several rows that starts at this one.
@@ -308,7 +343,10 @@ pub struct DiffView {
     leader: Rc<Cell<usize>>,
     /// Place of the leader that the other side was last put at.
     followed: Point<Pixels>,
-    block: usize,
+    /// Side of the cursor: the last one that had the focus.
+    side: usize,
+    /// Line of the cursor when it was last drawn.
+    line: usize,
     /// Last row toggled, where a shift click starts from.
     anchor: Option<usize>,
     /// Middle column on screen.
@@ -340,15 +378,31 @@ impl DiffView {
             compare_task: None,
             leader: Rc::new(Cell::new(1)),
             followed: Point::default(),
-            block: 0,
+            side: 1,
+            line: 0,
             anchor: None,
             column: Rc::default(),
             has_selector: false,
             _release: release,
         };
         view.follow(change, versions, 0, window, cx);
-        view.go_to_block(0, cx);
+        view.show_block(0, cx);
         view
+    }
+
+    /// Gives the focus to the text that has the cursor.
+    pub fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(editor) = self.editor(self.side) else { return };
+        editor.update(cx, |editor, cx| editor.focus_text(window, cx));
+    }
+
+    fn set_side(&mut self, side: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.side = side;
+        for (index, pane) in self.panes.iter().enumerate() {
+            let Some(pane) = pane else { continue };
+            pane.editor.update(cx, |editor, cx| editor.keep_active_line(index == side, window, cx));
+        }
+        cx.notify();
     }
 
     /// Editor of a side, the one before first.
@@ -391,9 +445,16 @@ impl DiffView {
                         editor.follow_disk(file, None, saves, window, cx)
                     });
                 }
-                None => self.panes[side] = Some(self.open(side, file, role, window, cx)),
+                None => {
+                    let pane: Pane = self.open(side, file, role, window, cx);
+                    if let Some(old) = self.panes[side].replace(pane) {
+                        self.take_cursor(side, &old.editor, window, cx);
+                    }
+                }
             }
         }
+        let side: usize = if self.panes[self.side].is_some() { self.side } else { 1 - self.side };
+        self.set_side(side, window, cx);
         if self.panes[self.leader.get()].is_none() {
             self.leader.set(1 - self.leader.get());
         }
@@ -408,6 +469,19 @@ impl DiffView {
         self.set_diff(diff, cx);
         self.drop_missing_rows(cx);
         is_taken
+    }
+
+    /// Puts the cursor where it was in the editor that this side had.
+    fn take_cursor(&self, side: usize, old: &Entity<FileEditor>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(editor) = self.editor(side) else { return };
+        let line: usize = old.read(cx).line(cx);
+        let had_focus: bool = old.read(cx).has_focus(window, cx);
+        editor.update(cx, |editor, cx| {
+            editor.go_to_line(line, cx);
+            if had_focus {
+                editor.focus_text(window, cx);
+            }
+        });
     }
 
     fn open(&self, side: usize, file: TextFile, role: Role, window: &mut Window, cx: &mut Context<Self>) -> Pane {
@@ -434,18 +508,38 @@ impl DiffView {
                 FileEditorEvent::Reload => cx.emit(DiffViewEvent::Reload),
                 FileEditorEvent::Arranged | FileEditorEvent::Scrolled => cx.notify(),
             }),
-            cx.observe(&state, move |this, state, cx| this.keep_level(side, &state, cx)),
+            cx.subscribe_in(&state, window, move |this, _, event, window, cx| {
+                if matches!(event, InputEvent::Focus) {
+                    this.set_side(side, window, cx);
+                }
+            }),
+            cx.observe(&state, move |this, _, cx| {
+                this.keep_level(cx);
+                this.follow_cursor(cx);
+            }),
         ];
         Pane { editor, state, words, _events: events }
     }
 
+    /// The arrows depend on the line of the cursor.
+    fn follow_cursor(&mut self, cx: &mut Context<Self>) {
+        let line: usize = self.editor(self.side).map_or(0, |editor| editor.read(cx).line(cx));
+        if self.line == line { return; }
+        self.line = line;
+        cx.notify();
+    }
+
+    /// Where the leader was scrolled to, unless the other side is there too.
+    fn new_offset(&self, cx: &App) -> Option<Point<Pixels>> {
+        let leader: &Pane = self.panes[self.leader.get()].as_ref()?;
+        Some(leader.state.read(cx).scroll_offset()).filter(|offset| *offset != self.followed)
+    }
+
     /// Scrolls the other side along.
-    fn keep_level(&mut self, side: usize, state: &Entity<EditorState>, cx: &mut Context<Self>) {
-        if self.leader.get() != side { return; }
-        let offset: Point<Pixels> = state.read(cx).scroll_offset();
-        if self.followed == offset { return; }
+    fn keep_level(&mut self, cx: &mut Context<Self>) {
+        let Some(offset) = self.new_offset(cx) else { return };
         self.followed = offset;
-        if let Some(other) = &self.panes[1 - side] {
+        if let Some(other) = &self.panes[1 - self.leader.get()] {
             other.state.update(cx, |state, cx| state.set_scroll_offset(offset, cx));
         }
         cx.notify();
@@ -484,7 +578,6 @@ impl DiffView {
         give_back(old, cx);
         let shown = self.shown.clone();
         let shown = shown.borrow();
-        self.block = self.block.min(shown.diff.blocks.len().saturating_sub(1));
         for (side, pane) in self.panes.iter().enumerate() {
             let Some(pane) = pane else { continue };
             let text: &Rope = pane.state.read(cx).text();
@@ -542,14 +635,35 @@ impl DiffView {
         });
     }
 
-    fn go_to_block(&mut self, block: usize, cx: &mut Context<Self>) {
-        let Some(row) = self.shown.borrow().diff.blocks.get(block).map(|rows| rows.start) else { return };
-        self.block = block;
-        self.show_row(row, cx);
+    /// Changes around the cursor.
+    fn around(&self, cx: &App) -> Around {
+        self.editor(self.side).map_or_else(Around::default, |editor| {
+            self.shown.borrow().around(self.side, editor.read(cx).line(cx))
+        })
+    }
+
+    /// Puts the cursor at the start of a change, on the side where it is.
+    fn show_block(&mut self, block: usize, cx: &mut Context<Self>) {
+        let shown = self.shown.clone();
+        let shown = shown.borrow();
+        let (Some(rows), Some(editor)) = (shown.diff.blocks.get(block), self.editor(self.side).cloned()) else { return };
+        let line: usize = shown.lines_of(rows, self.side).start;
+        editor.update(cx, |editor, cx| editor.go_to_line(line, cx));
+        self.show_row(rows.start, cx);
+    }
+
+    fn go_to_block(&mut self, block: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(block) = block {
+            self.show_block(block, cx);
+        }
+        self.focus(window, cx);
     }
 
     /// Brings a row to the first half of the panel.
     fn show_row(&mut self, row: usize, cx: &mut Context<Self>) {
+        // both are only there once drawn: following the leader until then would take the other one back
+        self.leader.set(self.side);
+        self.followed = self.panes[self.side].as_ref().map_or(self.followed, |pane| pane.state.read(cx).scroll_offset());
         for pane in self.panes.iter().flatten() {
             pane.state.update(cx, |state, cx| {
                 let height: Pixels = state.input_bounds().size.height;
@@ -571,10 +685,8 @@ impl DiffView {
             if rows[row - 1].kind != RowKind::Removed { break; }
             row -= 1;
         }
-        let distance = |block: &Range<usize>| if block.contains(&row) { 0 } else { block.start.abs_diff(row) };
-        self.block = (0..shown.diff.blocks.len()).min_by_key(|&block| distance(&shown.diff.blocks[block])).unwrap_or(0);
         if let Some(editor) = self.editor(1).cloned() {
-            self.leader.set(1);
+            self.set_side(1, window, cx);
             editor.update(cx, |editor, cx| editor.focus_line(line, window, cx));
         }
         self.show_row(row, cx);
@@ -624,11 +736,13 @@ impl DiffView {
     fn render_tools(&self, cx: &mut Context<Self>) -> Div {
         let shown = self.shown.borrow();
         let blocks: usize = shown.diff.blocks.len();
-        let position: String = match blocks {
+        let Around { previous, current, next }: Around = self.around(cx);
+        let position: String = match (blocks, current) {
             // the banner tells
-            0 => String::new(),
-            1 => "1 change".to_owned(),
-            _ => format!("Change {} of {blocks}", self.block + 1),
+            (0, _) => String::new(),
+            (1, _) => "1 change".to_owned(),
+            (_, Some(current)) => format!("Change {} of {blocks}", current + 1),
+            (_, None) => format!("{blocks} changes"),
         };
         let picked: Option<(usize, usize)> = self.pickable(cx).map(|path| {
             let inclusion: &Inclusion = self.model.read(cx).inclusion(path);
@@ -642,17 +756,12 @@ impl DiffView {
         toolbar()
             .overflow_hidden()
             .child(
-                icon_button("previous-change", "arrow-up", "Previous change", self.block > 0).on_click(cx.listener(
-                    |this, _, _, cx| {
-                        if this.block > 0 {
-                            this.go_to_block(this.block - 1, cx);
-                        }
-                    },
-                )),
+                icon_button("previous-change", "arrow-up", "Previous change", previous.is_some())
+                    .on_click(cx.listener(|this, _, window, cx| this.go_to_block(this.around(cx).previous, window, cx))),
             )
             .child(
-                icon_button("next-change", "arrow-down", "Next change", self.block + 1 < blocks)
-                    .on_click(cx.listener(|this, _, _, cx| this.go_to_block(this.block + 1, cx))),
+                icon_button("next-change", "arrow-down", "Next change", next.is_some())
+                    .on_click(cx.listener(|this, _, window, cx| this.go_to_block(this.around(cx).next, window, cx))),
             )
             .when_some(picked.filter(|(_, count)| *count > 0), |bar, (included, count)| {
                 let is_all: bool = included == count;
@@ -698,21 +807,28 @@ impl DiffView {
             }
             None => empty_state(if side == 0 { "New file" } else { "Deleted file" }).into_any_element(),
         };
-        let (clicked, typed): (Rc<Cell<usize>>, Rc<Cell<usize>>) = (self.leader.clone(), self.leader.clone());
+        let typed: Rc<Cell<usize>> = self.leader.clone();
         let is_there: bool = self.panes[side].is_some();
         let view: Entity<Self> = cx.entity();
         let edge = canvas(|_, _, _| (), move |bounds, (), window, cx| view.read(cx).paint_edge(side, bounds, window, cx));
+        let view: Entity<Self> = cx.entity();
+        let caret = canvas(|_, _, _| (), move |_, (), window, cx| view.read(cx).paint_caret(side, window, cx));
         div()
             .relative()
             .flex_1()
             .min_w_0()
             .h_full()
             .when(is_there, |view| {
-                view.capture_any_mouse_down(move |_, _, _| clicked.set(side))
+                let clicked = cx.listener(move |this, _, window, cx| {
+                    this.leader.set(side);
+                    this.set_side(side, window, cx);
+                });
+                view.capture_any_mouse_down(clicked)
                     .capture_key_down(move |_, _, _| typed.set(side))
             })
             .child(div().absolute().inset_0().child(edge.size_full()))
             .child(content)
+            .child(div().absolute().inset_0().child(caret.size_full()))
     }
 
     /// The side under the wheel leads. The texts keep it for themselves, so this goes before them.
@@ -740,6 +856,11 @@ impl DiffView {
         let rows = canvas(
             move |bounds, _, _| column.set(bounds),
             move |bounds, (), window, cx| {
+                // a text that scrolled to its cursor only tells it now
+                if view.read(cx).new_offset(cx).is_some() {
+                    let view: Entity<Self> = view.clone();
+                    cx.defer(move |cx| view.update(cx, |view, cx| view.keep_level(cx)));
+                }
                 let border = |left: Pixels| fill(Bounds::new(point(left, bounds.top()), size(px(1.), bounds.size.height)), rgb(BORDER));
                 window.paint_quad(border(bounds.left()));
                 if !is_pickable { return; }
@@ -776,6 +897,23 @@ impl DiffView {
             let edge: Bounds<Pixels> = Bounds::new(place, size(pane.right() - area.right(), LINE_HEIGHT));
             window.paint_quad(fill(edge.intersect(&Bounds::from_corners(area.origin, pane.bottom_right())), color));
         }
+    }
+
+    /// Cursor of a diff that does not have the focus.
+    fn paint_caret(&self, side: usize, window: &mut Window, cx: &App) {
+        if side != self.side { return; }
+        let Some(state) = self.panes[side].as_ref().map(|pane| pane.state.read(cx)) else { return };
+        if state.focus_handle(cx).is_focused(window) && window.is_window_active() { return; }
+        let cursor: usize = state.cursor();
+        let (Some(place), Some(text)) = (state.range_to_bounds(&(cursor..cursor)), state.text_bounds()) else { return };
+        let area: Bounds<Pixels> = state.input_bounds();
+        let left: Pixels = text.left() - state.scroll_offset().x;
+        let clip: Bounds<Pixels> = Bounds::from_corners(point(left, area.top()), area.bottom_right());
+        let height: Pixels = LINE_HEIGHT * CARET_HEIGHT;
+        let origin: Point<Pixels> = place.origin + point(px(0.), (LINE_HEIGHT - height) / 2.);
+        window.with_content_mask(Some(ContentMask { bounds: clip }), |window| {
+            window.paint_quad(fill(Bounds::new(origin, size(CARET_WIDTH, height)), rgb(TEXT)));
+        });
     }
 
     fn paint_boxes(&self, column: Bounds<Pixels>, window: &mut Window, cx: &App) {
@@ -853,9 +991,65 @@ impl Render for DiffView {
 mod tests {
     use super::*;
 
+    fn shown(before: &str, after: &str) -> Shown {
+        Shown::new(diff::between(before, after), [before, after].map(|text| text.split('\n').count()))
+    }
+
+    fn around(previous: Option<usize>, current: Option<usize>, next: Option<usize>) -> Around {
+        Around { previous, current, next }
+    }
+
     /// Rows that an editor shows, once the blank ones are there.
     fn height(shown: &Shown, side: usize, lines: usize) -> usize {
         lines + shown.blanks[side].iter().map(|blank| blank.rows).sum::<usize>()
+    }
+
+    #[test]
+    fn arrows_depend_on_the_line_of_the_cursor() {
+        let one: Shown = shown("a\nb\nc\n", "a\nB\nc\n");
+        for side in [0, 1] {
+            assert_eq!(one.around(side, 0), around(None, None, Some(0)));
+            assert_eq!(one.around(side, 1), around(None, Some(0), None));
+            assert_eq!(one.around(side, 2), around(Some(0), None, None));
+        }
+        assert_eq!(shown("a\n", "a\n").around(1, 0), Around::default());
+    }
+
+    #[test]
+    fn a_change_without_lines_on_a_side_is_at_the_next_one() {
+        // two lines added after "a", "d" deleted
+        let both: Shown = shown("a\nb\nc\nd\ne\n", "a\nnew\nnew\nb\nc\ne\n");
+        assert_eq!(both.around(0, 0), around(None, None, Some(0)));
+        assert_eq!(both.around(0, 1), around(None, Some(0), Some(1)));
+        assert_eq!(both.around(0, 2), around(Some(0), None, Some(1)));
+        assert_eq!(both.around(0, 3), around(Some(0), Some(1), None));
+        assert_eq!(both.around(1, 2), around(None, Some(0), Some(1)));
+        assert_eq!(both.around(1, 5), around(Some(0), Some(1), None));
+    }
+
+    #[test]
+    fn arrows_go_through_every_change_of_both_sides() {
+        let texts: [(&str, &str); 6] = [
+            ("a\nb\nc\nd\ne\n", "new\na\nc\nD\ne\nlast\n"),
+            ("a\nb\nc", "a\nc\nmore\nmore"),
+            ("a\nb\nc\nmore", "b\nc"),
+            ("a", "a\nb"),
+            ("", "a\nb\n"),
+            ("a\nb\n", ""),
+        ];
+        for (before, after) in texts {
+            let shown: Shown = shown(before, after);
+            let blocks: &[Range<usize>] = &shown.diff.blocks;
+            for side in [0, 1] {
+                for (index, block) in blocks.iter().enumerate() {
+                    let line: usize = shown.lines_of(block, side).start;
+                    assert!(line < shown.lines[side], "{before:?} {after:?}");
+                    let expected: Around =
+                        around(index.checked_sub(1), Some(index), Some(index + 1).filter(|next| *next < blocks.len()));
+                    assert_eq!(shown.around(side, line), expected, "{before:?} {after:?}");
+                }
+            }
+        }
     }
 
     #[test]
@@ -870,8 +1064,8 @@ mod tests {
             ("same\n", "same\n"),
         ];
         for (before, after) in texts {
-            let lines: [usize; 2] = [before, after].map(|text| text.split('\n').count());
-            let shown: Shown = Shown::new(diff::between(before, after), lines);
+            let shown: Shown = shown(before, after);
+            let lines: [usize; 2] = shown.lines;
             assert_eq!(height(&shown, 0, lines[0]), height(&shown, 1, lines[1]), "{before:?} {after:?}");
             for side in [0, 1] {
                 for (line, row) in shown.rows[side].iter().enumerate() {

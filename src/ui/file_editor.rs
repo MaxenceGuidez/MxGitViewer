@@ -245,6 +245,11 @@ impl FileEditor {
         if role.refusal().is_some() {
             subscriptions.push(cx.observe_keystrokes(Self::explain));
         }
+        let focus: FocusHandle = cx.focus_handle();
+        if !role.is_file() {
+            // around the text: the cursor of a diff never goes away
+            subscriptions.push(cx.on_focus(&focus, window, |this, window, cx| this.focus_text(window, cx)));
+        }
         let disk_text: Rope = state.read(cx).text().clone();
         let mut editor: Self = Self {
             model,
@@ -277,7 +282,7 @@ impl FileEditor {
             top_row: 0,
             found: None,
             finder: Finder::default(),
-            focus: cx.focus_handle(),
+            focus,
             room: px(0.),
             hint: None,
             hint_task: None,
@@ -333,13 +338,31 @@ impl FileEditor {
         text.line_start_offset(self.top_row.min(text.lines_len().saturating_sub(1)))
     }
 
+    /// Line of the cursor, counted from zero.
+    pub fn line(&self, cx: &App) -> usize {
+        self.state.read(cx).cursor_position().line as usize
+    }
+
     /// Puts the cursor at the start of a line.
-    pub fn focus_line(&self, line: usize, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn go_to_line(&self, line: usize, cx: &mut Context<Self>) {
         self.state.update(cx, |state, cx| {
             let position: usize = state.text().line_start_offset(line.min(state.text().lines_len().saturating_sub(1)));
             state.set_selected_range(position..position, cx);
-            state.focus(window, cx);
         });
+    }
+
+    pub fn focus_text(&self, window: &mut Window, cx: &mut Context<Self>) {
+        self.state.update(cx, |state, cx| state.focus(window, cx));
+    }
+
+    pub fn focus_line(&self, line: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.go_to_line(line, cx);
+        self.focus_text(window, cx);
+    }
+
+    /// Whether the line of the cursor is told from the others while something else has the focus.
+    pub fn keep_active_line(&self, is_kept: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.state.update(cx, |state, cx| state.set_active_line_only_when_focused(!is_kept, window, cx));
     }
 
     /// Scrolls to the current match, if it is out of sight.

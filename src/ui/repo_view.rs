@@ -158,7 +158,7 @@ impl RepoView {
                 self.log.update(cx, |log, cx| log.focus_search(window, cx));
             }
             "p" if is_secondary => find_files(&self.model, window, cx),
-            "w" if is_secondary => self.viewer.update(cx, |viewer, cx| viewer.close_active(cx)),
+            "w" if is_secondary => self.viewer.update(cx, |viewer, cx| viewer.close_active(window, cx)),
             // digits need shift on an AZERTY keyboard
             "1" | "&" if is_alt => self.toggle(Panel::Files, cx),
             "0" | "à" if is_alt => self.toggle(Panel::Changes, cx),
