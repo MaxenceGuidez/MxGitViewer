@@ -10,6 +10,7 @@ use gpui::{
 };
 use gpui_component::input::{InputEvent, InputState, MoveDown, MoveUp};
 use gpui_component::scroll::Scrollbar;
+use gpui_component::tooltip::Tooltip;
 use mx_git_viewer::git::refs::{RefKind, Refs};
 use std::ops::Range;
 
@@ -94,6 +95,7 @@ impl BranchPicker {
             Row::Title(_) => return,
             Row::NewBranch => ask_new_branch(&self.model, "New branch".into(), "HEAD".into(), window, cx),
             Row::Branch { is_current: true, .. } => {}
+            Row::Branch { .. } if self.model.read(cx).in_progress().is_some() => return,
             Row::Branch { kind, name, .. } => {
                 let args: Vec<String> = checkout_args(&self.model.read(cx).snapshot.refs, *kind, name);
                 let args: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -110,6 +112,8 @@ impl BranchPicker {
     fn render_row(&self, index: usize, row: Row, cx: &mut Context<Self>) -> AnyElement {
         let line = || div().flex().items_center().h(ROW_HEIGHT).w_full().px(px(8.)).gap(px(7.));
         let is_selected: bool = index == self.selected;
+        let is_left: bool = matches!(row, Row::Branch { is_current: false, .. });
+        let refusal: Option<&'static str> = self.model.read(cx).in_progress().filter(|_| is_left);
         let (glyph, color, label, upstream): (&str, u32, SharedString, Option<SharedString>) = match row {
             Row::Title(title) => {
                 return line().text_size(SMALL_FONT_SIZE).text_color(rgb(TEXT_FAINT)).child(title).into_any_element();
@@ -120,6 +124,9 @@ impl BranchPicker {
         };
         line()
             .id(("branch", index))
+            .when_some(refusal, |row, reason| {
+                row.text_color(rgb(TEXT_FAINT)).tooltip(move |window, cx| Tooltip::new(reason).build(window, cx))
+            })
             .rounded(px(5.))
             .when(is_selected, |row| row.bg(rgb(SELECTION)))
             .when(!is_selected, |row| row.hover(|style| style.bg(rgb(CONTROL_HOVER))))

@@ -46,6 +46,16 @@ pub enum ActionsPlace {
     Right,
 }
 
+/// How a file in conflict is shown.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ConflictView {
+    /// Yours, the result and theirs side by side.
+    #[default]
+    Panes,
+    /// The file as Git wrote it, with its markers.
+    Markers,
+}
+
 /// Choices of the settings about the look of the application, whatever the repository.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -57,6 +67,7 @@ pub struct Appearance {
     pub has_own_layouts: bool,
     #[serde(alias = "is_simple", deserialize_with = "read_interface")]
     pub interface: Interface,
+    pub conflicts: ConflictView,
 }
 
 /// How many options the interface has.

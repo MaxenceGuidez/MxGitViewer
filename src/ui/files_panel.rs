@@ -1,16 +1,16 @@
 use super::drops::{self, Answer};
 use super::file_icons::file_icon;
-use super::file_menu::{self, file_menu, new_entries};
+use super::file_menu::{self, entries_menu, file_menu, new_entries};
 use super::file_picker::{FilePicker, Files};
 use super::layout::{SharedLayout, is_simple, layout, update_layout};
 use super::model::{Document, ModelEvent, RepoModel, native_path};
 use super::theme::*;
 use super::widgets::{
-    chevron, dragged_label, icon, icon_button, menu_button, panel_header, separator, toggle_button, toolbar,
+    chevron, dragged_label, icon, icon_button, menu_button, panel_header, selected_row, separator, toggle_button, toolbar,
 };
 use gpui::{
-    AnyElement, App, AppContext as _, Context, DragMoveEvent, Entity, ExternalPaths, FocusHandle, InteractiveElement as _, IntoElement,
-    KeyDownEvent, ParentElement as _, Pixels, Point, Render, Rgba, ScrollHandle, ScrollStrategy,
+    AnyElement, App, AppContext as _, ClickEvent, Context, DragMoveEvent, Entity, ExternalPaths, FocusHandle, InteractiveElement as _, IntoElement,
+    KeyDownEvent, MouseButton, MouseDownEvent, ParentElement as _, Pixels, Point, Render, Rgba, ScrollHandle, ScrollStrategy,
     StatefulInteractiveElement as _, Styled as _, Subscription, Task, UniformListScrollHandle, Window, div,
     prelude::FluentBuilder as _, px, rgb, rgba, uniform_list,
 };
@@ -54,9 +54,12 @@ pub struct FilesPanel {
     kinds: FxHashMap<String, ChangeKind>,
     changed_directories: FxHashSet<String>,
     rows: Vec<Row>,
-    selected: Option<String>,
-    /// File to scroll to, once it is among the rows.
-    wanted: Option<String>,
+    /// Only rows on screen: nothing is deleted or moved unseen.
+    selected: FxHashSet<String>,
+    /// Last row clicked, which the selection extends from.
+    anchor: Option<String>,
+    /// Files to select and to scroll to, once they are among the rows.
+    wanted: Vec<String>,
     focus: FocusHandle,
     /// The mouse went down on a row, not beside them.
     is_row_pressed: bool,
@@ -76,7 +79,7 @@ impl FilesPanel {
         let subscriptions: Vec<Subscription> = vec![
             cx.subscribe(&model, |this, _, event, cx| match event {
                 ModelEvent::StatusChanged => this.refresh(cx),
-                ModelEvent::Created(path) => this.reveal(path.clone(), cx),
+                ModelEvent::Created(paths) => this.reveal(paths, cx),
                 ModelEvent::Moved { from, to } => this.follow(from, to.as_deref()),
                 _ => {}
             }),
@@ -103,8 +106,9 @@ impl FilesPanel {
             kinds: FxHashMap::default(),
             changed_directories: FxHashSet::default(),
             rows: Vec::new(),
-            selected: None,
-            wanted: None,
+            selected: FxHashSet::default(),
+            anchor: None,
+            wanted: Vec::new(),
             focus: cx.focus_handle(),
             is_row_pressed: false,
             dropped_in: None,
@@ -179,38 +183,69 @@ impl FilesPanel {
             self.push_directory("", 0, false, &mut rows);
         }
         self.rows = rows;
-        if let Some(row) = self.rows.iter().position(|row| Some(&row.path) == self.wanted.as_ref()) {
-            self.wanted = None;
+        if let Some(row) = self.rows.iter().position(|row| self.wanted.contains(&row.path)) {
+            self.anchor = Some(self.rows[row].path.clone());
+            self.selected = std::mem::take(&mut self.wanted).into_iter().collect();
             self.scroll.scroll_to_item(row, ScrollStrategy::Nearest);
+        }
+        if !self.selected.is_empty() {
+            let selected: FxHashSet<String> = std::mem::take(&mut self.selected);
+            self.selected = self.rows.iter().filter_map(|row| selected.get(&row.path).cloned()).collect();
         }
         cx.notify();
     }
 
-    /// Selects a file that was just made, and opens the folders it is in.
-    fn reveal(&mut self, path: String, cx: &mut Context<Self>) {
-        let directory: &str = path.trim_end_matches('/').rfind('/').map_or("", |end| &path[..=end]);
-        self.open.extend(files::directories_of(directory).map(str::to_owned));
-        self.selected = Some(path.clone());
-        self.wanted = Some(path);
+    /// Selects files that were just made, and opens the folders they are in.
+    fn reveal(&mut self, paths: &[String], cx: &mut Context<Self>) {
+        for path in paths {
+            let directory: &str = path.trim_end_matches('/').rfind('/').map_or("", |end| &path[..=end]);
+            self.open.extend(files::directories_of(directory).map(str::to_owned));
+        }
+        self.wanted = paths.to_vec();
         self.refresh(cx);
     }
 
     /// Keeps the selection and the open folders under their new names.
     fn follow(&mut self, from: &str, to: Option<&str>) {
         self.open = std::mem::take(&mut self.open).into_iter().filter_map(|path| moved(path, from, to)).collect();
-        self.selected = self.selected.take().and_then(|path| moved(path, from, to));
+        self.selected = std::mem::take(&mut self.selected).into_iter().filter_map(|path| moved(path, from, to)).collect();
+        self.anchor = self.anchor.take().and_then(|path| moved(path, from, to));
+    }
+
+    fn select_only(&mut self, path: &str) {
+        self.selected = FxHashSet::from_iter([path.to_owned()]);
+        self.anchor = Some(path.to_owned());
+    }
+
+    /// Selection in the order of the rows, without what is inside of its own folders: it goes along with them.
+    fn selection(&self) -> Vec<String> {
+        let is_inside = |path: &str| {
+            files::directories_of(path.trim_end_matches('/')).any(|directory| self.selected.contains(directory))
+        };
+        self.rows
+            .iter()
+            .filter(|row| self.selected.contains(&row.path) && !is_inside(&row.path))
+            .map(|row| row.path.clone())
+            .collect()
     }
 
     fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let is_secondary: bool = event.keystroke.modifiers.secondary(cx);
-        let selected: String = self.selected.clone().unwrap_or_default();
+        let selected: Vec<String> = self.selection();
         let has_selection: bool = !selected.is_empty();
         match event.keystroke.key.as_str() {
-            "v" if is_secondary => file_menu::paste(&self.model, &selected, cx),
+            "a" if is_secondary => {
+                self.selected = self.rows.iter().map(|row| row.path.clone()).collect();
+                cx.notify();
+            }
+            "v" if is_secondary => {
+                let place: &str = self.anchor.as_deref().filter(|_| has_selection).unwrap_or_default();
+                file_menu::paste(&self.model, place, cx);
+            }
             "c" if is_secondary && has_selection => file_menu::copy(&self.model, &selected, false, cx),
             "x" if is_secondary && has_selection => file_menu::copy(&self.model, &selected, true, cx),
             "delete" if has_selection => file_menu::ask_delete(&self.model, &selected, window, cx),
-            "f2" if has_selection => file_menu::ask_rename(&self.model, &selected, window, cx),
+            "f2" if selected.len() == 1 => file_menu::ask_rename(&self.model, &selected[0], window, cx),
             _ => return,
         }
         cx.stop_propagation();
@@ -291,15 +326,34 @@ impl FilesPanel {
         .detach();
     }
 
-    fn click(&mut self, path: &str, is_directory: bool, cx: &mut Context<Self>) {
-        self.selected = Some(path.to_owned());
+    fn click(&mut self, path: &str, is_directory: bool, event: &ClickEvent, cx: &mut Context<Self>) {
+        let modifiers: gpui::Modifiers = event.modifiers();
+        cx.notify();
+        if modifiers.shift {
+            let place_of = |path: &str| self.rows.iter().position(|row| row.path == path);
+            let Some(clicked) = place_of(path) else { return };
+            let anchor: usize = self.anchor.as_deref().and_then(place_of).unwrap_or(clicked);
+            let rows: &[Row] = &self.rows[anchor.min(clicked)..=anchor.max(clicked)];
+            self.selected = rows.iter().map(|row| row.path.clone()).collect();
+            return;
+        }
+        if modifiers.secondary(cx) {
+            if self.selected.remove(path) {
+                // a folder takes along everything in it, this one too
+                files::directories_of(path).for_each(|directory| _ = self.selected.remove(directory));
+            } else {
+                self.selected.insert(path.to_owned());
+            }
+            self.anchor = Some(path.to_owned());
+            return;
+        }
+        self.select_only(path);
         if is_directory {
             self.toggle(path, cx);
         } else {
             let document: Document = Document::File { path: path.to_owned() };
             self.model.update(cx, |_, cx| cx.emit(ModelEvent::Open(document)));
         }
-        cx.notify();
     }
 
     fn row_at(&self, position: Point<Pixels>) -> Option<&Row> {
@@ -366,18 +420,28 @@ impl FilesPanel {
     fn render_rows(&mut self, range: Range<usize>, _window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let dropped_in: Option<&String> = self.dropped_in.as_ref().filter(|_| cx.has_active_drag());
         let workdir: PathBuf = self.model.read(cx).workdir.clone();
+        let is_selected_at = |index: usize| self.rows.get(index).is_some_and(|row| self.selected.contains(&row.path));
+        let selection: Vec<PathBuf> = match range.clone().any(is_selected_at) {
+            true => self.selection().iter().map(|path| native_path(&workdir, path)).collect(),
+            false => Vec::new(),
+        };
         range
             .filter_map(|index| Some((index, self.rows.get(index)?)))
             .map(|(index, row)| {
-                let is_selected: bool = self.selected.as_ref() == Some(&row.path);
+                let is_selected: bool = is_selected_at(index);
                 let is_directory: bool = row.is_directory;
                 let is_open: bool = is_directory && self.open.contains(&row.path);
                 let path: String = row.path.clone();
                 let context: String = row.path.clone();
-                let label: String = row.name.clone();
-                let document: Document = Document::File { path: row.path.clone() };
                 let workdir: PathBuf = workdir.clone();
-                let dragged: ExternalPaths = ExternalPaths([native_path(&workdir, &path)].into_iter().collect());
+                let dragged: ExternalPaths = ExternalPaths(match is_selected {
+                    true => selection.iter().cloned().collect(),
+                    false => [native_path(&workdir, &path)].into_iter().collect(),
+                });
+                let label: String = match dragged.paths().len() {
+                    0 | 1 => row.name.clone(),
+                    count => format!("{count} items"),
+                };
                 let base = div()
                     .id(index)
                     .flex()
@@ -388,8 +452,10 @@ impl FilesPanel {
                     .pr(px(8.))
                     .gap(px(5.))
                     .rounded(px(5.))
-                    .when(is_selected, |row| row.bg(rgb(SELECTION)))
-                    .when(!is_selected, |row| row.hover(|style| style.bg(rgb(HOVER))))
+                    .map(|row| match is_selected {
+                        true => selected_row(row, index > 0 && is_selected_at(index - 1), is_selected_at(index + 1)),
+                        false => row.hover(|style| style.bg(rgb(HOVER))),
+                    })
                     .when(dropped_in == Some(&row.path), |row| row.bg(rgba(DROP_TARGET)));
                 let base = if is_directory {
                     let glyph: &str = if is_open { "folder-open" } else { "folder" };
@@ -405,14 +471,18 @@ impl FilesPanel {
                         let directory: String = directory.trim_end_matches('/').to_owned();
                         div().flex_1().min_w_0().truncate().text_color(rgb(TEXT_FAINT)).child(directory)
                     }))
-                    .on_click(cx.listener(move |this, _, _, cx| this.click(&path, is_directory, cx)))
-                    .on_drag(dragged, move |_, _, window, cx| {
-                        drops::carry(vec![document.clone()], workdir.clone(), window, cx);
+                    .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| this.click(&path, is_directory, event, cx)))
+                    .on_drag(dragged, move |dragged, _, window, cx| {
+                        let document = |path: &PathBuf| Document::File { path: path.to_string_lossy().into_owned() };
+                        drops::carry(dragged.paths().iter().map(document).collect(), workdir.clone(), window, cx);
                         cx.new(|_| dragged_label(label.clone()))
                     })
-                    .on_any_mouse_down(cx.listener(move |this, _, _, cx| {
-                        this.selected = Some(context.clone());
+                    .on_any_mouse_down(cx.listener(move |this, event: &MouseDownEvent, _, cx| {
                         this.is_row_pressed = true;
+                        // a click decides once the button is up: these rows can be dragged together
+                        let is_extended: bool = event.modifiers.shift || event.modifiers.secondary(cx);
+                        if this.selected.contains(&context) || (is_extended && event.button == MouseButton::Left) { return; }
+                        this.select_only(&context);
                         cx.notify();
                     }))
                     .into_any_element()
@@ -506,7 +576,8 @@ impl Render for FilesPanel {
                     .on_key_down(cx.listener(Self::on_key))
                     .on_any_mouse_down(cx.listener(|this, _, _, cx| {
                         if !std::mem::take(&mut this.is_row_pressed) {
-                            this.selected = None;
+                            this.selected.clear();
+                            this.anchor = None;
                             cx.notify();
                         }
                     }))
@@ -523,8 +594,9 @@ impl Render for FilesPanel {
                     .child(Scrollbar::vertical(&self.scroll))
                     .context_menu(move |menu, window, cx| {
                         let state: &Self = panel.read(cx);
-                        let path: String = state.selected.clone().unwrap_or_default();
-                        file_menu(menu, &state.model.clone(), &path, None, window, cx)
+                        let (model, mut paths): (Entity<RepoModel>, Vec<String>) = (state.model.clone(), state.selection());
+                        if paths.len() > 1 { return entries_menu(menu, &model, paths, window, cx); }
+                        file_menu(menu, &model, &paths.pop().unwrap_or_default(), None, window, cx)
                     }),
             )
     }

@@ -10,6 +10,7 @@ pub mod ignore;
 pub mod init;
 pub mod line_changes;
 pub mod log;
+pub mod merge;
 pub mod refs;
 pub mod releases;
 pub mod rewrite;

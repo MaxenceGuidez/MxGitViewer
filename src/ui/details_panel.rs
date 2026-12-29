@@ -6,13 +6,15 @@ use super::time;
 use super::tree::{Node, TreeRow, flat_rows, tree_rows};
 use super::widgets::{
     button, chevron, copy, dragged_label, empty_state, file_label, icon, icon_button, path_icon, path_menus,
-    ref_label, toggle_button, toolbar,
+    ref_label, selectable, toggle_button, toolbar,
+    Refusable as _,
 };
 use gpui::{
-    AnyElement, App, AppContext as _, Context, Div, DragMoveEvent, Entity, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
+    AnyElement, App, AppContext as _, Context, Div, DragMoveEvent, ElementId, Entity, FocusHandle, HighlightStyle, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
     Render, ScrollHandle, Stateful, StatefulInteractiveElement as _, Styled as _, Subscription, UniformListScrollHandle, Window,
     div, prelude::FluentBuilder as _, px, relative, rgb, uniform_list,
 };
+use gpui_base::TextSelection;
 use gpui_component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
 use gpui_component::scroll::Scrollbar;
 use mx_git_viewer::git::ObjectId;
@@ -44,6 +46,8 @@ pub struct DetailsPanel {
     resize: Option<Resize>,
     scroll: UniformListScrollHandle,
     message_scroll: ScrollHandle,
+    /// Of the text of the commit, so that the shortcut to copy goes to what is selected there.
+    focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -78,6 +82,7 @@ impl DetailsPanel {
             resize: None,
             scroll: UniformListScrollHandle::new(),
             message_scroll: ScrollHandle::new(),
+            focus: cx.focus_handle(),
             _subscriptions: subscriptions,
         };
         panel.rebuild(cx);
@@ -199,12 +204,15 @@ impl DetailsPanel {
     /// Every branch and tag that points at a commit.
     fn labels(&self, id: &ObjectId, cx: &App) -> Vec<Div> {
         let refs: &Refs = &self.model.read(cx).snapshot.refs;
-        let head: Option<Div> = (refs.head_target() == Some(*id)).then(|| ref_label([YELLOW], "HEAD"));
+        let head: Option<Div> = (refs.head_target() == Some(*id)).then(|| ref_label([YELLOW], selectable("head", "HEAD")));
         let others = refs
             .all
             .iter()
             .filter(|reference| reference.target == *id)
-            .map(|reference| ref_label([ref_color(reference.kind)], reference.name.clone()));
+            .enumerate()
+            .map(|(index, reference)| {
+                ref_label([ref_color(reference.kind)], selectable(("reference", index), reference.name.clone()))
+            });
         head.into_iter().chain(others).collect()
     }
 
@@ -216,7 +224,10 @@ impl DetailsPanel {
             details.author.name == details.committer.name && details.author.email == details.committer.email;
         let parents: Vec<ObjectId> = details.parents.clone();
         let information: Stateful<Div> = div()
-            .id("message")
+            // another commit starts without any selection
+            .id(ElementId::Name(hash.clone().into()))
+            .track_focus(&self.focus)
+            .cursor_text()
             .size_full()
             .overflow_y_scroll()
             .track_scroll(&self.message_scroll)
@@ -224,14 +235,21 @@ impl DetailsPanel {
             .flex()
             .flex_col()
             .gap(px(10.))
-            .child(div().font_family(MONO_FONT).font_weight(gpui::FontWeight::SEMIBOLD).child(subject.to_owned()))
+            .child(
+                div()
+                    .font_family(MONO_FONT)
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .child(selectable("subject", subject.to_owned())),
+            )
             .when(!body.trim().is_empty(), |panel| {
-                panel.child(div().font_family(MONO_FONT).text_size(SMALL_FONT_SIZE).child(body.trim().to_owned()))
+                panel.child(div().font_family(MONO_FONT).text_size(SMALL_FONT_SIZE).child(selectable("body", body.trim().to_owned())))
             });
         if is_simple(cx) {
             let author: &Person = &details.author;
             return information.child(
-                div().text_color(rgb(TEXT_DIM)).child(format!("{}, {}", author.name, time::full(author.time, " at "))),
+                div()
+                    .text_color(rgb(TEXT_DIM))
+                    .child(selectable("author", format!("{}, {}", author.name, time::full(author.time, " at ")))),
             );
         }
         let labels: Vec<Div> = self.labels(&details.id, cx);
@@ -252,8 +270,12 @@ impl DetailsPanel {
                             .text_color(rgb(LINK))
                             .cursor_pointer()
                             .hover(|style| style.underline())
-                            .child(hash[..10].to_owned())
-                            .on_click(move |_, window, cx| copy(copied.clone(), "Revision number", window, cx)),
+                            .child(selectable("hash", hash[..10].to_owned()))
+                            .on_click(move |_, window, cx| {
+                                // the mouse was selecting
+                                if TextSelection::has_selection(window, cx) { return; }
+                                copy(copied.clone(), "Revision number", window, cx);
+                            }),
                     ),
             )
             .child(person("Author", &details.author))
@@ -273,8 +295,9 @@ impl DetailsPanel {
                                 .text_color(rgb(LINK))
                                 .cursor_pointer()
                                 .hover(|style| style.underline())
-                                .child(parent.to_string()[..10].to_owned())
-                                .on_click(cx.listener(move |this, _, _, cx| {
+                                .child(selectable("hash", parent.to_string()[..10].to_owned()))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    if TextSelection::has_selection(window, cx) { return; }
                                     this.model.update(cx, |model, cx| model.reveal(parent, cx));
                                 }))
                         })),
@@ -301,19 +324,17 @@ fn render_uncommitted(count: usize) -> Stateful<Div> {
 }
 
 fn person(role: &'static str, person: &Person) -> impl IntoElement {
+    // one text, so that it is copied on one line
+    let text: String = format!("{role} {} {}", person.name, person.email);
+    let dim: HighlightStyle = HighlightStyle { color: Some(rgb(TEXT_DIM).into()), ..HighlightStyle::default() };
+    let dims: [(Range<usize>, HighlightStyle); 2] =
+        [0..role.len(), text.len() - person.email.len()..text.len()].map(|range| (range, dim));
     div()
         .flex()
         .flex_col()
-        .child(
-            div()
-                .flex()
-                .flex_wrap()
-                .gap(px(6.))
-                .child(div().text_color(rgb(TEXT_DIM)).child(role))
-                .child(person.name.clone())
-                .child(div().text_color(rgb(TEXT_DIM)).child(person.email.clone())),
-        )
-        .child(div().text_color(rgb(TEXT_DIM)).child(time::full(person.time, " at ")))
+        .id(role)
+        .child(selectable("person", text).highlights(dims))
+        .child(div().text_color(rgb(TEXT_DIM)).child(selectable("time", time::full(person.time, " at "))))
 }
 
 pub fn count_label(count: usize) -> String {
@@ -345,6 +366,7 @@ impl Render for DetailsPanel {
             Some(details) => self.render_information(details, cx),
             None => render_uncommitted(changed),
         };
+        let message: Option<String> = details.as_ref().map(|details| details.message.trim().to_owned());
         let panel: Entity<Self> = cx.entity();
         let is_simple: bool = is_simple(cx);
         let count: usize = self.rows.len();
@@ -418,13 +440,27 @@ impl Render for DetailsPanel {
             )
             .child(
                 div()
+                    .id("information")
                     .relative()
                     .flex_none()
                     .h(relative(share))
                     .border_t_1()
                     .border_color(rgb(BORDER))
                     .child(information)
-                    .child(Scrollbar::vertical(&self.message_scroll)),
+                    .child(Scrollbar::vertical(&self.message_scroll))
+                    .context_menu(move |menu, window, cx| {
+                        let Some(message) = message.clone() else { return menu.label("Nothing is committed yet") };
+                        let selected: String = TextSelection::selected_text(window, cx).trim().to_owned();
+                        let refusal: Option<&'static str> = selected.is_empty().then_some("Select some text first");
+                        menu.item(
+                            PopupMenuItem::new("Copy")
+                                .on_click(move |_, window, cx| copy(selected.clone(), "Text", window, cx))
+                                .unless(refusal),
+                        )
+                        .item(PopupMenuItem::new("Copy message").on_click(move |_, window, cx| {
+                            copy(message.clone(), "Message", window, cx);
+                        }))
+                    }),
             )
             .child(div().absolute().left_0().right_0().top(px(height * (1. - share) - GAP / 2.)).child(divider)))
             .into_any_element()

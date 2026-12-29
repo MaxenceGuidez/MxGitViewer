@@ -4,6 +4,7 @@ use super::drops::{self, Answer};
 use super::init_dialog::InitDialog;
 use super::layout::{SharedLayout, appearance, chosen_layout, is_expert, is_simple, update_appearance, update_layout};
 use super::model::{Document, ForcePush, ModelEvent, RepoModel};
+use super::operation::{self, conflicts};
 use super::repo_view::RepoView;
 use super::help_dialog::HelpDialog;
 use super::rewriting::ask_force_push;
@@ -25,7 +26,7 @@ use gpui_component::button::ButtonVariants as _;
 use gpui_component::popover::Popover;
 use gpui_component::tooltip::Tooltip;
 use gpui_component::TitleBar;
-use mx_git_viewer::git::refs::Head;
+use mx_git_viewer::git::status::Operation;
 use mx_git_viewer::settings::{ActionsPlace, Appearance, Interface, Layout, RepositorySwitcher, Settings};
 use rustc_hash::FxHashSet;
 use std::path::{Path, PathBuf};
@@ -511,13 +512,14 @@ impl Workspace {
                 .when(is_idle, |button| button.on_click(move |_, window, cx| InitDialog::open(model.clone(), window, cx)));
             return Some(create.flex_none().into_any_element());
         }
-        let branch: String = match &state.snapshot.refs.head {
-            Head::Unknown => String::new(),
-            Head::Branch(name) => name.clone(),
-            Head::Detached(_) => "detached".to_owned(),
-        };
+        let branch: String = operation::branch_label(state);
+        let operation: Option<Operation> = state.status.operation;
+        let conflicts: usize = conflicts(&state.status).count();
         let (ahead, behind) = (state.status.ahead, state.status.behind);
         let is_idle: bool = state.busy.is_none();
+        let in_progress: Option<&'static str> = state.in_progress();
+        // a merge leaves the branch as it was, a rebase is on none
+        let rebasing: Option<&'static str> = in_progress.filter(|_| operation == Some(Operation::Rebase));
         // a plain push would be refused
         let is_forced: bool = is_expert(cx) && ahead > 0 && behind > 0;
         let forced: Option<ForcePush> = state
@@ -526,14 +528,15 @@ impl Workspace {
             .head_target()
             .filter(|_| is_forced)
             .and_then(|head| state.force_push_over(Some(&head)));
-        let action = |name: &'static str, glyph: &str, count: u32, tooltip: &'static str, run: fn(&mut RepoModel, &mut Context<RepoModel>)| {
+        let action = |name: &'static str, glyph: &str, count: u32, tooltip: &'static str, refusal: Option<&'static str>, run: fn(&mut RepoModel, &mut Context<RepoModel>)| {
+            let is_enabled: bool = is_idle && refusal.is_none();
             let (model, asked): (Entity<RepoModel>, Entity<RepoModel>) = (model.clone(), model.clone());
-            title_button(name, glyph, count, TEXT, is_idle)
+            title_button(name, glyph, count, TEXT, is_enabled)
                 .tooltip(move |window, cx| {
-                    let text: String = format!("{tooltip}\n{}", freshness(asked.read(cx).fetched_at));
+                    let text: String = format!("{}\n{}", refusal.unwrap_or(tooltip), freshness(asked.read(cx).fetched_at));
                     Tooltip::new(text).build(window, cx)
                 })
-                .when(is_idle, |button| button.on_click(move |_, _, cx| model.update(cx, run)))
+                .when(is_enabled, |button| button.on_click(move |_, _, cx| model.update(cx, run)))
         };
         Some(
             div()
@@ -542,12 +545,13 @@ impl Workspace {
                 .items_center()
                 .gap(px(4.))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .child(self.render_branch(branch, &model, cx))
+                .child(self.render_branch(branch, operation.is_some(), &model, cx))
+                .children(render_ways_out(&model, operation, conflicts, is_idle))
                 // remotes are checked in the background anyway
                 .when(!is_simple(cx), |bar| {
-                    bar.child(action("Fetch", "refresh-cw", 0, "Fetch every remote", RepoModel::fetch))
+                    bar.child(action("Fetch", "refresh-cw", 0, "Fetch every remote", None, RepoModel::fetch))
                 })
-                .child(action("Pull", "arrow-down-left", behind, "Pull the current branch", RepoModel::pull))
+                .child(action("Pull", "arrow-down-left", behind, "Pull the current branch", in_progress, RepoModel::pull))
                 .child(match forced {
                     Some(push) => title_button("Force push", "arrow-up-right", ahead, EXPERT, is_idle)
                         .tooltip(|window, cx| {
@@ -559,20 +563,30 @@ impl Workspace {
                             button.on_click(move |_, window, cx| ask_force_push(&model, push.clone(), window, cx))
                         })
                         .into_any_element(),
-                    None => action("Push", "arrow-up-right", ahead, "Push the current branch", RepoModel::push)
+                    None => action("Push", "arrow-up-right", ahead, "Push the current branch", rebasing, RepoModel::push)
                         .into_any_element(),
                 })
                 .into_any_element(),
         )
     }
 
-    fn render_branch(&self, branch: String, model: &Entity<RepoModel>, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn render_branch(&self, branch: String, is_busy: bool, model: &Entity<RepoModel>, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let label: Div = div()
             .flex()
             .items_center()
             .gap(px(5.))
-            .child(icon("git-branch", px(14.), rgb(TEXT_DIM)))
-            .child(div().max_w(px(240.)).truncate().text_size(FONT_SIZE).child(branch))
+            .child(match is_busy {
+                true => icon("triangle-alert", px(14.), rgb(YELLOW)),
+                false => icon("git-branch", px(14.), rgb(TEXT_DIM)),
+            })
+            .child(
+                div()
+                    .max_w(px(280.))
+                    .truncate()
+                    .text_size(FONT_SIZE)
+                    .when(is_busy, |label| label.text_color(rgb(YELLOW)))
+                    .child(branch),
+            )
             .child(icon("chevron-down", px(14.), rgb(TEXT_DIM)));
         let picker: Option<Entity<BranchPicker>> = self.branch_picker.as_ref().map(|(picker, _)| picker.clone());
         let model: Entity<RepoModel> = model.clone();
@@ -726,7 +740,42 @@ fn freshness(fetched_at: Option<Instant>) -> String {
     }
 }
 
-/// Button of a Git action, with the number of commits it is about.
+/// Next step of what is in progress, and how to give up. Conflicts also come from a stash, which Git does not follow.
+fn render_ways_out(
+    model: &Entity<RepoModel>,
+    operation: Option<Operation>,
+    conflicts: usize,
+    is_idle: bool,
+) -> Option<Div> {
+    if operation.is_none() && conflicts == 0 { return None; }
+    let way = |name: &'static str, glyph: &str, count: u32, color: u32, tooltip: String, run: fn(&Entity<RepoModel>, Option<Operation>, &mut Window, &mut App)| {
+        let model: Entity<RepoModel> = model.clone();
+        title_button(name, glyph, count, color, is_idle)
+            .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
+            .when(is_idle, |button| button.on_click(move |_, window, cx| run(&model, operation, window, cx)))
+    };
+    let name: String = operation.map(|operation| operation.name().to_lowercase()).unwrap_or_default();
+    let next: Stateful<Div> = match conflicts {
+        0 => way("Continue", "circle-play", 0, GREEN, format!("Finish the {name}"), |model, operation, _, cx| {
+            if let Some(operation) = operation {
+                operation::proceed(model, operation, cx);
+            }
+        }),
+        count => way("Resolve", "wrench", count as u32, GREEN, "Open the next file in conflict".to_owned(), |model, _, _, cx| {
+            operation::resolve(model, cx);
+        }),
+    };
+    let abort: Option<Stateful<Div>> = operation.map(|_| {
+        way("Abort", "circle-x", 0, RED, format!("Give up the {name}"), |model, operation, window, cx| {
+            if let Some(operation) = operation {
+                operation::ask_abort(model, operation, window, cx);
+            }
+        })
+    });
+    Some(div().flex().flex_none().items_center().gap(px(4.)).child(next).children(abort))
+}
+
+/// Button of a Git action, with the number of commits or of files it is about.
 fn title_button(name: &'static str, glyph: &str, count: u32, color: u32, is_enabled: bool) -> Stateful<Div> {
     let color: u32 = if is_enabled { color } else { 0x5a5d63 };
     div()

@@ -2,14 +2,15 @@ use super::details_panel::{count_label, secondary_label};
 use super::inclusion::Inclusion;
 use super::drops;
 use super::file_picker::{Entry, FilePicker, Files};
-use super::layout::{self, Divider, DraggedDivider, GAP, Resize, SharedLayout, is_simple, layout, update_layout};
+use super::layout::{self, Divider, DraggedDivider, GAP, Resize, SharedLayout, appearance, is_simple, layout, update_layout};
 use super::model::{Document, ModelEvent, RepoModel};
+use super::operation::{self, HAS_CONFLICTS};
 use super::prompt::{self, Prompt};
 use super::theme::*;
 use super::tree::{Node, TreeRow, flat_rows, tree_rows};
 use super::widgets::{
-    Refusable as _, button, checkbox, chevron, dragged_label, empty_state, file_label, icon, icon_button, panel_header, path_icon,
-    path_menus, separator, toggle_button, toolbar,
+    DraggedLabel, Refusable as _, button, checkbox, chevron, dragged_label, empty_state, file_label, icon, icon_button, panel_header,
+    path_icon, path_menus, selected_row, separator, toggle_button, toolbar,
 };
 use anyhow::Result;
 use gpui::{
@@ -24,11 +25,11 @@ use gpui_component::scroll::Scrollbar;
 use gpui_component::tooltip::Tooltip;
 use gpui_component::Disableable as _;
 use mx_git_viewer::changelists::{self, Changelist, Edit, ListedChange, Source};
-use mx_git_viewer::git::command::{self, CommitRequest, Side};
+use mx_git_viewer::git::command::{self, CommitRequest};
 use mx_git_viewer::git::diff::DiffSource;
 use mx_git_viewer::git::ignore::ignore;
 use mx_git_viewer::git::status::{ChangeKind, FileChange, Operation, split_path};
-use mx_git_viewer::settings::{Panel, Zone};
+use mx_git_viewer::settings::{ConflictView, Panel, Zone};
 use rustc_hash::FxHashSet;
 use std::cmp::Ordering;
 use std::ops::Range;
@@ -37,7 +38,6 @@ use std::path::{Path, PathBuf};
 /// Why entries and buttons are greyed out.
 pub const NO_NEW_FILE: &str = "There is no new file";
 pub const NOTHING_TO_ROLL_BACK: &str = "There is nothing to roll back";
-const HAS_CONFLICTS: &str = "Resolve the conflicts first";
 
 const FORM_MIN_HEIGHT: f32 = 120.;
 
@@ -190,7 +190,7 @@ impl CommitPanel {
             .into_iter()
             .map(|change| (change.clone(), model.inclusion(&change.path).clone()))
             .collect();
-        if message.is_empty() || changes.is_empty() || has_conflicts(model) { return; }
+        if message.is_empty() || changes.is_empty() || operation::has_conflicts(&model.status) { return; }
         let is_merging: bool = model.status.operation.is_some();
         let count: usize = changes.len();
         let committed: Vec<(FileChange, Inclusion)> = changes.clone();
@@ -285,16 +285,7 @@ impl CommitPanel {
         let Some(change) = model.status.changes.get(file).cloned() else { return };
         let modifiers: gpui::Modifiers = event.modifiers();
         if modifiers.shift {
-            let anchor: usize = self.anchor.unwrap_or(index).min(self.rows.len() - 1);
-            let paths: Vec<String> = self.rows[anchor.min(index)..=anchor.max(index)]
-                .iter()
-                .filter_map(|row| match row {
-                    Row::Tree { row: TreeRow { node: Node::File { index }, .. } } => model.status.changes.get(*index),
-                    _ => None,
-                })
-                .map(|change| change.path.clone())
-                .collect();
-            self.selected = FxHashSet::from_iter(paths);
+            self.select_up_to(index, cx);
         } else if modifiers.secondary(cx) {
             if !self.selected.remove(&change.path) {
                 self.selected.insert(change.path.clone());
@@ -306,6 +297,79 @@ impl CommitPanel {
             self.show_diff(change, cx);
         }
         cx.notify();
+    }
+
+    /// Selects every file between the last row clicked and this one.
+    fn select_up_to(&mut self, index: usize, cx: &mut Context<Self>) {
+        let model: &RepoModel = self.model.read(cx);
+        let anchor: usize = self.anchor.unwrap_or(index).min(self.rows.len() - 1);
+        let mut selected: FxHashSet<String> = FxHashSet::default();
+        for row in anchor.min(index)..=anchor.max(index) {
+            let Row::Tree { row: TreeRow { node, .. } } = &self.rows[row] else { continue };
+            match node {
+                Node::File { index } => selected.extend(model.status.changes.get(*index).map(|change| change.path.clone())),
+                // the files of an open one have their own rows, unless the selection ends there
+                Node::Directory { path, .. } if self.collapsed.contains(path) || (row == index && index >= anchor) => {
+                    selected.extend(self.files_under(row, path, model).into_iter().map(|change| change.path.clone()));
+                }
+                Node::Directory { .. } => {}
+            }
+        }
+        self.selected = selected;
+        cx.notify();
+    }
+
+    /// Files of a directory, in the changelist that its row is in.
+    fn files_under<'a>(&self, row: usize, directory: &str, model: &'a RepoModel) -> Vec<&'a FileChange> {
+        self.rows[..row]
+            .iter()
+            .rev()
+            .find_map(|row| match row {
+                Row::Section { files, .. } => Some(files),
+                Row::Tree { .. } => None,
+            })
+            .into_iter()
+            .flatten()
+            .filter_map(|&file| model.status.changes.get(file))
+            .filter(|change| change.path.starts_with(directory))
+            .collect()
+    }
+
+    fn click_directory(&mut self, index: usize, path: &str, event: &ClickEvent, cx: &mut Context<Self>) {
+        let modifiers: gpui::Modifiers = event.modifiers();
+        if modifiers.shift { return self.select_up_to(index, cx); }
+        if modifiers.secondary(cx) {
+            let files: Vec<String> =
+                self.files_under(index, path, self.model.read(cx)).into_iter().map(|change| change.path.clone()).collect();
+            if files.iter().all(|file| self.selected.contains(file)) {
+                self.selected.retain(|selected| !files.contains(selected));
+            } else {
+                self.selected.extend(files);
+            }
+            self.anchor = Some(index);
+            cx.notify();
+            return;
+        }
+        if !self.collapsed.remove(path) {
+            self.collapsed.insert(path.to_owned());
+        }
+        self.rebuild(cx);
+    }
+
+    /// A directory is once all of its files are. An open one with the only file selected looks like more than what it is.
+    fn is_selected(&self, index: usize, model: &RepoModel) -> bool {
+        if self.selected.is_empty() { return false; }
+        match self.rows.get(index) {
+            Some(Row::Tree { row: TreeRow { node: Node::File { index }, .. } }) => {
+                model.status.changes.get(*index).is_some_and(|change| self.selected.contains(&change.path))
+            }
+            Some(Row::Tree { row: TreeRow { node: Node::Directory { path, count, .. }, .. } }) => {
+                *count <= self.selected.len()
+                    && (self.selected.len() > 1 || self.collapsed.contains(path))
+                    && self.files_under(index, path, model).iter().all(|change| self.selected.contains(&change.path))
+            }
+            _ => false,
+        }
     }
 
     fn show_diff(&self, change: FileChange, cx: &mut Context<Self>) {
@@ -470,6 +534,7 @@ impl CommitPanel {
 
     fn render_tree_row(&self, index: usize, row: TreeRow, cx: &mut Context<Self>) -> AnyElement {
         let model: &RepoModel = self.model.read(cx);
+        let is_selected: bool = self.is_selected(index, model);
         let base: Stateful<Div> = div()
             .id(index)
             .flex()
@@ -479,26 +544,21 @@ impl CommitPanel {
             .pl(px(22. + 16. * row.depth as f32))
             .pr(px(8.))
             .gap(px(6.))
-            .rounded(px(5.));
+            .rounded(px(5.))
+            .map(|row| match is_selected {
+                true => selected_row(row, index > 0 && self.is_selected(index - 1, model), self.is_selected(index + 1, model)),
+                false => row.hover(|style| style.bg(rgb(HOVER))),
+            });
         match row.node {
             Node::Directory { path, label, count } => {
                 let is_open: bool = !self.collapsed.contains(&path);
-                let inside: Vec<&FileChange> = self.rows[..index]
-                    .iter()
-                    .rev()
-                    .find_map(|row| match row {
-                        Row::Section { files, .. } => Some(files),
-                        Row::Tree { .. } => None,
-                    })
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|&file| model.status.changes.get(file))
-                    .filter(|change| change.path.starts_with(&path))
-                    .collect();
+                let inside: Vec<&FileChange> = self.files_under(index, &path, model);
                 let (is_any, is_all): (bool, bool) = included_among(model, &inside);
                 let paths: Vec<String> = inside.iter().map(|change| change.path.clone()).collect();
-                base.hover(|style| style.bg(rgb(HOVER)))
-                    .child(chevron(is_open))
+                let files: Vec<String> = paths.clone();
+                let dragged: Vec<String> = if is_selected { self.selected.iter().cloned().collect() } else { paths.clone() };
+                let workdir: PathBuf = model.workdir.clone();
+                base.child(chevron(is_open))
                     .child(checkbox(("directory", index), is_any, !is_all).on_click(cx.listener(
                         move |this, _, _, cx| {
                             cx.stop_propagation();
@@ -508,27 +568,27 @@ impl CommitPanel {
                     .child(icon("folder", px(14.), rgb(FOLDER)))
                     .child(div().truncate().child(label))
                     .child(div().flex_none().text_color(rgb(TEXT_FAINT)).child(count_label(count)))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if !this.collapsed.remove(&path) {
-                            this.collapsed.insert(path.clone());
+                    .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| this.click_directory(index, &path, event, cx)))
+                    .on_mouse_down(MouseButton::Right, cx.listener(move |this, _, _, cx| {
+                        this.context = Some(MenuTarget::Files);
+                        if !files.iter().all(|file| this.selected.contains(file)) {
+                            this.selected = files.iter().cloned().collect();
                         }
-                        this.rebuild(cx);
+                        cx.notify();
                     }))
+                    .on_drag(DraggedFiles(dragged), move |files, _, window, cx| carry(files, &workdir, window, cx))
                     .into_any_element()
             }
             Node::File { index: file } => {
                 let Some(change) = model.status.changes.get(file) else { return base.into_any_element() };
                 let inclusion: &Inclusion = model.inclusion(&change.path);
                 let (is_any, is_all): (bool, bool) = (*inclusion != Inclusion::None, *inclusion == Inclusion::All);
-                let is_selected: bool = self.selected.contains(&change.path);
                 let path: String = change.path.clone();
                 let context_path: String = change.path.clone();
                 let workdir: PathBuf = model.workdir.clone();
                 let dragged: Vec<String> =
                     if is_selected { self.selected.iter().cloned().collect() } else { vec![change.path.clone()] };
-                base.when(is_selected, |row| row.bg(rgb(SELECTION)))
-                    .when(!is_selected, |row| row.hover(|style| style.bg(rgb(HOVER))))
-                    .child(div().flex_none().w(px(14.)))
+                base.child(div().flex_none().w(px(14.)))
                     .child(checkbox(("file", index), is_any, !is_all).on_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
                         let paths: Vec<String> = if this.selected.contains(&path) {
@@ -552,13 +612,7 @@ impl CommitPanel {
                         }
                         cx.notify();
                     }))
-                    .on_drag(DraggedFiles(dragged), move |files, _, window, cx| {
-                        let label: String = count_label(files.0.len());
-                        let documents: Vec<Document> =
-                            files.0.iter().map(|path| Document::File { path: path.clone() }).collect();
-                        drops::carry(documents, workdir.clone(), window, cx);
-                        cx.new(|_| dragged_label(label))
-                    })
+                    .on_drag(DraggedFiles(dragged), move |files, _, window, cx| carry(files, &workdir, window, cx))
                     .into_any_element()
             }
         }
@@ -585,6 +639,8 @@ impl CommitPanel {
         let model: &RepoModel = self.model.read(cx);
         let has_tracked: bool = tracked(&model.status.changes).next().is_some();
         let is_clean: bool = model.has_status && model.status.changes.is_empty();
+        let stash_refusal: Option<&'static str> =
+            model.in_progress().or(is_clean.then_some("There is nothing to stash"));
         let bar: Div = toolbar()
             .child(icon_button("refresh-changes", "refresh-cw", "Refresh", true).on_click(cx.listener(
                 |this, _, _, cx| this.model.update(cx, |model, cx| model.refresh(cx)),
@@ -594,8 +650,10 @@ impl CommitPanel {
             )));
         if is_simple(cx) { return bar; }
         bar.child(
-            icon_button("stash", "archive", if is_clean { "There is nothing to stash" } else { "Stash all changes" }, !is_clean)
-                .on_click(cx.listener(|this, _, window, cx| this.stash(window, cx))),
+            icon_button("stash", "archive", stash_refusal.unwrap_or("Stash all changes"), stash_refusal.is_none())
+                .when(stash_refusal.is_none(), |button| {
+                    button.on_click(cx.listener(|this, _, window, cx| this.stash(window, cx)))
+                }),
         )
         .child(
             icon_button("new-changelist", "list-plus", "New changelist", true)
@@ -630,19 +688,20 @@ impl CommitPanel {
     }
 
     fn render_operation(&self, operation: Operation, cx: &mut Context<Self>) -> impl IntoElement {
-        let command: &'static str = operation.command();
-        let has_conflicts: bool = has_conflicts(self.model.read(cx));
+        let name: &str = operation.name();
+        let has_conflicts: bool = operation::has_conflicts(&self.model.read(cx).status);
         let text: String = if has_conflicts {
-            format!("Conflicts in the {command}")
+            format!("{name} conflicts")
         } else {
-            format!("A {command} is in progress")
+            format!("{name} in progress")
         };
-        let action = |id: &'static str, label: &'static str, flag: &'static str, cx: &mut Context<Self>| {
-            let is_disabled: bool = has_conflicts && flag == "--continue";
-            let button: Button = button(id, label).outline().disabled(is_disabled).on_click(cx.listener(
-                move |this, _, _, cx| this.model.update(cx, |model, cx| model.git("Working…", &[command, flag], cx)),
-            ));
-            if is_disabled { button.tooltip(HAS_CONFLICTS) } else { button }
+        let main: Button = match has_conflicts {
+            true => button("resolve", "Resolve")
+                .outline()
+                .on_click(cx.listener(|this, _, _, cx| operation::resolve(&this.model, cx))),
+            false => button("continue", "Continue")
+                .outline()
+                .on_click(cx.listener(move |this, _, _, cx| operation::proceed(&this.model, operation, cx))),
         };
         div()
             .flex()
@@ -654,9 +713,18 @@ impl CommitPanel {
             .bg(rgb(0x3d3223))
             .child(icon("triangle-alert", px(15.), rgb(YELLOW)))
             .child(div().flex_1().min_w_0().truncate().child(text))
-            .child(action("continue", "Continue", "--continue", cx))
-            .child(action("abort", "Abort", "--abort", cx))
+            .child(main)
+            .child(button("abort", "Abort").outline().on_click(
+                cx.listener(move |this, _, window, cx| operation::ask_abort(&this.model, operation, window, cx)),
+            ))
     }
+}
+
+fn carry(files: &DraggedFiles, workdir: &Path, window: &mut Window, cx: &mut App) -> Entity<DraggedLabel> {
+    let documents: Vec<Document> = files.0.iter().map(|path| Document::File { path: path.clone() }).collect();
+    drops::carry(documents, workdir.to_owned(), window, cx);
+    let label: String = count_label(files.0.len());
+    cx.new(|_| dragged_label(label))
 }
 
 fn included(model: &RepoModel) -> Vec<&FileChange> {
@@ -668,10 +736,6 @@ fn included_among(model: &RepoModel, changes: &[&FileChange]) -> (bool, bool) {
     let mut inclusions = changes.iter().map(|change| model.inclusion(&change.path));
     let is_all: bool = inclusions.clone().all(|inclusion| *inclusion == Inclusion::All);
     (inclusions.any(|inclusion| *inclusion != Inclusion::None), is_all)
-}
-
-fn has_conflicts(model: &RepoModel) -> bool {
-    model.status.changes.iter().any(|change| change.kind == ChangeKind::Conflicted)
 }
 
 fn untracked<'a>(changes: impl Iterator<Item = &'a FileChange>) -> Vec<String> {
@@ -798,7 +862,8 @@ fn files_menu(
 
     let show: PopupMenuItem = {
         let panel: Entity<CommitPanel> = panel.clone();
-        PopupMenuItem::new("Show diff").on_click(move |_, _, cx| {
+        let is_merged: bool = first.kind == ChangeKind::Conflicted && appearance(cx).conflicts == ConflictView::Panes;
+        PopupMenuItem::new(if is_merged { "Resolve conflicts" } else { "Show diff" }).on_click(move |_, _, cx| {
             let change: FileChange = first.clone();
             panel.update(cx, |panel, cx| panel.show_diff(change, cx));
         })
@@ -810,28 +875,25 @@ fn files_menu(
         .map(|change| change.path.clone())
         .collect();
     if !conflicts.is_empty() {
-        // a rebase replays your commits onto the other branch, which swaps the sides
-        let (yours, theirs): (Side, Side) = match model.read(cx).status.operation {
-            Some(Operation::Rebase) => (Side::Theirs, Side::Ours),
-            _ => (Side::Ours, Side::Theirs),
-        };
-        let resolve = |label: &'static str, side: Option<Side>| {
-            let model: Entity<RepoModel> = model.clone();
-            let conflicts: Vec<String> = conflicts.clone();
+        let accept = |label: &'static str, is_yours: bool| {
+            let (model, conflicts): (Entity<RepoModel>, Vec<String>) = (model.clone(), conflicts.clone());
             PopupMenuItem::new(label).on_click(move |_, _, cx| {
+                model.update(cx, |model, cx| model.accept_side(conflicts.clone(), is_yours, cx));
+            })
+        };
+        let mark: PopupMenuItem = {
+            let (model, conflicts): (Entity<RepoModel>, Vec<String>) = (model.clone(), conflicts.clone());
+            PopupMenuItem::new("Mark as resolved").on_click(move |_, _, cx| {
                 let paths: Vec<String> = conflicts.clone();
-                let job = move |workdir: &Path| match side {
-                    Some(side) => command::accept_side(workdir, side, &paths),
-                    None => command::run_on_paths(workdir, &["add", "--all"], &paths),
-                };
+                let job = move |workdir: &Path| command::run_on_paths(workdir, &["add", "--all"], &paths);
                 model.update(cx, |model, cx| model.execute("Resolving…", None, job, cx).detach());
             })
         };
         menu = menu
             .separator()
-            .item(resolve("Accept yours", Some(yours)))
-            .item(resolve("Accept theirs", Some(theirs)))
-            .item(resolve("Mark as resolved", None))
+            .item(accept("Accept yours", true))
+            .item(accept("Accept theirs", false))
+            .item(mark)
             .separator();
     }
     if new_files(&changes).count() == changes.len() {
@@ -977,7 +1039,7 @@ impl Render for CommitPanel {
         let operation: Option<Operation> = model.status.operation;
         let is_clean: bool = model.has_status && model.status.changes.is_empty();
         let has_message: bool = !self.message.read(cx).value().trim().is_empty();
-        let has_conflicts: bool = has_conflicts(model);
+        let has_conflicts: bool = operation::has_conflicts(&model.status);
         let refusal: Option<&'static str> = match () {
             () if is_busy => Some("Wait for the end of what is running"),
             () if has_conflicts => Some(HAS_CONFLICTS),

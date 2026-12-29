@@ -5,13 +5,14 @@ use super::prompt::{self, Prompt};
 use super::updates::Updates;
 use super::widgets::{button, empty_state, icon};
 use gpui::{
-    AnyElement, App, AppContext as _, Context, Div, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Render, Stateful,
+    AnyElement, App, AppContext as _, Context, Div, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Render, ScrollHandle, Stateful,
     StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, prelude::FluentBuilder as _, px, relative, rgb,
 };
 use gpui_component::WindowExt as _;
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::InputState;
-use mx_git_viewer::settings::{ActionsPlace, Appearance, Interface, Layout, RepositorySwitcher};
+use gpui_component::scroll::Scrollbar;
+use mx_git_viewer::settings::{ActionsPlace, Appearance, ConflictView, Interface, Layout, RepositorySwitcher};
 use std::rc::Rc;
 
 const ERASE_WARNING: &str = "These are deleted for good:\n\n\
@@ -52,7 +53,7 @@ impl Page {
     /// What the search finds the page by, in lowercase.
     fn keywords(self) -> &'static str {
         match self {
-            Self::Appearance => "appearance design interface simple simplified complete mode layout repositories repository tabs menu dropdown git actions center right panels size shared same own",
+            Self::Appearance => "appearance design interface simple simplified complete mode layout repositories repository tabs menu dropdown git actions center right panels size shared same own conflicts merge three panes markers",
             Self::Git => "git version update release installer download",
             Self::Application => "mxgitviewer application version update release installer download new",
             Self::Reset => "reset restore default clear erase delete all data cache settings",
@@ -72,6 +73,8 @@ pub struct SettingsDialog {
     page: Page,
     git: Entity<Updates>,
     application: Entity<Updates>,
+    /// Of the appearance.
+    scroll: ScrollHandle,
     on_erase: Rc<Erase>,
     _subscriptions: Vec<Subscription>,
 }
@@ -100,7 +103,7 @@ impl SettingsDialog {
                 () if application.read(cx).notice().is_some() => Page::Application,
                 () => Page::Appearance,
             };
-            Self { search, page, git, application, on_erase: Rc::new(on_erase), _subscriptions: subscriptions }
+            Self { search, page, git, application, scroll: ScrollHandle::new(), on_erase: Rc::new(on_erase), _subscriptions: subscriptions }
         });
         paged_dialog::open("Settings", dialog, window, cx);
     }
@@ -169,10 +172,12 @@ impl SettingsDialog {
     }
 }
 
-fn render_appearance(cx: &App) -> AnyElement {
+fn render_appearance(scroll: &ScrollHandle, cx: &App) -> AnyElement {
     let (switcher, place): (RepositorySwitcher, ActionsPlace) =
         (appearance(cx).repository_switcher, appearance(cx).actions_place);
-    let Appearance { has_own_layouts, interface, .. } = appearance(cx);
+    let Appearance { has_own_layouts, interface, conflicts, .. } = appearance(cx);
+    // people who are not developers can do without the markers, unless they are already there
+    let has_conflicts: bool = interface != Interface::Simple || conflicts == ConflictView::Markers;
     let block = |width: f32, color: u32| div().flex_none().h(px(8.)).w(px(width)).rounded(px(3.)).bg(rgb(color));
     let bar = || div().flex().items_center().size_full().px(px(10.)).gap(px(5.));
     let actions = || div().flex().gap(px(5.)).children([ACCENT; 3].map(|color| block(22., color)));
@@ -184,13 +189,14 @@ fn render_appearance(cx: &App) -> AnyElement {
             .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(title))
             .child(div().flex().gap(px(14.)).children(choices))
     };
-    div()
+    let content = div()
         .id("appearance")
         .flex()
         .flex_col()
         .size_full()
-        .pr(px(4.))
+        .pr(px(14.))
         .overflow_y_scroll()
+        .track_scroll(scroll)
         .gap(px(22.))
         .child(section("Interface (Ctrl+Shift+M)", vec![
             choice("Simple", interface == Interface::Simple, |cx| {
@@ -209,6 +215,22 @@ fn render_appearance(cx: &App) -> AnyElement {
             .child(hint("Also rewrites commits that are pushed").text_color(rgb(EXPERT)))
             .into_any_element(),
         ]))
+        .when(has_conflicts, |page| {
+            page.child(section("Files in conflict", vec![
+                choice("Three panes", conflicts == ConflictView::Panes, |cx| {
+                    update_appearance(cx, |appearance| appearance.conflicts = ConflictView::Panes);
+                })
+                .child(merge_miniature())
+                .child(hint("Yours, the result and theirs side by side"))
+                .into_any_element(),
+                choice("Git markers", conflicts == ConflictView::Markers, |cx| {
+                    update_appearance(cx, |appearance| appearance.conflicts = ConflictView::Markers);
+                })
+                .child(markers_miniature())
+                .child(hint("The file as Git writes it, to edit by hand"))
+                .into_any_element(),
+            ]))
+        })
         .child(section("Repositories", vec![
             choice("Tabs", switcher == RepositorySwitcher::Tabs, |cx| {
                 update_appearance(cx, |appearance| appearance.repository_switcher = RepositorySwitcher::Tabs);
@@ -244,8 +266,8 @@ fn render_appearance(cx: &App) -> AnyElement {
             })
             .child(div().flex().gap(px(8.)).children([miniature(0.35, 0.), miniature(0.2, 0.45)]))
             .into_any_element(),
-        ]))
-        .into_any_element()
+        ]));
+    div().relative().size_full().child(content).child(Scrollbar::vertical(scroll)).into_any_element()
 }
 
 /// Window in miniature, with a panel on the left and one at the bottom.
@@ -270,6 +292,43 @@ fn miniature(left: f32, bottom: f32) -> Div {
                 .child(block().h_full().flex_1()),
         )
         .when(bottom > 0., |window| window.child(block().w_full().h(relative(bottom)).bg(rgb(ACCENT))))
+}
+
+fn merge_miniature() -> Div {
+    let line = |width: f32, color: u32| div().h(px(4.)).w(relative(width)).rounded(px(2.)).bg(rgb(color));
+    let pane = |color: u32| {
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .justify_center()
+            .gap(px(5.))
+            .px(px(6.))
+            .rounded(px(3.))
+            .bg(rgb(ISLAND))
+            .children([line(0.7, TEXT_FAINT), line(0.9, color), line(0.5, TEXT_FAINT)])
+    };
+    div().flex().h(px(58.)).p(px(5.)).gap(px(3.)).rounded(px(5.)).bg(rgb(WINDOW)).children([ACCENT, GREEN, PURPLE].map(pane))
+}
+
+fn markers_miniature() -> Div {
+    let line = |text: &'static str, color: u32| div().line_height(px(11.)).text_color(rgb(color)).child(text);
+    div()
+        .flex()
+        .flex_col()
+        .justify_center()
+        .h(px(58.))
+        .px(px(10.))
+        .rounded(px(5.))
+        .bg(rgb(WINDOW))
+        .font_family(MONO_FONT)
+        .text_size(px(9.))
+        .children([
+            line("<<<<<<< HEAD", TEXT_DIM),
+            line("yours", LINK),
+            line("=======", TEXT_DIM),
+            line("theirs", PURPLE),
+        ])
 }
 
 fn hint(text: &'static str) -> Div {
@@ -324,7 +383,7 @@ impl Render for SettingsDialog {
         }
         let content: AnyElement = match self.page {
             _ if found.is_empty() => empty_state("Nothing found").into_any_element(),
-            Page::Appearance => render_appearance(cx),
+            Page::Appearance => render_appearance(&self.scroll, cx),
             Page::Git => self.git.clone().into_any_element(),
             Page::Application => self.application.clone().into_any_element(),
             Page::Reset => self.render_reset(),
@@ -344,5 +403,6 @@ mod tests {
         assert!(Page::Git.matches("Git upd"));
         assert!(!Page::Git.matches("git theme"));
         assert!(Page::Appearance.matches("repositories drop"));
+        assert!(Page::Appearance.matches("conflict marker"));
     }
 }

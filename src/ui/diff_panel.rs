@@ -1,13 +1,15 @@
-//! Tab of the viewer: finds out how to show a document, as a text, a diff, a page or a picture.
+//! Tab of the viewer: finds out how to show a document, as a text, a diff, a merge, a page or a picture.
 
 use super::diff_view::{DiffView, DiffViewEvent, Versions};
 use super::file_editor::{FileEditor, FileEditorEvent, Role};
 use super::image_view::{self, Picture, Pictures};
+use super::layout::{SharedLayout, appearance};
 use super::markdown_view::{Page, Pages, Source, Twins, is_markdown};
+use super::merge_view::{MergeView, MergeViewEvent, view_buttons};
 use super::model::{Document, ModelEvent, RepoModel};
 use super::search_bar::Searchable as _;
 use super::theme::*;
-use super::widgets::{banner, empty_state, icon, icon_button, weight};
+use super::widgets::{banner, empty_state, icon, icon_button, text_link, weight};
 use crate::memory;
 use anyhow::{Context as _, Result};
 use gpui::{
@@ -23,8 +25,10 @@ use mx_git_viewer::git::contents::{self, Version};
 use mx_git_viewer::git::diff::{self, DiffSource};
 use mx_git_viewer::git::files;
 use mx_git_viewer::git::line_changes::Committed;
-use mx_git_viewer::git::status::{ChangeKind, FileChange};
+use mx_git_viewer::git::merge::{self, Merge, Reading};
+use mx_git_viewer::git::status::{ChangeKind, FileChange, Operation};
 use mx_git_viewer::images;
+use mx_git_viewer::settings::ConflictView;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -57,6 +61,7 @@ enum Body {
     /// A file, with its committed version.
     File(TextFile, Role, Option<Arc<Committed>>),
     Diff(Box<Versions>),
+    Merge(Box<Merge>, TextFile),
     /// Said in place of the text.
     Notice(String),
 }
@@ -65,7 +70,17 @@ enum Body {
 enum Sheet {
     File(Entity<FileEditor>),
     Diff(Entity<DiffView>),
+    Merge(Entity<MergeView>),
     Notice(String),
+}
+
+/// Why a file in conflict is not shown as a merge.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Unmerged {
+    /// The settings ask for the markers.
+    Markers,
+    Deleted { by_yours: bool },
+    NotText,
 }
 
 /// Text that has a search of its own.
@@ -101,6 +116,7 @@ struct Content {
     body: Option<Body>,
     visual: Option<Result<Visual>>,
     is_ignored: bool,
+    unmerged: Option<Unmerged>,
 }
 
 /// Tab of the viewer: a side-by-side diff, or a file of the working tree.
@@ -116,6 +132,9 @@ pub struct DiffPanel {
     /// View that the content was read for.
     drawn: View,
     error: Option<String>,
+    unmerged: Option<Unmerged>,
+    /// How files in conflict were shown last.
+    conflicts: ConflictView,
     /// Line of the working tree to go to, once the content is read.
     wanted: Option<usize>,
     focus: FocusHandle,
@@ -148,6 +167,7 @@ impl DiffPanel {
                 }
             }),
             cx.observe(&model, |_, _, cx| cx.notify()),
+            cx.observe_global::<SharedLayout>(Self::follow_settings),
             cx.on_release(|this, cx| {
                 if let Some(pictures) = this.pictures.take() {
                     image_view::release(&pictures, None, cx);
@@ -170,6 +190,8 @@ impl DiffPanel {
             view,
             drawn: view,
             error: None,
+            unmerged: None,
+            conflicts: appearance(cx).conflicts,
             wanted: None,
             focus,
             window: window.window_handle(),
@@ -182,6 +204,16 @@ impl DiffPanel {
         };
         panel.load(cx);
         panel
+    }
+
+    fn follow_settings(&mut self, cx: &mut Context<Self>) {
+        let conflicts: ConflictView = appearance(cx).conflicts;
+        if std::mem::replace(&mut self.conflicts, conflicts) == conflicts { return; }
+        let is_conflicted: bool = matches!(&self.document, Document::Diff { change, .. } if change.kind == ChangeKind::Conflicted);
+        // the other view starts from the disk
+        if is_conflicted && self.save_now(cx) {
+            self.follow_worktree(cx);
+        }
     }
 
     pub fn set_visible(&mut self, is_visible: bool, cx: &mut Context<Self>) {
@@ -210,6 +242,7 @@ impl DiffPanel {
         match &self.sheet {
             Some(Sheet::File(editor)) => editor.update(cx, |editor, cx| editor.set_path(path, cx)),
             Some(Sheet::Diff(diff)) => diff.update(cx, |diff, cx| diff.set_path(path, cx)),
+            Some(Sheet::Merge(merge)) => merge.update(cx, |merge, cx| merge.set_path(path, cx)),
             _ => {}
         }
         if !self.has_views() {
@@ -223,12 +256,14 @@ impl DiffPanel {
         match self.sheet.as_ref()? {
             Sheet::File(editor) => Some(editor.clone()),
             Sheet::Diff(diff) => diff.read(cx).editor(1).cloned(),
+            Sheet::Merge(merge) => Some(merge.read(cx).result().clone()),
             Sheet::Notice(_) => None,
         }
     }
 
     fn has_views(&self) -> bool {
-        is_markdown(self.document.path()) || images::is_vector(self.document.path())
+        !matches!(self.sheet, Some(Sheet::Merge(_)))
+            && (is_markdown(self.document.path()) || images::is_vector(self.document.path()))
     }
 
     fn set_view(&mut self, view: View, cx: &mut Context<Self>) {
@@ -260,6 +295,7 @@ impl DiffPanel {
         let model: &RepoModel = self.model.read(cx);
         let workdir: std::path::PathBuf = model.workdir.clone();
         let has_head: bool = model.has_head();
+        let (operation, conflicts): (Option<Operation>, ConflictView) = (model.status.operation, self.conflicts);
         let document: Document = self.document.clone();
         let change: Option<FileChange> = model.change_of(document.path()).cloned();
         let has_versions: bool = model.is_repository() && !document.is_outside();
@@ -271,10 +307,17 @@ impl DiffPanel {
             self.editor(cx).map_or((None, 0), |editor| (editor.read(cx).committed(), editor.read(cx).saves()));
         let svg: gpui::SvgRenderer = cx.svg_renderer();
         let read: Task<Result<Content>> = cx.background_executor().spawn(async move {
+            let mut unmerged: Option<Unmerged> = None;
             let body: Option<Body> = match &document {
                 _ if !has_body => None,
                 Document::File { path } => {
                     Some(read_file(&workdir, path, has_versions.then_some((change.as_ref(), committed)))?)
+                }
+                Document::Diff { source: DiffSource::Worktree, change }
+                    if change.kind == ChangeKind::Conflicted
+                        && let Some((merge, file)) = read_merge(&workdir, change, operation, conflicts, &mut unmerged)? =>
+                {
+                    Some(Body::Merge(merge, file))
                 }
                 Document::Diff { source, change } => {
                     let versions = memory::on_own_thread(|| Versions::read(&workdir, source, change, has_head))?;
@@ -298,7 +341,7 @@ impl DiffPanel {
                 && has_versions
                 && !is_known
                 && files::is_ignored(&workdir, document.path());
-            Ok(Content { body, visual, is_ignored })
+            Ok(Content { body, visual, is_ignored, unmerged })
         });
         let window: AnyWindowHandle = self.window;
         self.task = Some(cx.spawn(async move |this, cx| {
@@ -315,11 +358,13 @@ impl DiffPanel {
         self.error = None;
         self.visual_error = None;
         let visual: Option<Result<Visual>> = match result {
-            Ok(Content { body, visual, is_ignored }) => {
+            Ok(Content { body, visual, is_ignored, unmerged }) => {
                 self.is_ignored = is_ignored;
+                self.unmerged = unmerged;
                 match body {
                     Some(Body::File(file, role, committed)) => self.show_file(file, role, committed, saves, window, cx),
                     Some(Body::Diff(versions)) => self.show_diff(*versions, saves, window, cx),
+                    Some(Body::Merge(merge, file)) => self.show_merge(*merge, file, saves, window, cx),
                     Some(Body::Notice(notice)) => self.sheet = Some(Sheet::Notice(notice)),
                     None => {}
                 }
@@ -410,10 +455,33 @@ impl DiffPanel {
         }
     }
 
+    fn show_merge(&mut self, merge: Merge, file: TextFile, saves: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(Sheet::Merge(view)) = &self.sheet
+            && view.read(cx).is_same(&merge)
+        {
+            let is_taken: bool = view.update(cx, |view, cx| view.follow(file, saves, window, cx));
+            self.is_stale |= !is_taken && !self.is_visible;
+            return;
+        }
+        let (model, path): (Entity<RepoModel>, String) = (self.model.clone(), self.document.path().to_owned());
+        let view: Entity<MergeView> = cx.new(|cx| MergeView::new(model, path, merge, file, window, cx));
+        cx.subscribe(&view, |this, _, event, cx| match event {
+            MergeViewEvent::Reload => this.load(cx),
+        })
+        .detach();
+        self.sheet = Some(Sheet::Merge(view));
+        if self.focus.is_focused(window) {
+            self.focus_diff(window, cx);
+        }
+    }
+
     /// The focus of the panel belongs to the cursor of its diff, once there is one.
     fn focus_diff(&self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(Sheet::Diff(diff)) = self.sheet.as_ref().filter(|_| self.drawn != View::Preview) else { return };
-        diff.update(cx, |diff, cx| diff.focus(window, cx));
+        match self.sheet.as_ref().filter(|_| self.drawn != View::Preview) {
+            Some(Sheet::Diff(diff)) => diff.update(cx, |diff, cx| diff.focus(window, cx)),
+            Some(Sheet::Merge(merge)) => merge.update(cx, |merge, cx| merge.focus(window, cx)),
+            _ => {}
+        }
     }
 
     fn draw_page_later(&mut self, cx: &mut Context<Self>) {
@@ -449,6 +517,9 @@ impl DiffPanel {
                 Some(Sheet::Diff(diff)) => {
                     let sides = [1, 0].into_iter().filter_map(|side| diff.read(cx).editor(side).cloned());
                     sections.extend(sides.map(Section::Text));
+                }
+                Some(Sheet::Merge(merge)) => {
+                    sections.extend([1, 0, 2].map(|pane| Section::Text(merge.read(cx).editor(pane).clone())));
                 }
                 _ => {}
             }
@@ -490,6 +561,9 @@ impl DiffPanel {
         match &self.sheet {
             Some(Sheet::File(editor)) => editor.update(cx, |editor, cx| editor.focus_line(line, window, cx)),
             Some(Sheet::Diff(diff)) => diff.update(cx, |diff, cx| diff.go_to_line(line, window, cx)),
+            Some(Sheet::Merge(merge)) => {
+                merge.read(cx).result().clone().update(cx, |editor, cx| editor.focus_line(line, window, cx));
+            }
             Some(Sheet::Notice(_)) => {}
             None => self.wanted = Some(line),
         }
@@ -585,6 +659,7 @@ impl DiffPanel {
                 diff.update(cx, |diff, _| diff.has_selector = has_selector);
                 diff.clone().into_any_element()
             }
+            Some(Sheet::Merge(merge)) => merge.clone().into_any_element(),
             Some(Sheet::Notice(notice)) => empty_state(notice.clone()).into_any_element(),
             None => div().size_full().into_any_element(),
         }
@@ -595,8 +670,37 @@ impl DiffPanel {
             let place: &str = if self.model.read(cx).is_repository() { "repository" } else { "folder" };
             return Some(banner("triangle-alert", format!("This file is outside of the {place}"), ORANGE, ORANGE_TINT));
         }
+        if let Some(unmerged) = self.unmerged { return Some(self.render_unmerged(unmerged)); }
         let Some(Sheet::Diff(diff)) = &self.sheet else { return None };
         Some(banner("info", diff.read(cx).sameness()?, LINK, BLUE_TINT))
+    }
+
+    /// Over a file in conflict that is not shown as a merge: how to resolve it.
+    fn render_unmerged(&self, unmerged: Unmerged) -> Div {
+        let text: &str = match unmerged {
+            Unmerged::Markers => "This file has conflicts: keep the right lines, and delete the markers of Git",
+            Unmerged::Deleted { by_yours: false } => "You changed this file, they deleted it",
+            Unmerged::Deleted { by_yours: true } => "You deleted this file, they changed it",
+            Unmerged::NotText => "Both sides changed this file, and only one version can be kept",
+        };
+        let bar: Div = banner("triangle-alert", text, RED, RED_TINT).child(div().flex_1());
+        let accept = |id: &'static str, label: &'static str, is_yours: bool| {
+            let (model, path): (Entity<RepoModel>, String) = (self.model.clone(), self.document.path().to_owned());
+            text_link(id, label).on_click(move |_, _, cx| {
+                model.update(cx, |model, cx| model.accept_side(vec![path.clone()], is_yours, cx));
+            })
+        };
+        let (yours, theirs): (&str, &str) = match unmerged {
+            Unmerged::Markers => {
+                // as low as the banner lets them be
+                let buttons = view_buttons(ConflictView::Markers).map(|button| button.size(px(22.)).rounded(px(4.)));
+                return bar.child(div().flex().gap(px(2.)).children(buttons));
+            }
+            Unmerged::Deleted { by_yours: false } => ("Keep the file", "Delete the file"),
+            Unmerged::Deleted { by_yours: true } => ("Delete the file", "Keep the file"),
+            Unmerged::NotText => ("Accept yours", "Accept theirs"),
+        };
+        bar.child(accept("accept-yours", yours, true)).child(accept("accept-theirs", theirs, false))
     }
 
     fn render_visual(&self, cx: &App) -> AnyElement {
@@ -604,6 +708,25 @@ impl DiffPanel {
         if let Some(pictures) = &self.pictures { return pictures.render().into_any_element(); }
         div().size_full().children(self.pages.as_ref().map(|pages| pages.render(cx))).into_any_element()
     }
+}
+
+/// Merge of a file in conflict. Without any, `unmerged` tells why.
+fn read_merge(
+    workdir: &Path,
+    change: &FileChange,
+    operation: Option<Operation>,
+    conflicts: ConflictView,
+    unmerged: &mut Option<Unmerged>,
+) -> Result<Option<(Box<Merge>, TextFile)>> {
+    let reading: Option<Reading> = memory::on_own_thread(|| merge::read(workdir, &change.path, operation))?;
+    *unmerged = match reading {
+        Some(Reading::Texts(merge, file)) if conflicts == ConflictView::Panes => return Ok(Some((merge, file))),
+        Some(Reading::Texts(..)) => Some(Unmerged::Markers),
+        Some(Reading::Deleted { by_yours }) => Some(Unmerged::Deleted { by_yours }),
+        Some(Reading::NotText) => Some(Unmerged::NotText),
+        None => None,
+    };
+    Ok(None)
 }
 
 fn read_images(

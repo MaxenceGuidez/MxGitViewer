@@ -952,13 +952,13 @@ impl DiffView {
 }
 
 /// Room of the text of an editor, and top of its first row, which can be out of it.
-fn rows_area(state: &EditorState) -> (Bounds<Pixels>, Pixels) {
+pub fn rows_area(state: &EditorState) -> (Bounds<Pixels>, Pixels) {
     let area: Bounds<Pixels> = state.input_bounds();
     (area, area.top() + state.scroll_offset().y)
 }
 
 /// First row on screen, and how many there are.
-fn rows_on_screen(area: Bounds<Pixels>, top: Pixels) -> (usize, usize) {
+pub fn rows_on_screen(area: Bounds<Pixels>, top: Pixels) -> (usize, usize) {
     (((area.top() - top).max(px(0.)) / LINE_HEIGHT) as usize, (area.size.height / LINE_HEIGHT) as usize + 2)
 }
 

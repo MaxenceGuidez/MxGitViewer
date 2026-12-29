@@ -6,7 +6,7 @@ use super::layout::{is_simple, layout, update_layout};
 use super::file_picker::{FilePicker, Files};
 use super::model::{Document, ModelEvent, RepoModel};
 use super::prompt::{self, Prompt};
-use super::rewriting::{ask_drop, ask_reset, ask_reword, entry, open_rebase, refusal, restore, revert_args, undo_commit, IN_PROGRESS, NOT_IN_BRANCH};
+use super::rewriting::{ask_drop, ask_reset, ask_reword, entry, open_rebase, refusal, restore, revert_args, undo_commit, NOT_IN_BRANCH};
 use super::theme::*;
 use super::time;
 use super::widgets::{Refusable as _, close_button, copy, empty_state, field_toggle, icon, icon_button, menu_button, ref_label, search_field, separator, toggle_button, toolbar};
@@ -362,6 +362,7 @@ impl LogPanel {
     fn render_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let filter: Filter = self.model.read(cx).filter.clone();
         let has_selection: bool = self.model.read(cx).selected.is_some();
+        let refusal: Option<&'static str> = self.model.read(cx).in_progress();
         let (is_narrow, is_simple): (bool, bool) = (self.is_narrow, is_simple(cx));
         let has_branch: bool = !self.model.read(cx).scope.branches.is_empty();
         // an option that is on stays there to be turned off
@@ -420,10 +421,11 @@ impl LogPanel {
                 this.model.update(cx, |model, cx| model.refresh(cx));
             })))
             .when(!is_simple, |bar| {
-                bar.child(icon_button("cherry-pick", "cherry", "Cherry-pick the selected commit", has_selection).on_click(
+                let tooltip: &str = refusal.unwrap_or("Cherry-pick the selected commit");
+                bar.child(icon_button("cherry-pick", "cherry", tooltip, has_selection && refusal.is_none()).on_click(
                     cx.listener(|this, _, _, cx| {
                         this.model.update(cx, |model, cx| {
-                            let Some(id) = model.selected else { return };
+                            let Some(id) = model.selected.filter(|_| model.in_progress().is_none()) else { return };
                             model.git("Cherry-picking…", &["cherry-pick", &id.to_string()], cx);
                         });
                     }),
@@ -694,6 +696,7 @@ fn commit_menu(
     let has_parent: bool = commit.is_some_and(|commit| !commit.parents(&state.snapshot.extra_parents).is_empty());
     let refused: Option<&'static str> = refusal(state, &id, in_head);
     let is_pushed: bool = state.is_pushed(&id);
+    let in_progress: Option<&'static str> = state.in_progress();
     let target: String = match &state.snapshot.refs.head {
         Head::Branch(name) => name.clone(),
         _ => "HEAD".into(),
@@ -729,7 +732,7 @@ fn commit_menu(
         let (model, target): (Entity<RepoModel>, String) = (model.clone(), target.clone());
         PopupMenuItem::new(format!("Reset {target} to here"))
             .on_click(move |_, window, cx| ask_reset(&model, id, &target, window, cx))
-            .unless(is_head.then_some("Your branch is already there"))
+            .unless(in_progress.or(is_head.then_some("Your branch is already there")))
     };
     let rewriting = |label: &'static str, refusal: Option<&'static str>, ask: Rewriting| {
         let model: Entity<RepoModel> = model.clone();
@@ -737,7 +740,7 @@ fn commit_menu(
         Some(item.on_click(move |_, window, cx| ask(&model, id, window, cx)).unless(refusal))
     };
     let undo: Option<PopupMenuItem> =
-        rewriting("Undo commit", state.status.operation.map(|_| IN_PROGRESS), undo_commit).filter(|_| is_head && has_parent);
+        rewriting("Undo commit", in_progress, undo_commit).filter(|_| is_head && has_parent);
     let is_alone: bool = is_head && !has_parent;
     let rewrites: [Option<PopupMenuItem>; 3] = [
         rewriting("Reword commit", refused, ask_reword),
@@ -761,7 +764,7 @@ fn commit_menu(
     .when(!is_simple, |menu| {
         menu.item(new_tag)
             .item(git("Checkout", "Checking out…", &["checkout", "--detach", &hash])
-                .unless(is_head.then_some("You are already on this commit")))
+                .unless(in_progress.or(is_head.then_some("You are already on this commit"))))
     })
     .separator()
     .when(!is_simple, |menu| {
@@ -770,10 +773,10 @@ fn commit_menu(
             (_, true) => Some("A merge has two sides, and Git does not know which one to copy"),
             _ => None,
         };
-        menu.item(git("Cherry-pick", "Cherry-picking…", &["cherry-pick", &hash]).unless(refusal))
+        menu.item(git("Cherry-pick", "Cherry-picking…", &["cherry-pick", &hash]).unless(in_progress.or(refusal)))
     })
     .item(git("Revert this commit", "Reverting…", &revert_args(&hash, is_merge))
-        .unless((!in_head).then_some(NOT_IN_BRANCH)))
+        .unless(in_progress.or((!in_head).then_some(NOT_IN_BRANCH))))
     .when(!is_simple, |menu| menu.separator())
     .when_some(undo, |menu, undo| menu.item(undo))
     .when(!is_simple, |menu| {

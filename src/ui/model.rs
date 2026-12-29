@@ -1,3 +1,4 @@
+use super::operation::{HAS_CONFLICTS, has_conflicts};
 use super::inclusion::Inclusion;
 use super::rewriting;
 use crate::memory;
@@ -14,9 +15,10 @@ use mx_git_viewer::git::diff::{self, DiffSource, FileDiff, LineNumbers, RowKey, 
 use mx_git_viewer::git::log::{Commit, Filter, LogLoader, Scope, Snapshot};
 use mx_git_viewer::git::refs::RefKind;
 use mx_git_viewer::git::rewrite::{self, Backup, Backups, Outcome};
-use mx_git_viewer::git::status::{self, ChangeKind, FileChange, Status, split_path};
+use mx_git_viewer::git::status::{self, ChangeKind, FileChange, Operation, Status, split_path};
 use mx_git_viewer::git::touched::{self, Touched};
-use mx_git_viewer::git::{ObjectId, command, init};
+use mx_git_viewer::git::command::{self, Side};
+use mx_git_viewer::git::{ObjectId, init};
 use notify::event::ModifyKind;
 use notify::{EventKind, Watcher as _};
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -89,8 +91,8 @@ pub enum ModelEvent {
     Open(Document),
     /// Same, at a line of the working tree counted from zero.
     OpenAt(Document, usize),
-    /// A file or a folder was made in the working tree. Folders end with a slash.
-    Created(String),
+    /// Files or folders were made in the working tree. Folders end with a slash.
+    Created(Vec<String>),
     /// Same, for one that has another path, or none anymore.
     Moved { from: String, to: Option<String> },
     /// Something started or stopped loading.
@@ -455,6 +457,13 @@ impl RepoModel {
     fn look_at_remotes_soon(&mut self, cx: &mut Context<Self>) {
         if self.is_fetching || !self.is_repository() { return; }
         self.look_at_remotes_after(if self.fetch_failures == 0 { FETCH_PAUSE } else { FETCH_PERIOD }, cx);
+    }
+
+    /// Why actions that move the branch or change the files have to wait. Git refuses most of them by itself, but some,
+    /// such as a new branch that is checked out or a stash, make it forget the merge without a word.
+    pub fn in_progress(&self) -> Option<&'static str> {
+        if self.status.operation.is_some() { return Some("Continue or abort what is in progress first"); }
+        has_conflicts(&self.status).then_some(HAS_CONFLICTS)
     }
 
     /// What is loading, the most important first.
@@ -1116,6 +1125,14 @@ impl RepoModel {
         cx.emit(ModelEvent::Notice { message: message.into(), is_error });
     }
 
+    /// Resolves conflicts with the whole version of a side.
+    pub fn accept_side(&mut self, paths: Vec<String>, is_yours: bool, cx: &mut Context<Self>) {
+        // a rebase replays your commits onto the other branch, which swaps the sides
+        let is_ours: bool = is_yours != (self.status.operation == Some(Operation::Rebase));
+        let side: Side = if is_ours { Side::Ours } else { Side::Theirs };
+        self.execute("Resolving…", None, move |workdir| command::accept_side(workdir, side, &paths), cx).detach();
+    }
+
     /// Runs a repository change in the background, then refreshes everything.
     pub fn execute(
         &mut self,
@@ -1191,7 +1208,7 @@ impl RepoModel {
                 false => filesystem::create_file(workdir, &directory, &name),
             },
             move |path, cx| {
-                cx.emit(ModelEvent::Created(path.clone()));
+                cx.emit(ModelEvent::Created(vec![path.clone()]));
                 if !is_folder {
                     // ready to be written
                     cx.emit(ModelEvent::OpenAt(Document::File { path }, 0));
@@ -1211,16 +1228,19 @@ impl RepoModel {
         );
     }
 
-    pub fn delete_entry(&mut self, path: String, cx: &mut Context<Self>) {
-        let from: String = path.clone();
+    pub fn delete_entries(&mut self, paths: Vec<String>, cx: &mut Context<Self>) {
         self.change_files(
             "Deleting…",
-            move |workdir| shell::recycle(&[native_path(workdir, &path)]),
-            move |(), cx| cx.emit(ModelEvent::Moved { from, to: None }),
+            move |workdir| {
+                let files: Vec<PathBuf> = paths.iter().map(|path| native_path(workdir, path)).collect();
+                shell::recycle(&files).map(|()| paths)
+            },
+            |paths, cx| paths.into_iter().for_each(|from| cx.emit(ModelEvent::Moved { from, to: None })),
             cx,
         );
     }
 
+    /// Same, for files only, with the folders that they leave empty.
     pub fn delete_files(&mut self, paths: Vec<String>, cx: &mut Context<Self>) {
         self.change_files(
             "Deleting…",
@@ -1258,12 +1278,14 @@ impl RepoModel {
     }
 
     fn tell_pasted(pasted: Vec<Pasted>, cx: &mut Context<Self>) {
+        let mut created: Vec<String> = Vec::with_capacity(pasted.len());
         for Pasted { path, from } in pasted {
             if let Some(from) = from {
                 cx.emit(ModelEvent::Moved { from, to: Some(path.clone()) });
             }
-            cx.emit(ModelEvent::Created(path));
+            created.push(path);
         }
+        cx.emit(ModelEvent::Created(created));
     }
 
     pub fn git(&mut self, label: impl Into<SharedString>, args: &[&str], cx: &mut Context<Self>) {

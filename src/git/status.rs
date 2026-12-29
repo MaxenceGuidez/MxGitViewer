@@ -63,6 +63,16 @@ impl Operation {
         }
     }
 
+    /// Starts a sentence.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Merge => "Merge",
+            Self::Rebase => "Rebase",
+            Self::CherryPick => "Cherry-pick",
+            Self::Revert => "Revert",
+        }
+    }
+
     fn detect(git_dir: &Path) -> Option<Self> {
         if git_dir.join("rebase-merge").exists() || git_dir.join("rebase-apply").exists() {
             Some(Self::Rebase)
@@ -85,6 +95,8 @@ pub struct Status {
     pub ahead: u32,
     pub behind: u32,
     pub operation: Option<Operation>,
+    /// Branch being rebased. Git is on none meanwhile.
+    pub rebased: Option<String>,
     /// Some files are in the index only: they are not listed, yet Git can match them with others.
     pub(super) is_ambiguous: bool,
 }
@@ -102,7 +114,15 @@ pub(super) fn read_paths(workdir: &Path, git_dir: &Path, paths: &[&str]) -> Resu
     let output: Vec<u8> = command::read(workdir, &args)?;
     let mut status: Status = parse(&output);
     status.operation = Operation::detect(git_dir);
+    status.rebased = (status.operation == Some(Operation::Rebase)).then(|| rebased_branch(git_dir)).flatten();
     Ok(status)
+}
+
+fn rebased_branch(git_dir: &Path) -> Option<String> {
+    let name: String = ["rebase-merge", "rebase-apply"]
+        .iter()
+        .find_map(|folder| std::fs::read_to_string(git_dir.join(folder).join("head-name")).ok())?;
+    name.trim_end().strip_prefix("refs/heads/").map(str::to_owned)
 }
 
 fn parse(output: &[u8]) -> Status {

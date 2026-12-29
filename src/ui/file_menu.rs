@@ -2,11 +2,12 @@
 //! ones that its state does not allow are grayed out.
 
 use super::file_icons::file_icon;
+use super::files_panel::MAX_OPENED;
 use super::model::{Document, ModelEvent, RepoModel, native_path};
 use super::prompt::{self, Prompt};
 use super::theme::FOLDER;
 use super::widgets::{NOT_ON_DISK, Refusable as _, icon, path_menus};
-use gpui::{AnyElement, App, Context, Entity, IntoElement as _, SharedString, Window, prelude::FluentBuilder as _, px, rgb};
+use gpui::{AnyElement, App, Context, Entity, IntoElement as _, Window, prelude::FluentBuilder as _, px, rgb};
 use gpui_component::menu::{PopupMenu, PopupMenuItem};
 use mx_git_viewer::filesystem::shell::{self, Copied};
 use mx_git_viewer::filesystem;
@@ -81,8 +82,8 @@ pub fn file_menu(
         }
         menu = menu
             .when(!is_root, |menu| {
-                menu.item(entry("Cut", missing, |model, path, _, cx| copy(model, path, true, cx)))
-                    .item(entry("Copy", missing, |model, path, _, cx| copy(model, path, false, cx)))
+                menu.item(entry("Cut", missing, |model, path, _, cx| copy(model, &[path.to_owned()], true, cx)))
+                    .item(entry("Copy", missing, |model, path, _, cx| copy(model, &[path.to_owned()], false, cx)))
             })
             .item(entry("Paste", (!shell::has_files()).then_some("The clipboard has no file"), |model, path, _, cx| paste(model, path, cx)))
             .separator();
@@ -90,10 +91,44 @@ pub fn file_menu(
     if !is_root {
         menu = menu
             .item(entry("Rename", missing, ask_rename))
-            .item(entry("Delete", missing, ask_delete))
+            .item(entry("Delete", missing, |model, path, window, cx| ask_delete(model, &[path.to_owned()], window, cx)))
             .separator();
     }
     path_menus(menu, model, vec![path.to_owned()], window, cx)
+}
+
+/// Same, for several files and folders of the list. What only makes sense for one of them is left out.
+pub fn entries_menu(
+    menu: PopupMenu,
+    model: &Entity<RepoModel>,
+    paths: Vec<String>,
+    window: &mut Window,
+    cx: &mut Context<PopupMenu>,
+) -> PopupMenu {
+    let workdir: PathBuf = model.read(cx).workdir.clone();
+    let missing: Option<&'static str> =
+        (!paths.iter().any(|path| workdir.join(path).exists())).then_some(NOT_ON_DISK);
+    let entry = |label: &'static str, run: fn(&Entity<RepoModel>, &[String], &mut Window, &mut App)| {
+        let (model, paths): (Entity<RepoModel>, Vec<String>) = (model.clone(), paths.clone());
+        PopupMenuItem::new(label).on_click(move |_, window, cx| run(&model, &paths, window, cx)).unless(missing)
+    };
+    let has_files: bool = paths.iter().any(|path| !path.ends_with('/'));
+    let menu: PopupMenu = menu
+        .when(has_files, |menu| menu.item(entry("Open", |model, paths, _, cx| open_files(model, paths, cx))).separator())
+        .item(entry("Cut", |model, paths, _, cx| copy(model, paths, true, cx)))
+        .item(entry("Copy", |model, paths, _, cx| copy(model, paths, false, cx)))
+        .separator()
+        .item(entry("Delete", ask_delete))
+        .separator();
+    path_menus(menu, model, paths, window, cx)
+}
+
+fn open_files(model: &Entity<RepoModel>, paths: &[String], cx: &mut App) {
+    model.update(cx, |_, cx| {
+        for path in paths.iter().filter(|path| !path.ends_with('/')).take(MAX_OPENED) {
+            cx.emit(ModelEvent::Open(Document::File { path: path.clone() }));
+        }
+    });
 }
 
 /// What can be made in a folder.
@@ -114,9 +149,9 @@ fn name_of(path: &str) -> &str {
     path.trim_end_matches('/').rsplit('/').next().unwrap_or_default()
 }
 
-pub fn copy(model: &Entity<RepoModel>, path: &str, is_cut: bool, cx: &mut App) {
+pub fn copy(model: &Entity<RepoModel>, paths: &[String], is_cut: bool, cx: &mut App) {
     model.update(cx, |model, cx| {
-        let paths: Vec<PathBuf> = vec![native_path(&model.workdir, path)];
+        let paths: Vec<PathBuf> = paths.iter().map(|path| native_path(&model.workdir, path)).collect();
         if let Err(error) = shell::copy_files(&Copied { paths, is_cut }) {
             model.notice(format!("{error:#}"), true, cx);
         }
@@ -166,14 +201,24 @@ pub fn ask_rename(model: &Entity<RepoModel>, path: &str, window: &mut Window, cx
     });
 }
 
-pub fn ask_delete(model: &Entity<RepoModel>, path: &str, window: &mut Window, cx: &mut App) {
-    let message: SharedString = match path.ends_with('/') {
-        true => "This folder and everything in it go to the recycle bin.".into(),
-        false => "This file goes to the recycle bin.".into(),
+pub fn ask_delete(model: &Entity<RepoModel>, paths: &[String], window: &mut Window, cx: &mut App) {
+    let folders: usize = paths.iter().filter(|path| path.ends_with('/')).count();
+    let files: usize = paths.len() - folders;
+    let count = |count: usize, name: &str| format!("{count} {name}{}", if count == 1 { "" } else { "s" });
+    let (what, message): (String, &str) = match paths {
+        [] => return,
+        [path] if folders == 1 => (name_of(path).to_owned(), "This folder and everything in it go to the recycle bin."),
+        [path] => (name_of(path).to_owned(), "This file goes to the recycle bin."),
+        _ if folders == 0 => (count(files, "file"), "These files go to the recycle bin."),
+        _ if files == 0 => (count(folders, "folder"), "These folders and everything in them go to the recycle bin."),
+        _ => (
+            format!("{} and {}", count(folders, "folder"), count(files, "file")),
+            "They go to the recycle bin, with everything in the folders.",
+        ),
     };
-    let prompt: Prompt = Prompt::new(format!("Delete {}?", name_of(path)), "Delete").message(message).danger();
-    let (model, path): (Entity<RepoModel>, String) = (model.clone(), path.to_owned());
+    let prompt: Prompt = Prompt::new(format!("Delete {what}?"), "Delete").message(message).danger();
+    let (model, paths): (Entity<RepoModel>, Vec<String>) = (model.clone(), paths.to_vec());
     prompt::open(prompt, window, cx, move |_, _, cx| {
-        model.update(cx, |model, cx| model.delete_entry(path.clone(), cx));
+        model.update(cx, |model, cx| model.delete_entries(paths.clone(), cx));
     });
 }

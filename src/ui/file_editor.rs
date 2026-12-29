@@ -1,5 +1,5 @@
 //! Text of a file. The one of the working tree is edited, and saved by itself: bars beside the line numbers show what
-//! changed since the last commit. Each side of a diff is one of these too.
+//! changed since the last commit. Each side of a diff, and each text of a merge, is one of these too.
 
 use super::highlight::{Highlighter, Spans, Syntax};
 use super::model::{Document, ModelEvent, RepoModel};
@@ -27,6 +27,7 @@ use gpui_component::menu::{ContextMenuExt as _, PopupMenu};
 use mx_git_viewer::filesystem::text::{self, Fingerprint, Format, NotEditable, Saved, TextFile};
 use mx_git_viewer::git::diff::DiffSource;
 use mx_git_viewer::git::line_changes::{Committed, LineChange, LineChangeKind};
+use mx_git_viewer::git::merge::{Answer, Merge};
 use mx_git_viewer::git::status::{ChangeKind, FileChange};
 use std::cell::RefCell;
 use std::ops::Range;
@@ -102,6 +103,8 @@ pub struct FileEditor {
     model: Entity<RepoModel>,
     path: String,
     role: Role,
+    /// The text is the result of this merge: the disk has markers around the conflicts without an answer.
+    merge: Option<Rc<RefCell<Merge>>>,
     pub state: Entity<EditorState>,
     format: Format,
     disk: Arc<Mutex<Disk>>,
@@ -255,6 +258,7 @@ impl FileEditor {
             model,
             path,
             role,
+            merge: None,
             state,
             format: file.format,
             disk: Arc::new(Mutex::new(Disk { known: file.fingerprint, save: 0 })),
@@ -291,6 +295,46 @@ impl FileEditor {
         editor.compare(cx);
         editor.outline_later(cx);
         editor
+    }
+
+    /// Editor of the result of a merge. `file` is the one on the disk.
+    pub fn for_merge(
+        model: Entity<RepoModel>,
+        path: String,
+        file: TextFile,
+        merge: Rc<RefCell<Merge>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let disk_text: Rope = Rope::from(file.text.as_str());
+        let result: TextFile = TextFile { text: merge.borrow().result().to_owned(), ..file };
+        let mut editor: Self = Self::new(model, path, result, None, Role::Side(None), window, cx);
+        editor.disk_text = disk_text;
+        editor.merge = Some(merge);
+        editor
+    }
+
+    /// What the disk gets.
+    fn content(&self, cx: &App) -> Rope {
+        match &self.merge {
+            Some(merge) => Rope::from(merge.borrow().disk().as_str()),
+            None => self.state.read(cx).text().clone(),
+        }
+    }
+
+    /// Gives an answer to some conflicts of the merge.
+    pub fn resolve(&mut self, conflicts: &[usize], answer: Answer, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(merge) = &self.merge else { return };
+        let result: String = merge.borrow_mut().resolve(conflicts, answer);
+        let Some(edit) = replacement(&self.text(cx), &result) else {
+            self.on_edit(cx);
+            return;
+        };
+        self.state.update(cx, |state, cx| {
+            let scroll: Point<Pixels> = state.scroll_offset();
+            state.replace_ranges([edit], window, cx);
+            state.set_scroll_offset(scroll, cx);
+        });
     }
 
     pub fn role(&self) -> Role {
@@ -444,7 +488,7 @@ impl FileEditor {
     }
 
     pub fn is_edited(&self, cx: &App) -> bool {
-        self.role.refusal().is_none() && *self.state.read(cx).text() != self.disk_text
+        self.role.refusal().is_none() && self.content(cx) != self.disk_text
     }
 
     fn set_conflicted(&mut self, is_conflicted: bool, cx: &mut Context<Self>) {
@@ -456,6 +500,9 @@ impl FileEditor {
 
     fn on_edit(&mut self, cx: &mut Context<Self>) {
         self.opened = None;
+        if let Some(merge) = &self.merge {
+            merge.borrow_mut().follow(&self.text(cx));
+        }
         self.compare(cx);
         self.outline_later(cx);
         self.match_brackets(cx);
@@ -484,7 +531,7 @@ impl FileEditor {
         if self.role.refusal().is_some() { return; }
         self.is_saving = true;
         self.saves += 1;
-        let text: Rope = self.state.read(cx).text().clone();
+        let text: Rope = self.content(cx);
         let (disk, format, save): (Arc<Mutex<Disk>>, Format, usize) = (self.disk.clone(), self.format, self.saves);
         let path: PathBuf = self.model.read(cx).workdir.join(&self.path);
         let written: Rope = text.clone();
@@ -520,7 +567,7 @@ impl FileEditor {
         if !self.is_edited(cx) && !self.is_saving { return true; }
         if self.is_conflicted { return false; }
         self.saves += 1;
-        let text: Rope = self.state.read(cx).text().clone();
+        let text: Rope = self.content(cx);
         let path: PathBuf = self.model.read(cx).workdir.join(&self.path);
         let is_saved: bool =
             matches!(write(&self.disk, &path, self.format, &text, self.saves, false), Ok(Saved::Done(_)));
@@ -563,7 +610,11 @@ impl FileEditor {
             disk.known = file.fingerprint;
         }
         let old: String = self.text(cx);
-        if let Some(edit) = replacement(&old, &file.text) {
+        let new: String = match &self.merge {
+            Some(merge) => merge.borrow_mut().follow_disk(&file.text).to_owned(),
+            None => file.text,
+        };
+        if let Some(edit) = replacement(&old, &new) {
             self.state.update(cx, |state, cx| {
                 let scroll: Point<Pixels> = state.scroll_offset();
                 state.replace_ranges([edit], window, cx);

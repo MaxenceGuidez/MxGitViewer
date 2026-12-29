@@ -31,7 +31,8 @@ Git for Windows is needed too. Without it, **Settings > Git** offers to install 
 - Blocks of code, comments and sections of Markdown that fold, indentation guides, and the brackets around the cursor
 - Changes since the last commit marked beside the line numbers: a click shows the old lines, goes to the next change,
   rolls back or opens the diff
-- Files and folders created, renamed, copied, moved and deleted, with the clipboard of Windows and its recycle bin
+- Files and folders created, renamed, copied, moved and deleted, with the clipboard of Windows and its recycle bin. Several
+  at once with `Ctrl+click` and `Shift+click`
 - Files dropped from the Explorer: on the list of files, they move or are copied where they are dropped, `Ctrl` copies and
   `Shift` moves. In the middle of the window, they open, even from outside of the repository: their tab is orange
 - Files dragged to other applications, from the files, the changes, a commit or a tab. They are copied, `Shift` moves them,
@@ -52,7 +53,9 @@ Git for Windows is needed too. Without it, **Settings > Git** offers to install 
 - Cherry-pick, revert, undo, reset, fetch, pull and push
 - Expert interface to rewrite what is already pushed, with a force push that never replaces the work of someone else
 - Remotes checked in the background, so that the commits to pull and to push are always up to date
-- Conflicts: accept yours or theirs, mark as resolved, continue or abort
+- A merge or a rebase in progress shows at the top of the window, with what to do next
+- Conflicts in three panes: yours, the result and theirs, level with each other. Accept a side, both, or write the lines
+  yourself, then go on with the merge. Files with the markers of Git are one click away, with the same progress
 - Status bar with the path of the open file, and whatever is running
 - Simple interface for those who only commit, pull, push, roll back and switch branches
 - Appearance settings: repositories as tabs or as a dropdown, Git actions in the center or on the right, open panels

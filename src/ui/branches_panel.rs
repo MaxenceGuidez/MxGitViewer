@@ -3,7 +3,7 @@ use super::model::{ForcePush, RepoModel, push_branch};
 use super::prompt::{self, Prompt};
 use super::rewriting::{ask_force_push, expert_entry};
 use super::theme::*;
-use super::widgets::{chevron, copy, icon, icon_button, search_field, toolbar};
+use super::widgets::{Refusable as _, chevron, copy, icon, icon_button, search_field, toolbar};
 use gpui::{
     AnyElement, App, AppContext as _, ClickEvent, Context, Entity, InteractiveElement as _, IntoElement, MouseButton,
     ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
@@ -246,6 +246,12 @@ pub fn ask_new_branch(model: &Entity<RepoModel>, title: String, start: String, w
             model.update(cx, |model, cx| model.git("Creating…", &args, cx));
         }
     };
+    if model.read(cx).in_progress().is_some() {
+        let prompt: Prompt = Prompt::new(title, "Create")
+            .message("You stay on your branch: only the end of what is in progress lets you leave it.")
+            .input("Name", "");
+        return prompt::open(prompt, window, cx, creating(&["branch", "--no-track"]));
+    }
     let prompt: Prompt = Prompt::new(title, "Create and checkout")
         .input("Name", "")
         .alternative("Create", creating(&["branch", "--no-track"]));
@@ -292,9 +298,10 @@ fn reference_menu(menu: PopupMenu, model: &Entity<RepoModel>, kind: RefKind, nam
     };
 
     let checkout: Vec<String> = checkout_args(&state.snapshot.refs, kind, name);
+    let in_progress: Option<&'static str> = state.in_progress();
     let mut menu: PopupMenu = menu;
     if !is_current {
-        menu = menu.item(git("Checkout".into(), "Checking out…", checkout));
+        menu = menu.item(git("Checkout".into(), "Checking out…", checkout).unless(in_progress));
     }
     menu = menu.item({
         let model: Entity<RepoModel> = model.clone();
@@ -306,8 +313,8 @@ fn reference_menu(menu: PopupMenu, model: &Entity<RepoModel>, kind: RefKind, nam
     if !is_current {
         menu = menu
             .separator()
-            .item(git(format!("Merge '{name}' into '{current}'"), "Merging…", words(&["merge", "--no-edit", name])))
-            .item(git(format!("Rebase '{current}' onto '{name}'"), "Rebasing…", words(&["rebase", name])));
+            .item(git(format!("Merge '{name}' into '{current}'"), "Merging…", words(&["merge", "--no-edit", name])).unless(in_progress))
+            .item(git(format!("Rebase '{current}' onto '{name}'"), "Rebasing…", words(&["rebase", name])).unless(in_progress));
     }
     menu = menu.separator();
     if kind == RefKind::Local {
@@ -403,7 +410,8 @@ fn reference_menu(menu: PopupMenu, model: &Entity<RepoModel>, kind: RefKind, nam
     }))
 }
 
-fn stash_menu(menu: PopupMenu, model: &Entity<RepoModel>, reference: &str, message: &str) -> PopupMenu {
+fn stash_menu(menu: PopupMenu, model: &Entity<RepoModel>, reference: &str, message: &str, cx: &App) -> PopupMenu {
+    let in_progress: Option<&'static str> = model.read(cx).in_progress();
     let git = |label: &str, busy: &'static str, command: &'static str| {
         let model: Entity<RepoModel> = model.clone();
         let reference: String = reference.to_owned();
@@ -424,7 +432,10 @@ fn stash_menu(menu: PopupMenu, model: &Entity<RepoModel>, reference: &str, messa
             });
         })
     };
-    menu.item(git("Pop", "Unstashing…", "pop")).item(git("Apply", "Applying…", "apply")).separator().item(drop)
+    menu.item(git("Pop", "Unstashing…", "pop").unless(in_progress))
+        .item(git("Apply", "Applying…", "apply").unless(in_progress))
+        .separator()
+        .item(drop)
 }
 
 impl Render for BranchesPanel {
@@ -460,7 +471,7 @@ impl Render for BranchesPanel {
                     .child(Scrollbar::vertical(&self.scroll))
                     .context_menu(move |menu, _, cx| match panel.read(cx).selected.clone() {
                         Some(Target::Reference { kind, name, .. }) => reference_menu(menu, &model, kind, &name, cx),
-                        Some(Target::Stash { reference, message }) => stash_menu(menu, &model, &reference, &message),
+                        Some(Target::Stash { reference, message }) => stash_menu(menu, &model, &reference, &message, cx),
                         _ => menu.label("Select a branch, a tag or a stash"),
                     }),
             )

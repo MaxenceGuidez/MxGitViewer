@@ -28,12 +28,11 @@ pub fn expert_entry(label: &'static str) -> PopupMenuItem {
 
 /// Why a rebase cannot reach a commit.
 pub fn refusal(model: &RepoModel, id: &ObjectId, in_head: bool) -> Option<&'static str> {
-    if model.status.operation.is_some() { return Some(IN_PROGRESS); }
+    if let Some(reason) = model.in_progress() { return Some(reason); }
     if !in_head { return Some(NOT_IN_BRANCH); }
     model.line_to(id).is_none().then_some("A rebase cannot go through a merge, and there is one from here to your last commit")
 }
 
-pub const IN_PROGRESS: &str = "Continue or abort what is in progress first";
 pub const NOT_IN_BRANCH: &str = "Your branch does not have this commit";
 
 /// Takes the last commit back. Its changes wait to be committed again.

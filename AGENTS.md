@@ -24,6 +24,8 @@ Speed is the main feature: judge every change by its cost at startup, on refresh
     application
   - `files.rs`: directories and ignored paths of the working tree
   - `ignore.rs`: adds paths to `.gitignore`, and stops following the ones that are versioned
+  - `merge.rs`: a file in conflict, with the place and the answer of each conflict in the result, and the text that goes
+    on the disk
   - `init.rs`: turns a folder into a repository, and suggests its `.gitignore`
   - `line_changes.rs`: lines of a file that changed since the last commit, for the marks beside its text
   - `rewrite.rs`: interactive rebase, reset and force push, with the place where the branch was before in
@@ -50,6 +52,7 @@ Speed is the main feature: judge every change by its cost at startup, on refresh
   - `status_bar.rs`: path of the file on screen, and what is running
   - `viewer_panel.rs`: background of the window, tabs of files and diffs, each one a `DiffPanel`
   - `diff_view.rs`: both sides of a diff, each one a `FileEditor`, kept level, with the boxes of the commit in between
+  - `merge_view.rs`: a file in conflict in three `FileEditor`s: yours, the result, theirs
   - `file_editor.rs`: one text, with its marks, its saves and its conflicts. Its `Role` tells whether it is a file or a side
     of a diff, and why it cannot be edited
   - `file_icons.rs`: icon of every type of file, from its name; drawings are masks of one color in `assets/icons/files`
@@ -67,6 +70,8 @@ Speed is the main feature: judge every change by its cost at startup, on refresh
   - `help_dialog.rs`: words of Git, icons, colors and shortcuts. Every new one goes there too. `paged_dialog.rs`
     is the frame that it shares with the settings
   - `file_picker.rs`: dialog to select files, for anything that needs some; `tree.rs` gives rows to every tree
+  - `operation.rs`: merge, rebase and the like that are in progress, shown in the title bar and in the changes, with the
+    ways out of them
   - `rewriting.rs`: questions that come before commits are rewritten, and the pink entries of the expert interface.
     `rebase_dialog.rs`: window of the interactive rebase
   - `inclusion.rs`: part of a file that goes into the next commit
@@ -90,6 +95,8 @@ Speed is the main feature: judge every change by its cost at startup, on refresh
 - Anything that takes time shows in the status bar, through `RepoModel::activity`, and nowhere else. The simple
   interface has no bar: `StatusBar` draws the activity over the corner of the panels
 - Copy to the clipboard with `widgets::copy`, which tells the user
+- Text to read or to copy is drawn with `widgets::selectable`. What holds it needs a focus of its own, or the shortcut to
+  copy goes to the panel that had it before
 - Icons that `gpui-component` does not have are in `assets/icons`, listed in `assets.rs`
 - The `Zone` of a panel's button decides where it opens; a zone shows one panel at a time
 - A hidden panel or tab does no work: it catches up when it is shown
@@ -130,6 +137,23 @@ Speed is the main feature: judge every change by its cost at startup, on refresh
 - A force push names the commit that the user saw on the server, `--force-with-lease=branch:id`. Never without it, except
   for a tag
 
+## Conflicts
+
+- The disk is the only record of a merge: a conflict without an answer keeps its markers there, so that both views, other
+  editors and a restart share the same progress. `Merge::disk` writes them, `Merge::follow_disk` reads them back
+- Yours is always what the user committed: a rebase swaps the sides of Git, `Merge` and `RepoModel::accept_side` swap
+  them back
+- An answer is read from the lines of the result, never stored, except to keep the original ones. Editing a conflict by
+  hand answers it, and undoing brings the conflict back
+- Nothing is marked as resolved without the user, and never while a conflict is open
+- `RepoModel::in_progress` tells why an action has to wait for the end of a merge: anything that moves the branch or
+  changes the files checks it. Git does not refuse them all: `checkout -b` and `stash` make it forget the merge
+- What is in progress shows in the title bar, whatever panel is open: the branch turns yellow, with Resolve or Continue,
+  and Abort. `operation.rs` has their actions: nothing else calls `--continue` or `--abort`
+- `any_merge_of_git_can_be_answered` compares the engine with `git merge-file`: keep it green
+- `ConflictView` of `settings.rs` is the choice between the three panes and the markers. A file deleted by a side, or that
+  is not a text, only gets a banner to pick a version: `Unmerged`
+
 ## Editing files
 
 - No autocompletion: the editor only edits text
@@ -142,6 +166,8 @@ Speed is the main feature: judge every change by its cost at startup, on refresh
   leaves it out. Split paths with `status::split_path`, which gives it a name
 - A deleted file that is still on the disk is one that Git stops following: it goes in `CommitRequest::unfollowed`, since
   `git add` and `git commit --only` would take it back
+- Several rows can be selected in the files and in the changes, with their background drawn by `widgets::selected_row`.
+  Only rows on screen are, so that nothing is deleted or moved unseen. A selected folder takes along what is in it
 - Deleting goes to the recycle bin; renaming a tracked file goes through `git mv`
 - The gutter follows JetBrains: numbers, folding arrows, marks of changes, separator, text
 - `outline.rs` finds the blocks from the brackets, comments, tags, titles or indentation of a text, without parsing its
@@ -212,8 +238,10 @@ Speed is the main feature: judge every change by its cost at startup, on refresh
 ## Versions
 
 - Every commit that changes what the user gets raises `version` in `Cargo.toml`, `Cargo.lock` along with it, and gets the
-  annotated tag `vX.Y.Z`. The title of its message is "MxGitViewer X.Y.Z", and its body tells the users what is new, as
-  a list: it is what the page of updates shows
+  annotated tag `vX.Y.Z`. The title of the message of the tag is "MxGitViewer X.Y.Z", and its body tells the users what
+  is new, as a list: it is what the page of updates shows
+- A commit is named after what it does, "feat: add interactive rebase", with `feat`, `fix`, `perf`, `test` or `docs`.
+  Never after its version, which the tag already tells
 - MINOR for something new, or something taken away. PATCH for a fix, a faster or a nicer version of what is there.
   Nothing for documentation, tests and tools
 - MAJOR stays 0 until the user decides that 1.0.0 is ready: never on your own

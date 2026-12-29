@@ -8,6 +8,7 @@ use gpui::{
     StatefulInteractiveElement as _, Styled, Svg, WeakEntity, Window, canvas, div, prelude::FluentBuilder as _, px, rgb,
     rgba, svg,
 };
+use gpui_base::SelectableText;
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Input, InputState};
 use gpui_component::menu::{PopupMenu, PopupMenuItem};
@@ -88,6 +89,24 @@ pub fn button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Butto
         .child(div().text_size(FONT_SIZE).child(label))
 }
 
+/// Text that does something, in a line too thin for a button.
+pub fn text_link(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Stateful<Div> {
+    let label: SharedString = label.into();
+    div()
+        .id(id)
+        .occlude()
+        .flex()
+        .flex_none()
+        .items_center()
+        .px(px(4.))
+        .rounded(px(4.))
+        .cursor_pointer()
+        .text_size(SMALL_FONT_SIZE)
+        .text_color(rgb(LINK))
+        .hover(|style| style.bg(rgba(0xffffff1a)))
+        .when(!label.is_empty(), |link| link.child(label))
+}
+
 /// Borderless button opening a menu.
 pub fn menu_button(id: impl Into<ElementId>, content: impl IntoElement) -> Button {
     Button::new(id).ghost().h(CONTROL_HEIGHT).min_w(CONTROL_HEIGHT).px(px(6.)).child(content)
@@ -102,7 +121,7 @@ pub fn search_field(state: &Entity<InputState>) -> Input {
 }
 
 /// Refs under one name, with a label of each color over the others.
-pub fn ref_label(colors: impl IntoIterator<Item = u32>, name: impl Into<SharedString>) -> Div {
+pub fn ref_label(colors: impl IntoIterator<Item = u32>, name: impl IntoElement) -> Div {
     let tags = colors.into_iter().enumerate().map(|(index, color)| {
         icon("tag", px(13.), rgb(color)).when(index > 0, |tag| tag.ml(px(-6.)))
     });
@@ -111,7 +130,12 @@ pub fn ref_label(colors: impl IntoIterator<Item = u32>, name: impl Into<SharedSt
         .items_center()
         .gap(px(4.))
         .child(div().flex().flex_none().children(tags))
-        .child(div().max_w(px(200.)).truncate().child(name.into()))
+        .child(div().max_w(px(200.)).truncate().child(name))
+}
+
+/// Text that the mouse selects, along with the others of the window, and that `Ctrl+C` copies.
+pub fn selectable(id: impl Into<ElementId>, text: impl Into<SharedString>) -> SelectableText {
+    SelectableText::new(id, text).in_paint_order()
 }
 
 /// Line over a content, which says something about the whole of it.
@@ -266,6 +290,13 @@ pub fn close_button(id: impl Into<ElementId>) -> Stateful<Div> {
 
 /// What follows the mouse during a drag.
 pub struct DraggedLabel(SharedString);
+
+/// Background of a selected row. Rows that follow each other share one, rounded around all of them.
+pub fn selected_row(row: Stateful<Div>, is_above_selected: bool, is_below_selected: bool) -> Stateful<Div> {
+    row.bg(rgb(SELECTION))
+        .when(is_above_selected, |row| row.rounded_t(px(0.)))
+        .when(is_below_selected, |row| row.rounded_b(px(0.)))
+}
 
 pub fn dragged_label(text: impl Into<SharedString>) -> DraggedLabel {
     DraggedLabel(text.into())

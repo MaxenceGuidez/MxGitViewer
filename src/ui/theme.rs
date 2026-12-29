@@ -29,6 +29,7 @@ pub const IN_HEAD_HOVER: u32 = 0x2d3344;
 
 pub const GREEN: u32 = 0x73bd79;
 pub const RED: u32 = 0xe0716c;
+pub const RED_TINT: u32 = 0xe0716c1c;
 pub const YELLOW: u32 = 0xf5d273;
 /// Contents that are the same on both sides.
 pub const BLUE_TINT: u32 = 0x70aeff24;
@@ -48,6 +49,10 @@ pub const DIFF_REMOVED: u32 = 0x3a2326;
 pub const DIFF_CHANGED: u32 = 0x1e2f49;
 pub const DIFF_CHANGED_WORD: u32 = 0x2f5187;
 pub const DIFF_EMPTY: u32 = 0x1f2023;
+pub const CONFLICT: u32 = 0x3f2528;
+pub const CONFLICT_WORD: u32 = 0x6f363b;
+/// Lines of a conflict that has its answer.
+pub const RESOLVED: u32 = 0x1f3427;
 
 /// Behind what a search finds, the same as in the editor of the library.
 pub const FOUND: u32 = 0x525865;

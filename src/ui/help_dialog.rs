@@ -3,6 +3,7 @@
 use super::file_editor::paint_mark_sample;
 use super::file_icons::{self, FileKind};
 use super::graph_view::{NODE_RADIUS, paint_disc, paint_ring};
+use super::merge_view::{MARKERS_ICON, PANES_ICON};
 use super::paged_dialog;
 use super::theme::*;
 use super::widgets::{checkbox, empty_state, icon, ref_label};
@@ -264,7 +265,50 @@ const GIT: &[Section] = &[
                 "Cherry-pick",
                 "Copies a single commit of another branch into yours",
             ),
-            topic(Sample::Nothing, "Conflict", "Both sides changed the same lines: you choose what to keep"),
+        ],
+    },
+    Section {
+        title: "Conflicts",
+        topics: &[
+            topic(
+                Sample::Nothing,
+                "Conflict",
+                "Both sides changed the same lines, so Git waits for you to choose. A merge, a rebase, a cherry-pick, a revert or a stash can bring some",
+            ),
+            topic(Sample::Command("git checkout --ours"), "Yours", "What your commits have. A rebase swaps ours and theirs for Git, not here"),
+            topic(Sample::Command("git checkout --theirs"), "Theirs", "What the other branch or commit has"),
+            topic(
+                Sample::Nothing,
+                "Result",
+                "The file itself, between both. A conflict shows the original lines there until you accept a side or write yours",
+            ),
+            topic(
+                Sample::Command("<<<<<<< ======= >>>>>>>"),
+                "Markers",
+                "What Git writes around both versions of a conflict. They stay in the file until you choose",
+            ),
+            topic(
+                Sample::Icon("wrench", GREEN),
+                "Resolve",
+                "At the top of the window, with the number of files in conflict. Opens the next one",
+            ),
+            topic(
+                Sample::Command("git add"),
+                "Mark as resolved",
+                "Tells Git that you are done with a file. Once they all are, Continue ends the merge",
+            ),
+            topic(
+                Sample::Nothing,
+                "In the meantime",
+                "You can fetch, create a branch and push what is already committed. The rest waits for Continue or Abort",
+            ),
+            topic(Sample::Command("git checkout --merge"), "Start over", "Brings back every conflict of a file"),
+            topic(
+                Sample::Icon("circle-play", GREEN),
+                "Continue",
+                "Takes the place of Resolve once no conflict is left. Makes the commit of the merge, or goes on with the rebase",
+            ),
+            topic(Sample::Command("git merge --abort"), "Abort", "Gives up, and brings your files back as they were before"),
         ],
     },
 ];
@@ -312,6 +356,15 @@ const COLORS: &[Section] = &[
         ],
     },
     Section {
+        title: "Background: lines of a file in conflict",
+        topics: &[
+            topic(solid(CONFLICT), "Red", "Conflict that waits for your choice"),
+            topic(solid(CONFLICT_WORD), "Bright red", "What differs between yours and theirs"),
+            topic(solid(RESOLVED), "Green", "Conflict that you resolved, and the side that you accepted"),
+            topic(solid(DIFF_CHANGED), "Blue", "Changed by one side only, already in the result"),
+        ],
+    },
+    Section {
         title: "Background: search",
         topics: &[
             topic(solid(FOUND_CURRENT), "Blue", "The result you are on"),
@@ -349,6 +402,14 @@ const EDITOR: &[Section] = &[
             topic(Sample::Icon("view-preview", TEXT_DIM), "Preview", "The page or the picture"),
         ],
     },
+    Section {
+        title: "File in conflict",
+        topics: &[
+            topic(Sample::Icon(PANES_ICON, TEXT_DIM), "Three panes", "Yours, the result and theirs side by side"),
+            topic(Sample::Icon(MARKERS_ICON, TEXT_DIM), "Git markers", "The file as Git writes it, with <<<<<<< around the conflicts"),
+            topic(Sample::Icon("rotate-ccw", TEXT_DIM), "Start over", "Brings back every conflict of the file"),
+        ],
+    },
 ];
 
 const SHORTCUTS: &[Section] = &[
@@ -377,6 +438,8 @@ const SHORTCUTS: &[Section] = &[
     Section {
         title: "Files and history",
         topics: &[
+            topic(Sample::Keys(&["Ctrl", "Shift"]), "Select several files", "With a click, in the files and in the changes"),
+            topic(Sample::Keys(&["Ctrl+A"]), "Select everything", "In the files"),
             topic(Sample::Keys(&["F2"]), "Rename", "In the files"),
             topic(Sample::Keys(&["Delete"]), "Delete", "In the files. They go to the recycle bin"),
             topic(Sample::Keys(&["Ctrl+C", "Ctrl+X", "Ctrl+V"]), "Copy, cut or paste", "In the files, also from and to the Explorer"),

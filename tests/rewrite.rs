@@ -177,7 +177,8 @@ fn messages_survive_conflicts() {
         })
         .unwrap();
     assert_eq!(outcome, Outcome::Conflicts);
-    assert_eq!(status::read(repository.path(), &repository.git_dir()).unwrap().operation, Some(Operation::Rebase));
+    let status: status::Status = status::read(repository.path(), &repository.git_dir()).unwrap();
+    assert_eq!((status.operation, status.rebased.as_deref()), (Some(Operation::Rebase), Some("main")));
     assert_eq!(repository.backup().unwrap().after, None);
     repository.write("one.txt", "seven");
     repository.git(&["add", "one.txt"]);
