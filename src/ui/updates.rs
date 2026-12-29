@@ -391,7 +391,8 @@ impl Render for Updates {
                                     .track_scroll(&self.list_scroll)
                                     .children(versions),
                             )
-                            .child(Scrollbar::vertical(&self.list_scroll)),
+                            // GPUI counts the padding of an empty list twice, and makes it scroll
+                            .when(!self.releases.is_empty(), |list| list.child(Scrollbar::vertical(&self.list_scroll))),
                     )
                     .child(
                         div()

@@ -36,7 +36,9 @@ Speed is the main feature: judge every change by its cost at startup, on refresh
 - `src/changelists/`: JetBrains changelists; `live.rs` talks to the plugin of a running IDE
 - `jetbrains-plugin/`: that plugin, in Java, built by `build.ps1` against an installed IDE
 - `src/instance.rs`: gives the folder of an application that starts to the one already open, through a named pipe
-- `installer/`: `setup.iss` for Inno Setup, and `build.ps1`, which builds it and publishes a version
+- `installer/`: `setup.iss` for Inno Setup, and `build.ps1`, which builds it
+- `.github/workflows/release.yml`: tests, builds and publishes the version of every tag that is pushed. Started by hand,
+  it does not publish: `gh workflow run release.yml`
 - `src/memory.rs`: gives the memory of large documents back to the system
 - `src/settings.rs`: what is saved for the user. `Layout` is the panels and their sizes, `Appearance` the choices of the
   settings; `known` repositories are never displayed, they only tell `erase` where to look
@@ -188,6 +190,18 @@ Speed is the main feature: judge every change by its cost at startup, on refresh
 - `RepoModel::follow_ide` only takes over what changed in the IDE since the last time, so that both sides never fight
 - The plugin uses internal classes of the platform (`LineStatusTrackerManager`, and the
   `inclusionModel` field of `ChangesViewCommitWorkflowHandler` by reflection): check it with every new major version
+
+## Versions
+
+- Every commit that changes what the user gets raises `version` in `Cargo.toml`, `Cargo.lock` along with it, and gets the
+  annotated tag `vX.Y.Z`. The title of its message is "MxGitViewer X.Y.Z", and its body tells the users what is new, as
+  a list: it is what the page of updates shows
+- MINOR for something new, or something taken away. PATCH for a fix, a faster or a nicer version of what is there.
+  Nothing for documentation, tests and tools
+- MAJOR stays 0 until the user decides that 1.0.0 is ready: never on your own
+- Pushing a tag publishes it for everyone: only when the user asks
+- A published version never changes: a fix is a new one
+- The plugin has its own version, in `plugin.xml`
 
 ## Commands
 

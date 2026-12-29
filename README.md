@@ -145,10 +145,12 @@ winget install JRSoftware.InnoSetup.7
 powershell -ExecutionPolicy Bypass -File installer\build.ps1
 ```
 
-To publish a version, change `version` in `Cargo.toml`, commit, push, then:
+GitHub builds and publishes a version when its tag is pushed, once the tests pass. The tag has the version of
+`Cargo.toml`, and its message tells what is new:
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File installer\build.ps1 -Publish -Notes "What is new"
+git tag -a v1.2.3 -m "MxGitViewer 1.2.3" -m "- What is new"
+git push --follow-tags
 ```
 
 ## Changelists and running IDEs
