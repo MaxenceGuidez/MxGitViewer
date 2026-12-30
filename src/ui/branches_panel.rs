@@ -1,7 +1,8 @@
 use super::layout::{is_expert, is_simple};
-use super::model::{CHECKING_OUT, ForcePush, PUSHING, RepoModel};
+use super::model::{CHECKING_OUT, ForcePush, RepoModel};
 use super::motion::Unfold;
 use super::prompt::{self, Prompt};
+use super::push_dialog::ask_push;
 use super::remotes_dialog::RemotesDialog;
 use super::rewriting::{ask_force_push, expert_entry};
 use super::theme::*;
@@ -101,7 +102,7 @@ impl BranchesPanel {
                     let leaf: &str = reference.name.rsplit('/').next().unwrap_or(&reference.name);
                     let glyph: (&'static str, u32) = match kind {
                         _ if is_current => ("tag", YELLOW),
-                        RefKind::Tag => ("tag", TAG_GREY),
+                        RefKind::Tag => ("tag", tag_color(model.sent_tags.contains(&reference.name))),
                         _ if matches!(leaf, "main" | "master") => ("star", YELLOW),
                         _ => ("git-branch", TEXT_DIM),
                     };
@@ -310,7 +311,6 @@ fn reference_menu(menu: PopupMenu, model: &Entity<RepoModel>, kind: RefKind, nam
     let current: Option<String> = state.snapshot.refs.current_branch().map(str::to_owned);
     let is_current: bool = kind == RefKind::Local && current.as_deref() == Some(name);
     let current: String = current.unwrap_or_else(|| "HEAD".into());
-    let upstream: Option<String> = state.snapshot.refs.upstreams.get(name).cloned();
     let git = |label: String, busy: &'static str, args: Vec<String>| {
         let model: Entity<RepoModel> = model.clone();
         PopupMenuItem::new(label).on_choose(move |_, _, cx| {
@@ -344,29 +344,10 @@ fn reference_menu(menu: PopupMenu, model: &Entity<RepoModel>, kind: RefKind, nam
     }
     menu = menu.separator();
     if kind == RefKind::Local {
-        let followed: Option<&str> =
-            upstream.as_ref().and_then(|upstream| state.snapshot.refs.split_remote(upstream)).map(|(remote, _)| remote);
-        // a branch can also follow another one of this repository
-        let followed: Option<&str> = followed.filter(|name| remotes.iter().any(|remote| remote.name == *name));
-        let usual: Option<&str> = followed.or(remotes.first().map(|remote| remote.name.as_str()));
-        let push = |label: String, remote: &str| {
-            let (model, name, remote): (Entity<RepoModel>, String, String) = (model.clone(), name.to_owned(), remote.to_owned());
-            // the other remotes get a copy
-            let is_followed: bool = followed.is_none_or(|followed| followed == remote);
-            PopupMenuItem::new(label).on_choose(move |_, _, cx| {
-                model.update(cx, |model, cx| model.push_to(name.clone(), remote.clone(), is_followed, cx));
-            })
-        };
-        menu = menu.item(match usual {
-            Some(remote) => push(tr("Push").into(), remote),
-            None => {
-                let model: Entity<RepoModel> = model.clone();
-                PopupMenuItem::new(tr("Push")).on_choose(move |_, window, cx| RemotesDialog::open(model.clone(), true, window, cx))
-            }
-        });
-        for remote in remotes.iter().filter(|remote| Some(remote.name.as_str()) != usual) {
-            menu = menu.item(push(text!("Push to {value}", value = remote.name), &remote.name));
-        }
+        let (pushing, name): (Entity<RepoModel>, String) = (model.clone(), name.to_owned());
+        menu = menu.item(PopupMenuItem::new(tr("Push")).on_choose(move |_, window, cx| {
+            ask_push(&pushing, Some(&name), Vec::new(), window, cx);
+        }));
         // what the server has and this branch does not
         let force_push: Option<ForcePush> =
             state.snapshot.refs.head_target().filter(|_| is_current).and_then(|head| state.force_push_over(Some(&head)));
@@ -447,9 +428,9 @@ fn tag_entries(menu: PopupMenu, model: &Entity<RepoModel>, name: &str, remotes: 
     let label = |alone: &str, start: &str, remote: &str| if remotes.len() == 1 { alone.to_owned() } else { format!("{start} {remote}") };
     let mut menu: PopupMenu = menu;
     for Remote { name: remote, .. } in remotes {
-        let (model, args): (Entity<RepoModel>, [String; 3]) = (model.clone(), ["push".into(), remote.clone(), reference.clone()]);
+        let (model, name, place): (Entity<RepoModel>, String, String) = (model.clone(), name.to_owned(), remote.clone());
         menu = menu.item(PopupMenuItem::new(label(tr("Push tag"), tr("Push tag to"), remote)).on_choose(move |_, _, cx| {
-            model.update(cx, |model, cx| model.git(PUSHING, &args.each_ref().map(String::as_str), cx));
+            model.update(cx, |model, cx| model.push_tag(&name, &place, cx));
         }));
     }
     if remotes.is_empty() {

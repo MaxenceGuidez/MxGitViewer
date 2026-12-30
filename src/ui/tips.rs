@@ -12,9 +12,9 @@ const GOES_BACK: &str = later("Brings your files back as they were before.");
 const DESCRIPTIONS: &[(&str, &str)] = &[
     ("Current branch", later("A branch is a line of work with its own commits. Click to go to another one, or to create one.")),
     ("Pull the current branch", later("Brings here the commits that others sent to the server.")),
-    ("Push the current branch", later("Sends your commits to the server, for others to get them.")),
+    ("Push the current branch", later("Shows what goes to the server before it leaves, for others to get it.")),
     ("Commit", later("Saves the checked changes in the history, under your message. They stay on this computer until you push.")),
-    ("Commit and push", later("Saves the checked changes in the history, then sends them to the server.")),
+    ("Commit and push", later("Saves the checked changes in the history, then shows what goes to the server before it leaves.")),
     ("Fetch every remote", later("Asks the servers for new commits, without touching your files.")),
     ("Stash all changes", later("Puts your changes aside, and your files go back to the last commit. Pop the stash to get them back.")),
     ("New changelist", later("A group of changes, to commit them apart from the others.")),

@@ -35,6 +35,7 @@ mod paged_dialog;
 mod properties_dialog;
 mod rebase_dialog;
 mod remotes_dialog;
+mod push_dialog;
 mod repo_view;
 mod rewriting;
 mod search_bar;

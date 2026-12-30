@@ -1,9 +1,10 @@
 use super::model::RepoModel;
+use super::push_dialog::ask_push;
 use super::theme::*;
-use super::widgets::{button, field};
+use super::widgets::{button, checkbox, field};
 use gpui::{
     App, AppContext as _, Context, Div, Entity, Focusable as _, InteractiveElement as _, IntoElement, ParentElement as _, Render,
-    SharedString, Styled as _, Subscription, Task, Window, div, px, rgb,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div, px, rgb,
 };
 use gpui_component::button::ButtonVariants as _;
 use gpui_component::input::{InputEvent, InputState, Textarea, TextareaState};
@@ -12,6 +13,7 @@ use mx_git_viewer::git::ObjectId;
 use mx_git_viewer::git::refs::RefKind;
 use mx_git_viewer::git::tags;
 use mx_git_viewer::language::{later, tr};
+use mx_git_viewer::logs;
 use mx_git_viewer::text;
 
 /// Asks for the name and the message of a tag.
@@ -20,6 +22,8 @@ pub struct TagDialog {
     commit: ObjectId,
     name: Entity<InputState>,
     message: Entity<TextareaState>,
+    /// The tag goes to the server once it is there.
+    is_pushed: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -56,11 +60,16 @@ impl TagDialog {
             cx.subscribe(&name, |_, _, _: &InputEvent, cx| cx.notify()),
             cx.observe(&model, |_, _, cx| cx.notify()),
         ];
-        Self { model, commit, name, message, _subscriptions: subscriptions }
+        Self { model, commit, name, message, is_pushed: false, _subscriptions: subscriptions }
     }
 
     fn name(&self, cx: &App) -> String {
         self.name.read(cx).value().trim().to_owned()
+    }
+
+    /// The one that new tags go to.
+    fn remote(&self, cx: &App) -> Option<String> {
+        self.model.read(cx).snapshot.refs.remotes.first().map(|remote| remote.name.clone())
     }
 
     fn is_taken(&self, cx: &App) -> bool {
@@ -76,13 +85,25 @@ impl TagDialog {
         let (name, commit): (String, String) = (self.name(cx), self.commit.to_string());
         let message: String = self.message.read(cx).value().trim().to_owned();
         let success: SharedString = text!("{name} created", name).into();
+        let remote: Option<String> = self.remote(cx).filter(|_| self.is_pushed);
+        let created: String = name.clone();
         let task: Task<bool> = self.model.update(cx, |model, cx| {
             model.execute(later("Creating the tag…"), Some(success), move |workdir| tags::create(workdir, &name, &message, &commit), cx)
         });
         cx.spawn_in(window, async move |this, cx| {
             // the message stays there when git refuses the name
             if !task.await { return; }
-            let _ = this.update_in(cx, |_, window, cx| window.close_dialog(cx));
+            let _ = this.update_in(cx, |this, window, cx| {
+                window.close_dialog(cx);
+                let Some(remote) = remote else { return };
+                let state: &RepoModel = this.model.read(cx);
+                let is_ours: bool = state.snapshot.refs.head_target().is_some_and(|head| state.snapshot.holds(&head, &this.commit));
+                // it would get there before the commits that lead to it
+                if is_ours && state.snapshot.refs.current_branch().is_some() && !state.is_pushed(&this.commit) {
+                    return ask_push(&this.model, None, vec![created], window, cx);
+                }
+                this.model.update(cx, |model, cx| model.push_tag(&created, &remote, cx));
+            });
         })
         .detach();
     }
@@ -99,10 +120,27 @@ impl Render for TagDialog {
         };
         let hint: Div = match self.is_taken(cx) {
             true => div().text_color(rgb(RED)).child(tr("There is already a tag with this name")),
-            false => div()
-                .text_color(rgb(TEXT_DIM))
-                .child(tr("With a message, the tag also keeps your name and the date. It stays on this computer until you push it.")),
+            false => div().text_color(rgb(TEXT_DIM)).child(match self.is_pushed {
+                true => tr("With a message, the tag also keeps your name and the date."),
+                false => tr("With a message, the tag also keeps your name and the date. It stays on this computer until you push it."),
+            }),
         };
+        let push = self.remote(cx).map(|_| {
+            div()
+                .id("push-new-tag")
+                .flex()
+                .items_center()
+                .ml(px(80.))
+                .gap(px(8.))
+                .cursor_pointer()
+                .child(checkbox("push-new-tag-check", self.is_pushed, false))
+                .child(tr("Push the tag"))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.is_pushed = !this.is_pushed;
+                    logs::action(if this.is_pushed { "Push the new tag" } else { "Keep the new tag here" });
+                    cx.notify();
+                }))
+        });
         div()
             .flex()
             .flex_col()
@@ -111,6 +149,7 @@ impl Render for TagDialog {
             .occlude()
             .child(row(tr("Name"), div().child(field(&self.name))))
             .child(row(tr("Message"), div().child(Textarea::new(&self.message).h(px(140.)).text_size(FONT_SIZE))))
+            .children(push)
             .child(hint)
             .child(
                 div()

@@ -56,7 +56,10 @@ does not have them yet.
 - Branch switcher with search in the title bar
 - Changelists shared with JetBrains IDEs through `.idea/workspace.xml`, or live with a plugin
 - Branches, tags and stashes: checkout, create, rename, delete, merge, rebase
-- Annotated tags: the message of a version, who made it and when, in the details of its commit
+- Annotated tags: the message of a version, who made it and when, in the details of its commit. A tag is blue when the
+  server has it, and grey when it is only on this computer
+- **Push** first shows what leaves: the commits, where they go, and the tags that the server does not have, to check the
+  ones to send. A new tag can also go to the server as soon as it is created
 - Several remotes: add, rename, change or remove them, fetch from one of them, and push a branch or a tag to any
 - Interactive rebase: reword, squash, fixup, drop and move commits, with the mouse. **Undo last rewrite** brings the
   old ones back
@@ -151,8 +154,8 @@ repository. It asks once, and never for a repository without any.
 ## Remotes
 
 The button beside the search of the branches lists the remotes of the repository, to add, rename, change or remove them.
-New branches and tags go to `origin`, or to the one that `remote.pushDefault` names. With several remotes, the menus of
-branches and tags also push to the others.
+New branches and tags go to `origin`, or to the one that `remote.pushDefault` names. With several remotes, the window of
+the push and the menus of tags also push to the others.
 
 The remotes of the repository on screen are fetched when it is opened or shown again, when the window comes back to the
 front, then every minute. That becomes every five minutes while another window is in use, and nothing while this one is

@@ -71,6 +71,9 @@ impl DetailsPanel {
                 if matches!(event, ModelEvent::LogChanged) {
                     this.follow_tags(cx);
                 }
+                if matches!(event, ModelEvent::TagsSent) {
+                    cx.notify();
+                }
                 let is_concerned: bool = match event {
                     ModelEvent::DetailsChanged => true,
                     ModelEvent::StatusChanged => this.model.read(cx).is_on_changes,
@@ -292,13 +295,17 @@ impl DetailsPanel {
 
     /// Every tag of a commit, with what its annotation tells once it is read.
     fn tag_cards(&self, id: &ObjectId, cx: &Context<Self>) -> Vec<Div> {
-        let refs: &Refs = &self.model.read(cx).snapshot.refs;
-        refs.of_kind(RefKind::Tag)
+        let model: &RepoModel = self.model.read(cx);
+        model
+            .snapshot
+            .refs
+            .of_kind(RefKind::Tag)
             .filter(|tag| tag.target == *id)
             .enumerate()
             .map(|(index, tag)| {
                 let name: String = tag.name.clone();
-                render_tag(index, &tag.name, self.annotation(&tag.name)).capture_any_mouse_down(
+                let color: u32 = tag_color(model.sent_tags.contains(&tag.name));
+                render_tag(index, &tag.name, color, self.annotation(&tag.name)).capture_any_mouse_down(
                     cx.listener(move |this, _, _, _| this.pointed_tag = Some(name.clone())),
                 )
             })
@@ -404,7 +411,7 @@ impl DetailsPanel {
 }
 
 /// Card of a tag: its name, then who made it and its message when it has them.
-fn render_tag(index: usize, name: &str, annotation: Option<&Annotation>) -> Div {
+fn render_tag(index: usize, name: &str, color: u32, annotation: Option<&Annotation>) -> Div {
     let tagger: Option<&Person> = annotation.and_then(|annotation| annotation.tagger.as_ref());
     let message: Option<&String> = annotation.map(|annotation| &annotation.message).filter(|message| !message.is_empty());
     div()
@@ -421,7 +428,7 @@ fn render_tag(index: usize, name: &str, annotation: Option<&Annotation>) -> Div 
                 .flex()
                 .items_center()
                 .gap(px(7.))
-                .child(icon("tag", px(14.), rgb(TAG_GREY)))
+                .child(icon("tag", px(14.), rgb(color)))
                 .child(
                     div()
                         .flex_1()

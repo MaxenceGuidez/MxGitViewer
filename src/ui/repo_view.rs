@@ -9,6 +9,7 @@ use super::log_panel::LogPanel;
 use super::model::{Document, ModelEvent, RepoModel};
 use super::motion::Slide;
 use super::operation;
+use super::push_dialog::ask_push;
 use super::remotes_dialog::RemotesDialog;
 use super::status_bar::StatusBar;
 use super::theme::*;
@@ -653,7 +654,7 @@ fn remedy_name(remedy: &Remedy) -> &'static str {
 fn apply(remedy: &Remedy, model: &Entity<RepoModel>, window: &mut Window, cx: &mut App) {
     match remedy {
         Remedy::Pull => model.update(cx, RepoModel::pull),
-        Remedy::Push => model.update(cx, RepoModel::push),
+        Remedy::Push => ask_push(model, None, Vec::new(), window, cx),
         Remedy::Fetch => model.update(cx, RepoModel::fetch),
         Remedy::Resolve => operation::resolve(model, cx),
         Remedy::ShowChanges => update_layout(cx, |layout| layout.set_open(Panel::Changes, true)),

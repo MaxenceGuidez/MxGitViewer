@@ -10,6 +10,7 @@ use super::prompt::{self, Prompt};
 use super::repo_view::RepoView;
 use super::git_dialog::{GitDialog, GitVersions};
 use super::help_dialog::HelpDialog;
+use super::push_dialog::ask_push;
 use super::rewriting::ask_force_push;
 use super::settings_dialog::{SettingsDialog, notice_dot};
 use super::tab_strip::{Behavior, TabStrip, move_item};
@@ -710,7 +711,7 @@ impl Workspace {
             let key: SharedString = format!("{name} {is_known} {repository}").into();
             Counter { key: key.into(), count, is_news }
         };
-        let action = |name: &'static str, motion: &Motion, glyph: &'static Glyph, count: u32, tooltip: &'static str, refusal: Option<&'static str>, run: fn(&mut RepoModel, &mut Context<RepoModel>)| {
+        let action = |name: &'static str, motion: &Motion, glyph: &'static Glyph, count: u32, tooltip: &'static str, refusal: Option<&'static str>, run: fn(&Entity<RepoModel>, &mut Window, &mut App)| {
             let is_enabled: bool = is_idle && !motion.is_on() && refusal.is_none();
             let (model, asked): (Entity<RepoModel>, Entity<RepoModel>) = (model.clone(), model.clone());
             title_button(name, |color| draw(motion, glyph, color), TEXT, is_enabled, window)
@@ -719,7 +720,7 @@ impl Workspace {
                     let state: String = freshness(asked.read(cx).fetched_at);
                     tip_with(refusal.unwrap_or(tooltip), Some(state), window, cx)
                 })
-                .when(is_enabled, |button| button.on_click(move |_, _, cx| model.update(cx, run)))
+                .when(is_enabled, |button| button.on_click(move |_, window, cx| run(&model, window, cx)))
         };
         Some(
             div()
@@ -732,9 +733,9 @@ impl Workspace {
                 .children(render_ways_out(&model, operation, conflicts, is_idle, window))
                 // remotes are checked in the background anyway
                 .when(!is_simple(cx), |bar| {
-                    bar.child(action(tr("Fetch"), &self.fetch, &FETCH, 0, tr("Fetch every remote"), None, RepoModel::fetch))
+                    bar.child(action(tr("Fetch"), &self.fetch, &FETCH, 0, tr("Fetch every remote"), None, |model, _, cx| model.update(cx, RepoModel::fetch)))
                 })
-                .child(action(tr("Pull"), &self.pull, &PULL, behind, tr("Pull the current branch"), in_progress, RepoModel::pull))
+                .child(action(tr("Pull"), &self.pull, &PULL, behind, tr("Pull the current branch"), in_progress, |model, _, cx| model.update(cx, RepoModel::pull)))
                 .child(match forced {
                     Some(push) => title_button(tr("Force push"), |color| draw(&self.push, &PUSH, color), EXPERT, is_idle, window)
                         .child(counter(tr("Force push"), ahead, false))
@@ -747,7 +748,9 @@ impl Workspace {
                             button.on_click(move |_, window, cx| ask_force_push(&model, push.clone(), window, cx))
                         })
                         .into_any_element(),
-                    None => action(tr("Push"), &self.push, &PUSH, ahead, tr("Push the current branch"), rebasing, RepoModel::push)
+                    None => action(tr("Push"), &self.push, &PUSH, ahead, tr("Push the current branch"), rebasing, |model, window, cx| {
+                        ask_push(model, None, Vec::new(), window, cx);
+                    })
                         .into_any_element(),
                 })
                 .into_any_element(),

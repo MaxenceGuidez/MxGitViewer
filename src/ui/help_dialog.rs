@@ -90,7 +90,8 @@ const BRANCHES: &[Section] = &[
             topic(Sample::Refs(&[YELLOW]), "HEAD", "Where you are: the next commit goes after this one"),
             topic(Sample::Refs(&[REF_GREEN]), "Local branch", "It is on this computer"),
             topic(Sample::Refs(&[PURPLE]), "Remote branch", "It is on the server, as it was when you last fetched"),
-            topic(Sample::Refs(&[TAG_GREY]), "Tag or stash", "A name that stays on its commit, such as a version"),
+            topic(Sample::Refs(&[TAG_BLUE]), "Tag", "A name that stays on its commit, such as a version. The server has it too"),
+            topic(Sample::Refs(&[TAG_GREY]), "Local tag or stash", "It is only on this computer"),
             topic(
                 Sample::Refs(&[PURPLE, REF_GREEN]),
                 "Local and remote",
@@ -105,7 +106,8 @@ const BRANCHES: &[Section] = &[
             topic(Sample::Icon("tag", YELLOW), "Current branch", "The one you are on"),
             topic(Sample::Icon("star", YELLOW), "Main branch", "The one named main or master, when you are on another"),
             topic(Sample::Icon("git-branch", TEXT_DIM), "Other branch", ""),
-            topic(Sample::Icon("tag", TAG_GREY), "Tag", ""),
+            topic(Sample::Icon("tag", TAG_BLUE), "Tag", "The server has it too"),
+            topic(Sample::Icon("tag", TAG_GREY), "Local tag", "It is only on this computer"),
             topic(Sample::Icon("server", TEXT_DIM), "Remotes", "Servers of the repository: add, change or remove them"),
             topic(Sample::Icon("folder", FOLDER), "Folder", "Branches whose names start the same, such as feature/"),
         ],
@@ -203,7 +205,7 @@ const GIT: &[Section] = &[
                 "Reads what is new on the server, without touching your files. It also runs by itself, about once a minute",
             ),
             topic(Sample::Command("git pull"), "Pull", "Fetches, then brings what is new into your branch"),
-            topic(Sample::Command("git push"), "Push", "Sends your commits to the server"),
+            topic(Sample::Command("git push"), "Push", "Shows your commits and your tags that the server does not have, then sends the ones you want"),
             topic(Sample::Nothing, "Upstream", "Branch of the server that yours pulls from and pushes to"),
             topic(
                 Sample::Command("git push --force-with-lease"),

@@ -212,21 +212,33 @@ pub(super) fn run_with_todo(workdir: &Path, args: &[&str], editor: &str) -> Resu
 
 /// Looks at the remotes without ever asking the user for anything.
 pub fn fetch_quietly(workdir: &Path) -> Result<()> {
-    let args: [&str; 14] = [
+    let args: [&str; 6] =
+        ["fetch", "--all", "--quiet", "--no-write-fetch-head", "--no-auto-maintenance", "--no-recurse-submodules"];
+    ask_quietly(workdir, &args).map(drop)
+}
+
+/// Asks something to a remote, which gets no answer when the user would have to sign in.
+pub(super) fn ask_quietly(workdir: &Path, args: &[&str]) -> Result<Vec<u8>> {
+    const OPTIONS: [&str; 8] = [
         "-c", "core.askPass=",
         "-c", "credential.interactive=false",
         // a dead connection must not keep the next commands waiting
         "-c", "http.lowSpeedLimit=1000",
         "-c", "http.lowSpeedTime=15",
-        "fetch", "--all", "--quiet", "--no-write-fetch-head", "--no-auto-maintenance", "--no-recurse-submodules",
     ];
     let mut command: Command = command(workdir);
     let started: Instant = Instant::now();
-    command.args(args).stdin(Stdio::null()).env("GCM_INTERACTIVE", "never").env("SSH_ASKPASS_REQUIRE", "never");
+    command
+        .args(OPTIONS)
+        .args(args)
+        .stdin(Stdio::null())
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .env("GCM_INTERACTIVE", "never")
+        .env("SSH_ASKPASS_REQUIRE", "never");
     let output: Output = command.output().context("Cannot start git. Is it installed and in PATH?")?;
     // the options before it are always the same
-    note(workdir, &args[8..], None, started, Ok(&output));
-    check(&["fetch"], output).map(drop)
+    note(workdir, args, None, started, Ok(&output));
+    check(args, output)
 }
 
 /// Same as [`run`], feeding NUL-separated paths through stdin.

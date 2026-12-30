@@ -26,6 +26,7 @@ use gpui_component::tooltip::Tooltip;
 use mx_git_viewer::git::diff::DiffSource;
 use mx_git_viewer::git::log::{Commit, Filter, Scope, Snapshot};
 use mx_git_viewer::git::refs::{Head, RefKind, Reference, Refs};
+use mx_git_viewer::git::sent_tags::SentTags;
 use mx_git_viewer::git::ObjectId;
 use mx_git_viewer::language::{later, tr};
 use mx_git_viewer::text;
@@ -513,7 +514,7 @@ impl LogPanel {
                             .when(head == Some(id), |subject| subject.font_weight(gpui::FontWeight::BOLD))
                             .child(snapshot.subject(commit).to_owned()),
                     )
-                    .children(decorations(snapshot, index, head == Some(id), list_width))
+                    .children(decorations(snapshot, &model.sent_tags, index, head == Some(id), list_width))
                     .when(list_width >= AUTHOR_MIN_LIST_WIDTH, |row| {
                         let author: String = snapshot.author(commit).name.clone();
                         row.child(div().flex_none().w(px(AUTHOR_WIDTH)).truncate().child(author))
@@ -636,7 +637,13 @@ fn place_of<'a>(refs: &Refs, branch: &'a Reference) -> (&'a str, &'a str) {
 }
 
 /// Labels of the refs pointing at a commit, `origin & main` when in sync. Whole names show under the mouse.
-fn decorations(snapshot: &Snapshot, commit: u32, is_head: bool, list_width: f32) -> Option<Stateful<Div>> {
+fn decorations(
+    snapshot: &Snapshot,
+    sent_tags: &SentTags,
+    commit: u32,
+    is_head: bool,
+    list_width: f32,
+) -> Option<Stateful<Div>> {
     let refs: Option<&Vec<u32>> = snapshot.decorations.get(&commit);
     let is_detached: bool = is_head && snapshot.refs.current_branch().is_none();
     if refs.is_none() && !is_detached { return None; }
@@ -677,7 +684,9 @@ fn decorations(snapshot: &Snapshot, commit: u32, is_head: bool, list_width: f32)
             RefKind::Remote if !paired.contains(&reference.name.as_str()) => {
                 labels.push((vec![PURPLE], reference.name.clone()));
             }
-            RefKind::Tag => labels.push((vec![TAG_GREY], reference.name.clone())),
+            RefKind::Tag => {
+                labels.push((vec![tag_color(sent_tags.contains(&reference.name))], reference.name.clone()));
+            }
             RefKind::Stash => labels.push((vec![TAG_GREY], "stash".into())),
             _ => {}
         }

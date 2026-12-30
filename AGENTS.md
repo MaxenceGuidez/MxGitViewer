@@ -36,6 +36,8 @@ Speed is the main feature: judge every change by its cost at startup, on refresh
     `.git/mx-git-viewer/rewrites.json`
   - `remotes.rs`: servers of the repository, read from its configuration along with the refs. The first one is the default
   - `tags.rs`: annotated tags
+  - `push.rs`: where a branch can go, the commits and the tags that the server does not have, and the push itself
+  - `sent_tags.rs`: tags that the servers have, asked after a fetch and kept in `.git/mx-git-viewer/sent-tags.json`
   - `releases.rs`: versions of Git for Windows and of the application on GitHub, one `Feed` each, read with `curl` and
     cached for a day
 - `src/filesystem/`: files of the user, no interface code: create, rename, paste
@@ -92,7 +94,9 @@ Speed is the main feature: judge every change by its cost at startup, on refresh
   - `rewriting.rs`: questions that come before commits are rewritten, and the pink entries of the expert interface.
     `rebase_dialog.rs`: window of the interactive rebase
   - `remotes_dialog.rs`: window of the remotes. `ModelEvent::RemoteNeeded` opens it when there is nowhere to push to
-  - `tag_dialog.rs`: name and message of a new tag
+  - `tag_dialog.rs`: name and message of a new tag, which can go to the server at once
+  - `push_dialog.rs`: what a push sends, before it leaves. Every "Push" opens it with `ask_push`, and "Commit and
+    push" once the commit is made
   - `inclusion.rs`: part of a file that goes into the next commit
 - `examples/bench_log.rs`: engine benchmark
 
@@ -123,6 +127,11 @@ Speed is the main feature: judge every change by its cost at startup, on refresh
 - Copy to the clipboard with `widgets::copy`, which tells the user
 - Never write "origin" where something is pushed or fetched: `Refs::remotes` has the names, and `Refs::split_remote` takes a
   remote branch apart, since both names can have slashes
+- A tag never leaves without the user: pushing one can publish a version. `push::send` tells Git not to add any, and sends
+  the branch first, so that a refused one keeps its tags here
+- A tag is blue when a server has it and grey otherwise, everywhere, with `tag_color`. Git does not remember it: whatever
+  pushes or deletes one tells `RepoModel::sent_tags`
+- A branch made from `origin/main` never goes to it by itself: `push::destinations` puts the one with its own name first
 - An address can hold a password: display it through `remotes::shown`
 - Text to read or to copy is drawn with `widgets::selectable`. What holds it needs a focus of its own, or the shortcut to
   copy goes to the panel that had it before

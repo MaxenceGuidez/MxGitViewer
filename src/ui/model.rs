@@ -17,6 +17,8 @@ use mx_git_viewer::git::diff::{self, DiffSource, FileDiff, LineNumbers, RowKey, 
 use mx_git_viewer::git::log::{Commit, Filter, LogLoader, Scope, Snapshot};
 use mx_git_viewer::git::refs::RefKind;
 use mx_git_viewer::git::rewrite::{self, Backup, Backups, Outcome};
+use mx_git_viewer::git::push::{self, Destination};
+use mx_git_viewer::git::sent_tags::{Asked, SentTags};
 use mx_git_viewer::git::status::{self, ChangeKind, FileChange, Operation, Status, split_path};
 use mx_git_viewer::git::tags::{self, Annotation};
 use mx_git_viewer::git::touched::{self, Touched};
@@ -24,9 +26,9 @@ use mx_git_viewer::git::explain::Problem;
 use mx_git_viewer::git::trust::{self, Threat, Untrusted};
 use mx_git_viewer::git::command::{self, Side};
 use mx_git_viewer::git::{ObjectId, init};
-use mx_git_viewer::language::{later, tr};
+use mx_git_viewer::language::{counted, later, tr};
 use mx_git_viewer::text;
-use mx_git_viewer::logs;
+use mx_git_viewer::logs::{self, Noted as _};
 use notify::event::ModifyKind;
 use notify::{EventKind, Watcher as _};
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -34,6 +36,9 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+
+/// Tags of the servers, and when they told them.
+type TagsAnswer = (SentTags, Asked);
 
 const WATCH_DELAY: Duration = Duration::from_millis(120);
 /// How long the status can go without a complete read while files change.
@@ -116,6 +121,8 @@ pub enum ModelEvent {
     Pushed,
     StatusChanged,
     DetailsChanged,
+    /// Other tags are on the servers.
+    TagsSent,
     /// Scroll the log to the selected commit.
     Reveal,
     /// The filters were replaced to show the history of a file.
@@ -272,6 +279,10 @@ pub struct RepoModel {
     send_task: Option<Task<()>>,
     fetch_timer: Option<Task<()>>,
     fetch_task: Option<Task<()>>,
+    pub sent_tags: SentTags,
+    /// Last time the servers told which tags they have. `None` when that cannot be relied on.
+    tags_asked: Option<Asked>,
+    tags_task: Option<Task<()>>,
     _watch_task: Task<()>,
     _watcher: Option<notify::RecommendedWatcher>,
 }
@@ -313,6 +324,7 @@ struct Opened {
     repository: Option<Repository>,
     workdir: PathBuf,
     changelists: Changelists,
+    sent_tags: SentTags,
     events: mpsc::UnboundedReceiver<Dirty>,
     watcher: Option<notify::RecommendedWatcher>,
 }
@@ -366,7 +378,9 @@ impl Opened {
             }
             _ => watch(&workdir, &[], Path::new(""), sender),
         };
-        Ok(Self { repository, workdir, changelists, events, watcher })
+        let sent_tags: SentTags =
+            repository.as_ref().map(|repository| SentTags::read(&repository.git_dir)).unwrap_or_default();
+        Ok(Self { repository, workdir, changelists, sent_tags, events, watcher })
     }
 }
 
@@ -403,7 +417,8 @@ impl RepoModel {
     /// Opens the repository containing `path`, or the folder itself when there is none.
     pub fn create(path: &Path, cx: &mut App) -> Result<Entity<Self>> {
         let early: Option<Result<Opened>> = Early::take(path, cx);
-        let Opened { repository, workdir, changelists, events, watcher } = early.unwrap_or_else(|| Opened::read(path))?;
+        let Opened { repository, workdir, changelists, sent_tags, events, watcher } =
+            early.unwrap_or_else(|| Opened::read(path))?;
         let model: Entity<Self> = cx.new(|cx| Self {
             name: workdir.file_name().map_or_else(|| "repository".into(), |name| name.to_string_lossy().into_owned().into()),
             workdir,
@@ -452,6 +467,9 @@ impl RepoModel {
             send_task: None,
             fetch_timer: None,
             fetch_task: None,
+            sent_tags,
+            tags_asked: None,
+            tags_task: None,
             _watch_task: Self::listen(events, cx),
             _watcher: watcher,
         });
@@ -546,7 +564,7 @@ impl RepoModel {
             (self.is_reading_paths(), later("Looking for commits…")),
             (self.is_loading_details, later("Reading the commit…")),
             (self.is_refreshing(), REFRESHING),
-            (self.is_fetching, FETCHING),
+            (self.is_fetching || self.tags_task.is_some(), FETCHING),
         ];
         labels.into_iter().find(|(is_on, _)| *is_on).map(|(_, label)| label.into())
     }
@@ -569,14 +587,17 @@ impl RepoModel {
         cx.emit(ModelEvent::Activity);
         let workdir: PathBuf = self.workdir.clone();
         let remotes: Arc<Mutex<()>> = self.remotes.clone();
-        let work: Task<Result<()>> = cx.background_executor().spawn(async move {
+        let ask_tags = self.asking_tags();
+        let work: Task<(Result<()>, Option<TagsAnswer>)> = cx.background_executor().spawn(async move {
             let _turn = remotes.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-            command::fetch_quietly(&workdir)
+            // tags that just came are asked about too
+            (command::fetch_quietly(&workdir), ask_tags())
         });
         self.fetch_task = Some(cx.spawn(async move |this, cx| {
-            let result: Result<()> = work.await;
+            let (result, tags): (Result<()>, Option<TagsAnswer>) = work.await;
             let _ = this.update(cx, |this, cx| {
                 this.is_fetching = false;
+                this.follow_tags(tags, cx);
                 this.remotes_answered(result.is_ok());
                 cx.emit(ModelEvent::Activity);
                 let factor: u32 = 1 << this.fetch_failures.min(4);
@@ -586,6 +607,73 @@ impl RepoModel {
                 }
             });
         }));
+    }
+
+    /// Finds which tags the servers have, away from the interface.
+    fn asking_tags(&self) -> impl FnOnce() -> Option<TagsAnswer> + Send + use<> {
+        let git_dir: Option<PathBuf> = self.repository.as_ref().map(|repository| repository.git_dir.clone());
+        let (workdir, known, last): (PathBuf, SentTags, Option<Asked>) =
+            (self.workdir.clone(), self.sent_tags.clone(), self.tags_asked);
+        move || {
+            let git_dir: PathBuf = git_dir?;
+            let (sent, asked): TagsAnswer =
+                known.ask(&workdir, last).noted("Cannot tell which tags are on the servers").ok()??;
+            if sent != known {
+                let _ = sent.write(&git_dir).noted("Cannot keep which tags are on the servers");
+            }
+            Some((sent, asked))
+        }
+    }
+
+    fn follow_tags(&mut self, answer: Option<TagsAnswer>, cx: &mut Context<Self>) {
+        let Some((sent, asked)) = answer else { return };
+        self.tags_asked = Some(asked);
+        self.set_sent_tags(sent, cx);
+    }
+
+    fn set_sent_tags(&mut self, sent: SentTags, cx: &mut Context<Self>) {
+        if self.sent_tags == sent { return; }
+        self.sent_tags = sent;
+        cx.emit(ModelEvent::TagsSent);
+        cx.notify();
+    }
+
+    /// Asks the servers which tags they have, whatever they answered before.
+    fn look_at_tags(&mut self, cx: &mut Context<Self>) {
+        self.tags_asked = None;
+        let ask_tags = self.asking_tags();
+        let remotes: Arc<Mutex<()>> = self.remotes.clone();
+        let work: Task<Option<TagsAnswer>> = cx.background_executor().spawn(async move {
+            let _turn = remotes.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            ask_tags()
+        });
+        self.tags_task = Some(cx.spawn(async move |this, cx| {
+            let tags: Option<TagsAnswer> = work.await;
+            let _ = this.update(cx, |this, cx| {
+                this.tags_task = None;
+                this.follow_tags(tags, cx);
+                cx.emit(ModelEvent::Activity);
+            });
+        }));
+        cx.emit(ModelEvent::Activity);
+    }
+
+    /// Remembers the tags of a push that worked, without asking the server.
+    fn after_push(&self, push: Task<bool>, remote: String, tags: Vec<String>, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            if !push.await || tags.is_empty() { return; }
+            let _ = this.update(cx, |this, cx| {
+                let mut sent: SentTags = this.sent_tags.clone();
+                sent.add(&remote, &tags);
+                this.set_sent_tags(sent.clone(), cx);
+                let Some(git_dir) = this.repository.as_ref().map(|repository| repository.git_dir.clone()) else { return };
+                let write = async move {
+                    let _ = sent.write(&git_dir).noted("Cannot keep which tags are on the servers");
+                };
+                cx.background_executor().spawn(write).detach();
+            });
+        })
+        .detach();
     }
 
     fn remotes_answered(&mut self, is_ok: bool) {
@@ -637,7 +725,7 @@ impl RepoModel {
 
     /// Whether the remotes are being asked what is new, by the user or in the background.
     pub fn is_asking_remotes(&self) -> bool {
-        self.is_fetching || self.busy.as_deref() == Some(FETCHING)
+        self.is_fetching || self.tags_task.is_some() || self.busy.as_deref() == Some(FETCHING)
     }
 
     pub fn is_pulling(&self) -> bool {
@@ -1476,7 +1564,8 @@ impl RepoModel {
 
     pub fn git(&mut self, label: impl Into<SharedString>, args: &[&str], cx: &mut Context<Self>) {
         let args: Vec<String> = args.iter().map(|arg| (*arg).to_owned()).collect();
-        self.execute(
+        let is_push: bool = args.first().is_some_and(|command| command == "push");
+        let task: Task<bool> = self.execute(
             label,
             None,
             move |workdir| {
@@ -1484,7 +1573,13 @@ impl RepoModel {
                 command::run(workdir, &args).map(drop)
             },
             cx,
-        )
+        );
+        cx.spawn(async move |this, cx| {
+            // it can have deleted a tag
+            if task.await && is_push {
+                let _ = this.update(cx, Self::look_at_tags);
+            }
+        })
         .detach();
     }
 
@@ -1513,7 +1608,10 @@ impl RepoModel {
             self.execute_remotely(label, None, |workdir| command::run(workdir, args).map(drop), cx);
         cx.spawn(async move |this, cx| {
             if task.await {
-                let _ = this.update(cx, |this, _| this.remotes_answered(true));
+                let _ = this.update(cx, |this, cx| {
+                    this.remotes_answered(true);
+                    this.look_at_tags(cx);
+                });
             }
         })
         .detach();
@@ -1539,31 +1637,29 @@ impl RepoModel {
         self.bring(PULLING, &["pull", "--no-edit"], cx);
     }
 
-    pub fn push(&mut self, cx: &mut Context<Self>) {
-        let Some(branch) = self.snapshot.refs.current_branch().map(str::to_owned) else {
-            self.notice(tr("HEAD is detached, there is no branch to push"), true, cx);
-            return;
+    /// Pushes what the user saw and picked. Without any branch, the server already has its commits.
+    pub fn send(&mut self, branch: Option<String>, place: Destination, tags: Vec<String>, cx: &mut Context<Self>) {
+        let count: String = counted(tags.len(), "1 tag", "{count} tags");
+        let success: String = match &branch {
+            Some(branch) if tags.is_empty() => text!("Pushed {branch}", branch),
+            Some(branch) => text!("Pushed {branch} and {count}", branch, count),
+            None => text!("Pushed {count}", count),
         };
-        let has_upstream: bool = self.status.upstream.is_some();
-        if !has_upstream {
-            let Some(remote) = self.snapshot.refs.remotes.first().map(|remote| remote.name.clone()) else {
-                return cx.emit(ModelEvent::RemoteNeeded);
-            };
-            return self.push_to(branch, remote, true, cx);
-        }
-        let success: SharedString = text!("Pushed {branch}", branch).into();
-        let job = |workdir: &Path| command::run(workdir, &["push"]).map(drop);
-        self.execute_remotely(PUSHING, Some(success), job, cx).detach();
+        let (remote, sent): (String, Vec<String>) = (place.remote.clone(), tags.clone());
+        let job = move |workdir: &Path| {
+            push::send(workdir, &place.remote, branch.as_deref().map(|branch| (branch, &place)), &tags)
+        };
+        let task: Task<bool> = self.execute_remotely(PUSHING, Some(success.into()), job, cx);
+        self.after_push(task, remote, sent, cx);
     }
 
-    /// Pushes a branch, which goes on with the one of this remote when `is_followed`.
-    pub fn push_to(&mut self, branch: String, remote: String, is_followed: bool, cx: &mut Context<Self>) {
-        let success: SharedString = text!("Pushed {branch} to {remote}", branch, remote).into();
-        let job = move |workdir: &Path| {
-            let args: &[&str] = if is_followed { &["push", "--set-upstream"] } else { &["push"] };
-            command::run(workdir, &[args, &[&remote, &branch]].concat()).map(drop)
-        };
-        self.execute_remotely(PUSHING, Some(success), job, cx).detach();
+    pub fn push_tag(&mut self, name: &str, remote: &str, cx: &mut Context<Self>) {
+        let success: SharedString = text!("Pushed {name}", name).into();
+        let (remote, tags): (String, Vec<String>) = (remote.to_owned(), vec![name.to_owned()]);
+        let (place, sent): (String, Vec<String>) = (remote.clone(), tags.clone());
+        let job = move |workdir: &Path| push::send(workdir, &remote, None, &tags);
+        let task: Task<bool> = self.execute_remotely(PUSHING, Some(success), job, cx);
+        self.after_push(task, place, sent, cx);
     }
 
     /// Whether a remote has the commit, as of the last fetch.

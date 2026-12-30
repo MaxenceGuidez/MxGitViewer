@@ -7,6 +7,7 @@ use super::model::{Document, ModelEvent, RepoModel};
 use super::motion::{Asker, Cue, Motion, STASH, Slide, Unfold, beating, tucked};
 use super::operation::{self, HAS_CONFLICTS};
 use super::prompt::{self, Prompt};
+use super::push_dialog::ask_push;
 use super::git_dialog::{GitDialog, is_git_missing};
 use super::theme::*;
 use super::tree::{Node, TreeRow, flat_rows, tree_rows};
@@ -271,7 +272,7 @@ impl CommitPanel {
                 this.model.update(cx, |model, cx| model.forget_committed(&committed, cx));
                 this.message.update(cx, |message, cx| message.set_value("", window, cx));
                 if then_push {
-                    this.model.update(cx, |model, cx| model.push(cx));
+                    ask_push(&this.model, None, Vec::new(), window, cx);
                 }
                 cx.notify();
             });

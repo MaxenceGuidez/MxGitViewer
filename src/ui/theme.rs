@@ -47,6 +47,8 @@ pub const EXPERT: u32 = 0xff7ebd;
 pub const EXPERT_TINT: u32 = 0xff7ebd1c;
 pub const REF_GREEN: u32 = 0x5da963;
 pub const TAG_GREY: u32 = 0x9aa0a8;
+/// A tag that a server has too.
+pub const TAG_BLUE: u32 = 0x5a9cf8;
 
 pub const DIFF_ADDED: u32 = 0x1f3427;
 pub const DIFF_REMOVED: u32 = 0x3a2326;
@@ -103,6 +105,10 @@ pub fn ref_color(kind: RefKind) -> u32 {
         RefKind::Remote => PURPLE,
         RefKind::Tag | RefKind::Stash => TAG_GREY,
     }
+}
+
+pub fn tag_color(is_sent: bool) -> u32 {
+    if is_sent { TAG_BLUE } else { TAG_GREY }
 }
 
 /// Lane colors: the first one is the main branch, others are spread around it.
