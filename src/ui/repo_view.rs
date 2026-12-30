@@ -12,6 +12,7 @@ use super::operation;
 use super::remotes_dialog::RemotesDialog;
 use super::status_bar::StatusBar;
 use super::theme::*;
+use super::tips::tip;
 use super::viewer_panel::ViewerPanel;
 use super::widgets::{self, MenuEntry as _, Presence, dragged_label, icon, icon_button, notify, panel_header};
 use gpui::{
@@ -20,9 +21,9 @@ use gpui::{
     StatefulInteractiveElement as _, StyleRefinement, Styled as _, Subscription, Window, div, prelude::FluentBuilder as _, px, relative, rgb, rgba, size,
 };
 use gpui_component::menu::{ContextMenuExt as _, PopupMenuItem};
-use gpui_component::tooltip::Tooltip;
 use mx_git_viewer::git::command;
 use mx_git_viewer::git::explain::{Problem, Remedy};
+use mx_git_viewer::language::{later, tr};
 use mx_git_viewer::logs;
 use mx_git_viewer::settings::{Layout, Panel, Zone};
 use std::borrow::Cow;
@@ -143,7 +144,7 @@ impl RepoView {
                 log();
                 let commit: Option<bool> = self.commit.read(cx).waiting();
                 let panel: Entity<CommitPanel> = self.commit.clone();
-                IdentityDialog::open(if commit.is_some() { "Save and commit" } else { "Save" }, window, cx, move |window, cx| {
+                IdentityDialog::open(if commit.is_some() { tr("Save and commit") } else { tr("Save") }, window, cx, move |window, cx| {
                     let Some(then_push) = commit else { return };
                     panel.update(cx, |panel, cx| panel.commit(then_push, window, cx));
                 });
@@ -249,9 +250,9 @@ impl RepoView {
     fn rail_button(&self, panel: Panel, cx: &mut Context<Self>) -> AnyElement {
         let is_on: bool = self.arrangement(cx).is_open(panel);
         let (glyph, name, tooltip): (&str, &'static str, &'static str) = match panel {
-            Panel::Files => ("folder", "Files", "Files (Alt+1)"),
-            Panel::Changes => ("git-commit-horizontal", "Changes", "Changes (Alt+0)"),
-            Panel::History => ("git-graph", "History", "History (Alt+9)"),
+            Panel::Files => ("folder", tr("Files"), tr("Files (Alt+1)")),
+            Panel::Changes => ("git-commit-horizontal", tr("Changes"), tr("Changes (Alt+0)")),
+            Panel::History => ("git-graph", tr("History"), tr("History (Alt+9)")),
         };
         let view: Entity<Self> = cx.entity();
         div()
@@ -266,7 +267,7 @@ impl RepoView {
             .when(is_on, |button| button.bg(rgb(ACCENT)))
             .when(!is_on, |button| button.hover(|style| style.bg(rgb(CONTROL_HOVER))))
             .when(self.quiet != Some(panel), |button| {
-                button.tooltip(move |window, cx| Tooltip::new(tooltip).build(window, cx))
+                button.tooltip(move |window, cx| tip(tooltip, window, cx))
             })
             .on_hover(cx.listener(|this, is_hovered: &bool, _, cx| {
                 if !is_hovered && this.quiet.take().is_some() {
@@ -296,12 +297,12 @@ impl RepoView {
             })
             .context_menu(move |menu, window, cx| {
                 let current: Zone = layout(cx).zone_of(panel);
-                menu.submenu("Move to…", window, cx, move |menu, _, _| {
+                menu.submenu(tr("Move to…"), window, cx, move |menu, _, _| {
                     Zone::ALL.into_iter().fold(menu, |menu, zone| {
                         let label: &'static str = match zone {
-                            Zone::LeftTop => "Left top",
-                            Zone::LeftBottom => "Left bottom",
-                            Zone::RightTop => "Right top",
+                            Zone::LeftTop => tr("Left top"),
+                            Zone::LeftBottom => tr("Left bottom"),
+                            Zone::RightTop => tr("Right top"),
                         };
                         menu.item(PopupMenuItem::new(label).checked(zone == current).on_choose(move |_, _, cx| {
                             if zone != current {
@@ -399,7 +400,7 @@ impl RepoView {
         }
         let divider = layout::divider(Divider::DetailsBelow, details, height, cx, Self::begin_resize);
         content = content.child(handle(height * (1. - details), divider));
-        div().flex().flex_col().size_full().child(panel_header("History")).child(content).into_any_element()
+        div().flex().flex_col().size_full().child(panel_header(tr("History"))).child(content).into_any_element()
     }
 
     fn render_history(&self, width: f32, height: f32, window: &Window, cx: &mut Context<Self>) -> AnyElement {
@@ -433,7 +434,7 @@ impl RepoView {
             content = content.child(handle(branches, layout::divider(Divider::Branches, branches, 1., cx, Self::begin_resize)));
         }
         content = content.child(handle(width - details, layout::divider(Divider::Details, details, 1., cx, Self::begin_resize)));
-        div().flex().flex_col().size_full().child(panel_header("History")).child(content).into_any_element()
+        div().flex().flex_col().size_full().child(panel_header(tr("History"))).child(content).into_any_element()
     }
 
     fn render_panel(&self, panel: Panel, width: f32, height: f32, window: &Window, cx: &mut Context<Self>) -> Div {
@@ -441,7 +442,7 @@ impl RepoView {
             self.commit.update(cx, |commit, _| commit.size = size(width, height));
         }
         let presence: Presence = self.presences[panel as usize];
-        let hide = icon_button(gpui::SharedString::from(format!("hide-{panel:?}")), "minus", "Hide", true)
+        let hide = icon_button(gpui::SharedString::from(format!("hide-{panel:?}")), "minus", tr("Hide"), true)
             .absolute()
             .top(px(6.))
             .right(px(6.))
@@ -636,15 +637,15 @@ impl Render for RepoView {
 
 fn remedy_name(remedy: &Remedy) -> &'static str {
     match remedy {
-        Remedy::Pull => "Pull",
-        Remedy::Push => "Push",
-        Remedy::Fetch => "Fetch",
-        Remedy::Resolve => "Resolve",
-        Remedy::ShowChanges => "Show changes",
-        Remedy::Introduce => "Save",
-        Remedy::InstallGit => "Install Git",
-        Remedy::TrustOwner(_) => "Trust this folder",
-        Remedy::ManageRemotes => "Manage remotes",
+        Remedy::Pull => tr("Pull"),
+        Remedy::Push => tr("Push"),
+        Remedy::Fetch => tr("Fetch"),
+        Remedy::Resolve => tr("Resolve"),
+        Remedy::ShowChanges => tr("Show changes"),
+        Remedy::Introduce => tr("Save"),
+        Remedy::InstallGit => tr("Install Git"),
+        Remedy::TrustOwner(_) => tr("Trust this folder"),
+        Remedy::ManageRemotes => tr("Manage remotes"),
     }
 }
 
@@ -655,7 +656,7 @@ fn apply(remedy: &Remedy, model: &Entity<RepoModel>, window: &mut Window, cx: &m
         Remedy::Fetch => model.update(cx, RepoModel::fetch),
         Remedy::Resolve => operation::resolve(model, cx),
         Remedy::ShowChanges => update_layout(cx, |layout| layout.set_open(Panel::Changes, true)),
-        Remedy::Introduce => IdentityDialog::open("Save", window, cx, |_, _| {}),
+        Remedy::Introduce => IdentityDialog::open(tr("Save"), window, cx, |_, _| {}),
         Remedy::InstallGit => GitDialog::open(window, cx),
         Remedy::ManageRemotes => RemotesDialog::open(model.clone(), false, window, cx),
         Remedy::TrustOwner(folder) => {
@@ -664,7 +665,7 @@ fn apply(remedy: &Remedy, model: &Entity<RepoModel>, window: &mut Window, cx: &m
                 let job = move |workdir: &Path| {
                     command::run(workdir, &["config", "--global", "--add", "safe.directory", &folder]).map(drop)
                 };
-                model.execute("Trusting the folder…", None, job, cx).detach();
+                model.execute(later("Trusting the folder…"), None, job, cx).detach();
             });
         }
     }

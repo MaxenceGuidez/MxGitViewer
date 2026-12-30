@@ -6,8 +6,10 @@ use gpui::{App, Entity, Window};
 use mx_git_viewer::git::diff::DiffSource;
 use mx_git_viewer::git::refs::Head;
 use mx_git_viewer::git::status::{ChangeKind, FileChange, Operation, Status};
+use mx_git_viewer::language::{later, tr};
+use mx_git_viewer::text;
 
-pub const HAS_CONFLICTS: &str = "Resolve the conflicts first";
+pub const HAS_CONFLICTS: &str = later("Resolve the conflicts first");
 
 pub fn conflicts(status: &Status) -> impl Iterator<Item = &FileChange> {
     status.changes.iter().filter(|change| change.kind == ChangeKind::Conflicted)
@@ -26,10 +28,10 @@ pub fn branch_label(model: &RepoModel) -> String {
         (Head::Detached(_), None) => "detached",
     };
     match model.status.operation {
-        Some(Operation::Merge) => format!("Merging into {branch}"),
-        Some(Operation::Rebase) => format!("Rebasing {branch}"),
-        Some(Operation::CherryPick) => format!("Cherry-picking to {branch}"),
-        Some(Operation::Revert) => format!("Reverting in {branch}"),
+        Some(Operation::Merge) => text!("Merging into {branch}", branch),
+        Some(Operation::Rebase) => text!("Rebasing {branch}", branch),
+        Some(Operation::CherryPick) => text!("Cherry-picking to {branch}", branch),
+        Some(Operation::Revert) => text!("Reverting in {branch}", branch),
         None => branch.to_owned(),
     }
 }
@@ -43,19 +45,18 @@ pub fn resolve(model: &Entity<RepoModel>, cx: &mut App) {
 }
 
 pub fn proceed(model: &Entity<RepoModel>, operation: Operation, cx: &mut App) {
-    model.update(cx, |model, cx| model.git("Working…", &[operation.command(), "--continue"], cx));
+    model.update(cx, |model, cx| model.git(later("Working…"), &[operation.command(), "--continue"], cx));
 }
 
 /// Asks before the answers already given to the conflicts are lost.
 pub fn ask_abort(model: &Entity<RepoModel>, operation: Operation, window: &mut Window, cx: &mut App) {
     let name: String = operation.name().to_lowercase();
-    let prompt: Prompt = Prompt::new(format!("Abort the {name}?"), "Abort")
-        .message(format!(
-            "The branch and its files go back to what they were before the {name}. Conflicts that you already resolved are lost.",
-        ))
+    let prompt: Prompt = Prompt::new(text!("Abort the {name}?", name), tr("Abort"))
+        .message(text!(
+            "The branch and its files go back to what they were before the {name}. Conflicts that you already resolved are lost.", name))
         .danger();
     let model: Entity<RepoModel> = model.clone();
     prompt::open(prompt, window, cx, move |_, _, cx| {
-        model.update(cx, |model, cx| model.git("Aborting…", &[operation.command(), "--abort"], cx));
+        model.update(cx, |model, cx| model.git(later("Aborting…"), &[operation.command(), "--abort"], cx));
     });
 }

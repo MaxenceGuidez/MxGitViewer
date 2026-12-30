@@ -20,6 +20,8 @@ use gpui_component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
 use gpui_component::tooltip::Tooltip;
 use mx_git_viewer::filesystem;
 use mx_git_viewer::git::diff::DiffSource;
+use mx_git_viewer::language::tr;
+use mx_git_viewer::text;
 use mx_git_viewer::logs;
 use std::path::PathBuf;
 
@@ -175,7 +177,7 @@ impl ViewerPanel {
         self.show_active(cx);
         let name: String = self.tabs[index].read(cx).document.file_name().to_owned();
         self.model.update(cx, |model, cx| {
-            model.notice(format!("{name} could not be saved. Choose which version to keep, or undo your edits."), true, cx);
+            model.notice(text!("{name} could not be saved. Choose which version to keep, or undo your edits.", name), true, cx);
         });
     }
 
@@ -226,10 +228,10 @@ impl ViewerPanel {
             PopupMenuItem::new(label).on_choose(move |_, _, cx| panel.update(cx, run))
         };
         let menu: PopupMenu = menu
-            .item(entry("Close", |panel, cx| panel.close(panel.context, cx)))
-            .item(entry("Close others", |panel, cx| panel.close_all(Some(panel.context), cx))
-                .unless(is_only.then_some("There is no other tab")))
-            .item(entry("Close all", |panel, cx| panel.close_all(None, cx)))
+            .item(entry(tr("Close"), |panel, cx| panel.close(panel.context, cx)))
+            .item(entry(tr("Close others"), |panel, cx| panel.close_all(Some(panel.context), cx))
+                .unless(is_only.then_some(tr("There is no other tab"))))
+            .item(entry(tr("Close all"), |panel, cx| panel.close_all(None, cx)))
             .separator();
         file_menu(menu, &model, &path, Some(&tab), window, cx)
     }
@@ -351,13 +353,13 @@ fn render_folder(model: &Entity<RepoModel>, cx: &App) -> gpui::Div {
                 .pt(px(8.))
                 .text_size(px(16.))
                 .font_weight(gpui::FontWeight::SEMIBOLD)
-                .child("This folder is not a repository yet"),
+                .child(tr("This folder is not a repository yet")),
         )
-        .child(text("Its files can be opened and edited here. With a repository, you also get"))
-        .child(text("their history, their changes, branches and remotes."))
+        .child(text(tr("Its files can be opened and edited here. With a repository, you also get")))
+        .child(text(tr("their history, their changes, branches and remotes.")))
         .child(
             div().pt(px(12.)).child(
-                button("create-from-page", "Create repository")
+                button("create-from-page", tr("Create repository"))
                     .primary()
                     .disabled(!is_idle)
                     .on_click(move |_, window, cx| InitDialog::open(model.clone(), window, cx)),
@@ -382,15 +384,15 @@ fn render_empty(is_simple: bool) -> gpui::Div {
         .items_center()
         .justify_center()
         .gap(px(8.))
-        .child(div().pb(px(8.)).text_color(rgb(TEXT_DIM)).child("Open a file or pick a change to see its diff"));
+        .child(div().pb(px(8.)).text_color(rgb(TEXT_DIM)).child(tr("Open a file or pick a change to see its diff")));
     if is_simple { return page; }
     page
-        .child(shortcut("Files", "Alt+1"))
-        .child(shortcut("Changes", "Alt+0"))
-        .child(shortcut("History", "Alt+9"))
-        .child(shortcut("Find files", "Ctrl+P"))
-        .child(shortcut("Search the history", "Ctrl+F"))
-        .child(shortcut("Simple interface", "Ctrl+Shift+M"))
+        .child(shortcut(tr("Files"), "Alt+1"))
+        .child(shortcut(tr("Changes"), "Alt+0"))
+        .child(shortcut(tr("History"), "Alt+9"))
+        .child(shortcut(tr("Find files"), "Ctrl+P"))
+        .child(shortcut(tr("Search the history"), "Ctrl+F"))
+        .child(shortcut(tr("Simple interface"), "Ctrl+Shift+M"))
 }
 
 impl Render for ViewerPanel {
@@ -403,7 +405,7 @@ impl Render for ViewerPanel {
                 if !event.bounds.contains(&event.event.position) { return; }
                 drops::answer(match event.drag(cx).paths().iter().any(|path| path.is_file()) {
                     true => Answer::Open,
-                    false => Answer::Refused("Only files open here. Drop folders on the list of files.".into()),
+                    false => Answer::Refused(tr("Only files open here. Drop folders on the list of files.").into()),
                 });
             })
             .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {

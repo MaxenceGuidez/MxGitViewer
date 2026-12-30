@@ -1,4 +1,6 @@
 use jiff::{Timestamp, ZonedDateTime, civil::Date, tz::TimeZone};
+use mx_git_viewer::language::tr;
+use mx_git_viewer::text;
 use std::sync::LazyLock;
 
 static ZONE: LazyLock<TimeZone> = LazyLock::new(TimeZone::system);
@@ -17,9 +19,9 @@ pub fn short(seconds: i64, today: Date) -> String {
     let (hour, minute) = (time.hour(), time.minute());
     let date: Date = time.date();
     if date == today {
-        format!("Today {hour:02}:{minute:02}")
+        text!("Today {hour}:{minute}", hour = format!("{hour:02}"), minute = format!("{minute:02}"))
     } else if today.yesterday().is_ok_and(|yesterday| yesterday == date) {
-        format!("Yesterday {hour:02}:{minute:02}")
+        text!("Yesterday {hour}:{minute}", hour = format!("{hour:02}"), minute = format!("{minute:02}"))
     } else {
         full(seconds, " ")
     }
@@ -28,8 +30,8 @@ pub fn short(seconds: i64, today: Date) -> String {
 /// `Today`, `Yesterday` or `27/12/2026`.
 pub fn day(date: Date, today: Date) -> String {
     match today.yesterday() {
-        _ if date == today => "Today".into(),
-        Ok(yesterday) if yesterday == date => "Yesterday".into(),
+        _ if date == today => tr("Today").into(),
+        Ok(yesterday) if yesterday == date => tr("Yesterday").into(),
         _ => format!("{:02}/{:02}/{}", date.day(), date.month(), date.year()),
     }
 }
@@ -37,6 +39,12 @@ pub fn day(date: Date, today: Date) -> String {
 pub fn date(seconds: i64) -> String {
     let time: ZonedDateTime = local(seconds);
     format!("{:02}/{:02}/{}", time.day(), time.month(), time.year())
+}
+
+/// `27/12/2026 at 08:10`
+pub fn at(seconds: i64) -> String {
+    let time: ZonedDateTime = local(seconds);
+    text!("{date} at {time}", date = date(seconds), time = format!("{:02}:{:02}", time.hour(), time.minute()))
 }
 
 pub fn full(seconds: i64, separator: &str) -> String {

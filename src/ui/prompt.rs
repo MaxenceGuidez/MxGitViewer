@@ -1,5 +1,6 @@
 use super::layout::is_expert;
 use super::theme::*;
+use super::tips::tip;
 use super::widgets::{TextButton, button, closes_from_title_bar, field, icon, notify, open_folder, text_link};
 use gpui::{
     AnyElement, App, AppContext as _, Div, Entity, FocusHandle, InteractiveElement as _, IntoElement as _, ParentElement as _,
@@ -8,7 +9,8 @@ use gpui::{
 use gpui_component::button::ButtonVariants as _;
 use gpui_component::WindowExt as _;
 use gpui_component::input::{InputState, Textarea, TextareaState};
-use gpui_component::tooltip::Tooltip;
+use mx_git_viewer::language::{english, tr};
+use mx_git_viewer::text;
 use mx_git_viewer::logs;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -55,7 +57,7 @@ impl Prompt {
             folder: None,
             commits: (Vec::new(), 0),
             is_whole: false,
-            cancel: "Cancel".into(),
+            cancel: tr("Cancel").into(),
             alternative: None,
             is_danger: false,
             warning: None,
@@ -144,7 +146,7 @@ impl Prompt {
 }
 
 pub fn open(prompt: Prompt, window: &mut Window, cx: &mut App, on_confirm: impl Fn(String, &mut Window, &mut App) + 'static) {
-    logs::info(format_args!("Question “{}”", prompt.title));
+    logs::info(format_args!("Question “{}”", english(&prompt.title)));
     let input: Option<Field> = prompt.input.map(|(placeholder, value)| match prompt.is_text {
         true => Field::Text(cx.new(|cx| {
             let mut text: TextareaState = TextareaState::new(window, cx).placeholder(placeholder);
@@ -171,6 +173,12 @@ pub fn open(prompt: Prompt, window: &mut Window, cx: &mut App, on_confirm: impl 
         })
     };
     let submit: Rc<Submit> = submitting(Rc::new(on_confirm));
+    // names of three buttons are longer in other languages
+    let width: f32 = match prompt.alternative {
+        _ if prompt.is_text => 560.,
+        Some(_) => 540.,
+        None => 420.,
+    };
     let alternative: Option<(SharedString, Rc<Submit>)> =
         prompt.alternative.map(|(label, answer)| (label, submitting(answer)));
     let focused: Option<Field> = input.clone();
@@ -191,7 +199,7 @@ pub fn open(prompt: Prompt, window: &mut Window, cx: &mut App, on_confirm: impl 
         let confirm: TextButton = if prompt.is_danger { confirm.danger() } else { confirm.primary() };
         dialog
             .title(div().text_size(px(14.)).font_weight(gpui::FontWeight::SEMIBOLD).child(prompt.title.clone()))
-            .w(px(if prompt.is_text { 560. } else { 420. }))
+            .w(px(width))
             .bg(rgb(RAISED))
             // enter starts a new line there
             .on_ok(move |_, window, cx| !prompt.is_text && on_ok(window, cx))
@@ -279,7 +287,7 @@ fn folder_link(folder: &Path) -> Div {
             .child(icon("folder-open", px(14.), rgb(LINK)))
             // the end of a path tells the most
             .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis_start().child(path))
-            .tooltip(|window, cx| Tooltip::new("Open in Explorer").build(window, cx))
+            .tooltip(|window, cx| tip(tr("Open in Explorer"), window, cx))
             .on_click(move |_, _, _| {
                 logs::action(format_args!("Open the folder {}", opened.display()));
                 open_folder(&opened);
@@ -305,6 +313,6 @@ fn commit_list((commits, hidden): &(Vec<(String, String)>, usize), is_whole: boo
                 .child(div().min_w_0().when(!is_whole, |subject| subject.flex_1().truncate()).child(subject.clone()))
         }))
         .when(*hidden > 0, |list| {
-            list.child(div().text_color(rgb(TEXT_DIM)).child(format!("and {hidden} more")))
+            list.child(div().text_color(rgb(TEXT_DIM)).child(text!("and {hidden} more", hidden)))
         })
 }

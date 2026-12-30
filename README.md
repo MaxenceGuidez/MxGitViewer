@@ -10,7 +10,8 @@ and open it. It installs for you only, without an administrator, and can add **O
 folders. The installer is not signed: Windows shows a warning the first time, with **More info**, then **Run anyway**.
 
 Git for Windows is needed too: MxGitViewer offers to install it as long as it is missing. The first start asks which
-interface to use, simple or complete. The first commit asks for your name and your e-mail, if Git does not have them yet.
+language and which interface to use, simple or complete. The first commit asks for your name and your e-mail, if Git
+does not have them yet.
 
 ## Features
 
@@ -67,6 +68,8 @@ interface to use, simple or complete. The first commit asks for your name and yo
   yourself, then go on with the merge. Files with the markers of Git are one click away, with the same progress
 - Status bar with the path of the open file, and whatever is running
 - Simple interface for those who only commit, pull, push, roll back and switch branches
+- In English or in French, where the words of Git stay in English
+- Tooltips that explain the words of Git, in every interface
 - Appearance settings: repositories as tabs or as a dropdown, Git actions in the center or on the right, open panels
   and their sizes the same everywhere or own to each repository
 - Settings with the versions of Git for Windows: what is installed, what is new, release notes and installation

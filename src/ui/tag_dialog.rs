@@ -11,6 +11,8 @@ use gpui_component::{Disableable as _, WindowExt as _};
 use mx_git_viewer::git::ObjectId;
 use mx_git_viewer::git::refs::RefKind;
 use mx_git_viewer::git::tags;
+use mx_git_viewer::language::{later, tr};
+use mx_git_viewer::text;
 
 /// Asks for the name and the message of a tag.
 pub struct TagDialog {
@@ -27,7 +29,7 @@ impl TagDialog {
         let name: Entity<InputState> = dialog.read(cx).name.clone();
         window.open_dialog(cx, move |view, _, _| {
             let accepted: Entity<Self> = dialog.clone();
-            let title: String = format!("New tag on {}", commit.to_hex_with_len(8));
+            let title: String = text!("New tag on {value}", value = commit.to_hex_with_len(8));
             view.title(div().text_size(px(14.)).font_weight(gpui::FontWeight::SEMIBOLD).child(title))
                 .w(px(520.))
                 .bg(rgb(RAISED))
@@ -49,7 +51,7 @@ impl TagDialog {
     fn new(model: Entity<RepoModel>, commit: ObjectId, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let name: Entity<InputState> = cx.new(|cx| InputState::new(window, cx).placeholder("v1.0.0"));
         let message: Entity<TextareaState> =
-            cx.new(|cx| TextareaState::new(window, cx).placeholder("What this version brings, optional"));
+            cx.new(|cx| TextareaState::new(window, cx).placeholder(tr("What this version brings, optional")));
         let subscriptions: Vec<Subscription> = vec![
             cx.subscribe(&name, |_, _, _: &InputEvent, cx| cx.notify()),
             cx.observe(&model, |_, _, cx| cx.notify()),
@@ -73,9 +75,9 @@ impl TagDialog {
         if !self.can_start(cx) { return; }
         let (name, commit): (String, String) = (self.name(cx), self.commit.to_string());
         let message: String = self.message.read(cx).value().trim().to_owned();
-        let success: SharedString = format!("{name} created").into();
+        let success: SharedString = text!("{name} created", name).into();
         let task: Task<bool> = self.model.update(cx, |model, cx| {
-            model.execute("Creating the tag…", Some(success), move |workdir| tags::create(workdir, &name, &message, &commit), cx)
+            model.execute(later("Creating the tag…"), Some(success), move |workdir| tags::create(workdir, &name, &message, &commit), cx)
         });
         cx.spawn_in(window, async move |this, cx| {
             // the message stays there when git refuses the name
@@ -96,10 +98,10 @@ impl Render for TagDialog {
                 .child(content.flex_1().min_w_0())
         };
         let hint: Div = match self.is_taken(cx) {
-            true => div().text_color(rgb(RED)).child("There is already a tag with this name"),
+            true => div().text_color(rgb(RED)).child(tr("There is already a tag with this name")),
             false => div()
                 .text_color(rgb(TEXT_DIM))
-                .child("With a message, the tag also keeps your name and the date. It stays on this computer until you push it."),
+                .child(tr("With a message, the tag also keeps your name and the date. It stays on this computer until you push it.")),
         };
         div()
             .flex()
@@ -107,17 +109,17 @@ impl Render for TagDialog {
             .pt(px(6.))
             .gap(px(12.))
             .occlude()
-            .child(row("Name", div().child(field(&self.name))))
-            .child(row("Message", div().child(Textarea::new(&self.message).h(px(140.)).text_size(FONT_SIZE))))
+            .child(row(tr("Name"), div().child(field(&self.name))))
+            .child(row(tr("Message"), div().child(Textarea::new(&self.message).h(px(140.)).text_size(FONT_SIZE))))
             .child(hint)
             .child(
                 div()
                     .flex()
                     .justify_end()
                     .gap(px(8.))
-                    .child(button("cancel-tag", "Cancel").outline().on_click(|_, window, cx| window.close_dialog(cx)))
+                    .child(button("cancel-tag", tr("Cancel")).outline().on_click(|_, window, cx| window.close_dialog(cx)))
                     .child(
-                        button("create-tag", "Create")
+                        button("create-tag", tr("Create"))
                             .primary()
                             .disabled(!self.can_start(cx))
                             .on_click(cx.listener(|this, _, window, cx| this.start(window, cx))),

@@ -7,6 +7,7 @@ use gpui::{
     prelude::FluentBuilder as _, px, rgb, rgba, size,
 };
 use gpui_component::popover::Popover;
+use mx_git_viewer::language::tr;
 use mx_git_viewer::logs;
 use std::cell::Cell;
 use std::rc::Rc;
@@ -169,7 +170,7 @@ impl<T: 'static> TabStrip<T> {
         Some(
             Popover::new((behavior.id, 1usize))
                 .trigger(
-                    menu_button((behavior.id, 0usize), icon("chevron-down", px(15.), rgb(TEXT))).tooltip("Show hidden tabs"),
+                    menu_button((behavior.id, 0usize), icon("chevron-down", px(15.), rgb(TEXT))).tooltip(tr("Show hidden tabs")),
                 )
                 .anchor(gpui::Anchor::TopRight)
                 .open(self.is_listing)

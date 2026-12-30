@@ -17,6 +17,8 @@ use gpui_component::scroll::Scrollbar;
 use gpui_component::{Disableable as _, WindowExt as _};
 use mx_git_viewer::git::files;
 use mx_git_viewer::git::status::{ChangeKind, FileChange, split_path};
+use mx_git_viewer::language::{tr, tr_error};
+use mx_git_viewer::text;
 use rustc_hash::{FxHashMap, FxHashSet};
 use mx_git_viewer::logs;
 use std::ops::Range;
@@ -161,7 +163,7 @@ struct PickerView {
 
 impl PickerView {
     fn new(mut options: FilePicker, on_confirm: Rc<Answer>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let search: Entity<InputState> = cx.new(|cx| InputState::new(window, cx).placeholder("Search files"));
+        let search: Entity<InputState> = cx.new(|cx| InputState::new(window, cx).placeholder(tr("Search files")));
         let subscriptions: Vec<Subscription> = vec![cx.subscribe(&search, |this, _, event, cx| {
             if matches!(event, InputEvent::Change) {
                 this.find(cx);
@@ -211,7 +213,7 @@ impl PickerView {
                 this.is_loading = false;
                 match entries {
                     Ok(entries) => this.set_entries(entries, cx),
-                    Err(error) => this.error = Some(format!("{error:#}").into()),
+                    Err(error) => this.error = Some(tr_error(&format!("{error:#}")).into()),
                 }
                 cx.notify();
             });
@@ -415,16 +417,16 @@ impl PickerView {
             .child(div().flex_1().min_w_0().child(search_field(&self.search)));
         if is_simple(cx) { return bar; }
         bar.child(separator())
-            .child(toggle_button("group-picker", "folder-tree", "Group by directory", !is_flat).on_click(cx.listener(
+            .child(toggle_button("group-picker", "folder-tree", tr("Group by directory"), !is_flat).on_click(cx.listener(
                 |this, _, _, cx| {
                     update_layout(cx, |layout| layout.is_picker_flat = !layout.is_picker_flat);
                     this.rebuild(cx);
                 },
             )))
             .children(tucked(self.folding.toward(!is_flat, window, cx), [
-                icon_button("expand-picker", "chevrons-up-down", "Expand all", true)
+                icon_button("expand-picker", "chevrons-up-down", tr("Expand all"), true)
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_all(true, cx))),
-                icon_button("collapse-picker", "chevrons-down-up", "Collapse all", true)
+                icon_button("collapse-picker", "chevrons-down-up", tr("Collapse all"), true)
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_all(false, cx))),
             ]))
     }
@@ -433,9 +435,9 @@ impl PickerView {
         let selected: usize = self.found.iter().filter(|index| self.selected.contains(index)).count();
         let is_all: bool = selected == self.found.len();
         let label: String = match self.selected.len() {
-            0 => "No file selected".into(),
-            1 => "1 file selected".into(),
-            count => format!("{count} files selected"),
+            0 => tr("No file selected").into(),
+            1 => tr("1 file selected").into(),
+            count => text!("{count} files selected", count),
         };
         let view: Entity<Self> = cx.entity();
         let confirm: TextButton = button("confirm", self.options.confirm.clone())
@@ -461,7 +463,7 @@ impl PickerView {
                     })),
             )
             .child(div().flex_1())
-            .child(button("cancel", "Cancel").outline().on_click(|_, window, cx| window.close_dialog(cx)))
+            .child(button("cancel", tr("Cancel")).outline().on_click(|_, window, cx| window.close_dialog(cx)))
             .child(if self.options.is_danger { confirm.danger() } else { confirm.primary() })
     }
 }
@@ -471,8 +473,8 @@ impl Render for PickerView {
         let count: usize = self.rows.len();
         let notice: Option<SharedString> = match &self.error {
             Some(error) => Some(error.clone()),
-            None if self.is_loading => Some("Reading files…".into()),
-            None if count == 0 => Some("No files found".into()),
+            None if self.is_loading => Some(tr("Reading files…").into()),
+            None if count == 0 => Some(tr("No files found").into()),
             None => None,
         };
         div()

@@ -1,8 +1,10 @@
+use super::layout::LanguageChanged;
 use super::file_icons::file_icon;
 use super::model::{RepoModel, native_path};
 use super::motion::{self, Asker, Cue, LiveIcon, Motion, REFRESH};
 use super::properties_dialog::PropertiesDialog;
 use super::theme::*;
+use super::tips::{self, tip};
 use gpui::{
     AnyElement, App, ClickEvent, ClipboardItem, Context, DispatchPhase, Div, ElementId, Entity, Hsla, InteractiveElement as _, IntoElement,
     MouseDownEvent, MouseExitEvent, MouseMoveEvent, ParentElement as _, Pixels, Render, RenderOnce, Rgba, SharedString, Stateful,
@@ -11,13 +13,15 @@ use gpui::{
 };
 use gpui_base::SelectableText;
 use gpui_component::button::{Button, ButtonVariant, ButtonVariants};
-use gpui_component::input::{Input, InputState};
+use gpui_component::input::{Input, InputState, TextareaState};
 use gpui_component::menu::{PopupMenu, PopupMenuItem};
 use gpui_component::notification::Notification;
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{Disableable, IconName, WindowExt as _};
 use mx_git_viewer::git::explain::Problem;
 use mx_git_viewer::git::status::{ChangeKind, FileChange, split_path};
+use mx_git_viewer::language::{decimal, english, later, tr, tr_error};
+use mx_git_viewer::text;
 use mx_git_viewer::logs::{self, Kind, Noted as _};
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
@@ -25,7 +29,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 /// Why nothing can be done with a file.
-pub const NOT_ON_DISK: &str = "It is not on the disk anymore";
+pub const NOT_ON_DISK: &str = later("It is not on the disk anymore");
 
 /// Files that a message names.
 const MAX_FILES: usize = 5;
@@ -54,7 +58,7 @@ pub fn small_button(id: impl Into<ElementId>, name: &str, tooltip: impl Into<Sha
 /// Reads the files, the changes and the history again. The same button in every panel.
 pub fn refresh_button(id: &'static str, motion: &Motion, model: &Entity<RepoModel>) -> Stateful<Div> {
     let model: Entity<RepoModel> = model.clone();
-    running_button(id, motion, "Refresh (F5)", move |_, cx| model.update(cx, RepoModel::refresh))
+    running_button(id, motion, tr("Refresh (F5)"), move |_, cx| model.update(cx, RepoModel::refresh))
 }
 
 /// Button that is greyed out while what it asks for is on its way, whoever asked.
@@ -77,8 +81,8 @@ pub fn drawn_button(id: impl Into<ElementId>, drawing: impl IntoElement, tooltip
     div()
         .id(id)
         .on_click(move |_, _, _| match is_enabled {
-            true => logs::action(format_args!("Button “{name}”")),
-            false => logs::action(format_args!("Button “{name}”, greyed out")),
+            true => logs::action(format_args!("Button “{}”", english(&name))),
+            false => logs::action(format_args!("Button “{}”, greyed out", english(&name))),
         })
         .flex()
         .flex_none()
@@ -89,7 +93,7 @@ pub fn drawn_button(id: impl Into<ElementId>, drawing: impl IntoElement, tooltip
         .when(is_enabled, |button| {
             button.hover(|style| style.bg(rgb(CONTROL_HOVER))).active(|style| style.bg(rgb(CONTROL_ACTIVE)))
         })
-        .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
+        .tooltip(move |window, cx| tip(tooltip.clone(), window, cx))
         .child(drawing)
 }
 
@@ -115,7 +119,7 @@ impl MenuEntry for PopupMenuItem {
             _ => SharedString::default(),
         };
         self.on_click(move |event, window, cx| {
-            logs::action(format_args!("Menu “{name}”"));
+            logs::action(format_args!("Menu “{}”", english(&name)));
             run(event, window, cx);
         })
     }
@@ -129,7 +133,7 @@ impl MenuEntry for PopupMenuItem {
                 .id("refused")
                 .flex_1()
                 .child(label.clone())
-                .tooltip(move |window, cx| Tooltip::new(reason).build(window, cx))
+                .tooltip(move |window, cx| Tooltip::new(tr(reason)).build(window, cx))
         })
         .accessibility_label(name)
         .disabled(true)
@@ -159,6 +163,18 @@ pub fn button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> TextB
     TextButton { id, label, button, filled: None, is_disabled: false }
 }
 
+/// Field whose hint follows the language, for the ones that stay while it changes.
+pub fn hinted(hint: &'static str, window: &mut Window, cx: &mut Context<InputState>) -> InputState {
+    cx.observe_global_in::<LanguageChanged>(window, move |field, window, cx| field.set_placeholder(tr(hint), window, cx)).detach();
+    InputState::new(window, cx).placeholder(tr(hint))
+}
+
+/// Same one for several lines.
+pub fn hinted_text(hint: &'static str, window: &mut Window, cx: &mut Context<TextareaState>) -> TextareaState {
+    cx.observe_global_in::<LanguageChanged>(window, move |field, window, cx| field.set_placeholder(tr(hint), window, cx)).detach();
+    TextareaState::new(window, cx).placeholder(tr(hint))
+}
+
 /// Goes down when it is pressed, shakes its head when it refuses, and shows a check once its work is done.
 #[derive(IntoElement)]
 pub struct TextButton {
@@ -184,7 +200,7 @@ impl TextButton {
     pub fn on_click(mut self, run: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
         let label: SharedString = self.label.clone();
         self.button = self.button.on_click(move |event, window, cx| {
-            logs::action(format_args!("Button “{label}”"));
+            logs::action(format_args!("Button “{}”", english(&label)));
             run(event, window, cx);
         });
         self
@@ -215,6 +231,7 @@ impl Disableable for TextButton {
 
 impl RenderOnce for TextButton {
     fn render(self, window: &mut Window, _cx: &mut App) -> impl IntoElement {
+        let name: SharedString = self.label.clone();
         let played: Option<(Cue, f32)> = motion::playing(&self.id, window);
         let place: gpui::Point<Pixels> = motion::nudge(played);
         let cover = || div().absolute().inset_0().overflow_hidden().rounded(CONTROL_RADIUS);
@@ -230,6 +247,11 @@ impl RenderOnce for TextButton {
             }))
             .child(
                 div()
+                    .id("label")
+                    // a reason to be greyed out is the tooltip of the button itself
+                    .when(!self.is_disabled && tips::is_explained(&name), |label| {
+                        label.tooltip(move |window, cx| tip(name.clone(), window, cx))
+                    })
                     .relative()
                     .left(place.x)
                     .top(place.y)
@@ -262,7 +284,7 @@ pub fn text_link(id: impl Into<ElementId>, label: impl Into<SharedString>) -> St
         .text_color(rgb(LINK))
         .hover(|style| style.bg(rgba(0xffffff1a)))
         .when(!label.is_empty(), |link| {
-            link.child(label.clone()).on_click(move |_, _, _| logs::action(format_args!("Link “{label}”")))
+            link.child(label.clone()).on_click(move |_, _, _| logs::action(format_args!("Link “{}”", english(&label))))
         })
 }
 
@@ -321,21 +343,21 @@ pub fn banner(glyph: &str, text: impl Into<SharedString>, color: u32, tint: u32)
 /// Size of a file, in the units of the Explorer.
 pub fn weight(bytes: u64) -> String {
     match bytes {
-        0..1_000 => format!("{bytes} B"),
-        1_000..1_000_000 => format!("{:.1} KB", bytes as f64 / 1e3),
-        1_000_000..1_000_000_000 => format!("{:.1} MB", bytes as f64 / 1e6),
-        _ => format!("{:.1} GB", bytes as f64 / 1e9),
+        0..1_000 => text!("{bytes} B", bytes),
+        1_000..1_000_000 => text!("{value} KB", value = decimal(bytes as f64 / 1e3, 1)),
+        1_000_000..1_000_000_000 => text!("{value} MB", value = decimal(bytes as f64 / 1e6, 1)),
+        _ => text!("{value} GB", value = decimal(bytes as f64 / 1e9, 1)),
     }
 }
 
 /// Copies a text and says so. `what` starts the sentence, "Path" for "Path copied".
 pub fn copy(text: String, what: &str, window: &mut Window, cx: &mut App) {
-    logs::action(format_args!("Copy “{what}”"));
+    logs::action(format_args!("Copy “{}”", english(what)));
     cx.write_to_clipboard(ClipboardItem::new_string(text));
     if let Some(asker) = Asker::last() {
         asker.answer(Cue::Done, cx);
     }
-    notify(format!("{what} copied"), false, window, cx);
+    notify(text!("{what} copied", what), false, window, cx);
 }
 
 /// Whether the mouse is over an area, which controls can wait for to show up.
@@ -404,13 +426,15 @@ pub fn closes_from_title_bar() -> impl IntoElement {
 
 /// Tells about the last session. The logs already know.
 pub fn tell_crash(window: &mut Window, cx: &mut App) {
-    show_notice("MxGitViewer closed unexpectedly".into(), "circle-x", RED, true, window, cx);
+    show_notice(tr("MxGitViewer closed unexpectedly").into(), "circle-x", RED, true, window, cx);
 }
 
 /// Message at the corner of the window, with a cross as large as the one of dialogs.
 pub fn notify(message: impl Into<SharedString>, is_error: bool, window: &mut Window, cx: &mut App) {
     let message: SharedString = message.into();
-    logs::write(if is_error { Kind::Error } else { Kind::Info }, &message);
+    logs::write(if is_error { Kind::Error } else { Kind::Info }, english(&message));
+    // the engine only speaks English
+    let message: SharedString = if is_error { tr_error(&message).into() } else { message };
     let (glyph, color): (&'static str, u32) = if is_error { ("circle-x", RED) } else { ("info", LINK) };
     show_notice(message, glyph, color, is_error, window, cx);
 }
@@ -427,13 +451,13 @@ pub fn explain(
     cx: &mut App,
 ) {
     logs::error(format_args!("{}\n{error}", problem.title()));
-    let (title, advice): (&'static str, &'static str) = (problem.title(), problem.advice());
+    let (title, advice): (&'static str, &'static str) = (tr(problem.title()), tr(problem.advice()));
     let files: Vec<String> = problem.files().iter().take(MAX_FILES).cloned().collect();
     let hidden: usize = problem.files().len() - files.len();
     let (error, is_open): (SharedString, Rc<Cell<bool>>) = (error.clone(), Rc::default());
     let content = move |cx: &mut Context<Notification>| {
         let toggled: Rc<Cell<bool>> = is_open.clone();
-        let details = text_link("details", if is_open.get() { "Hide details" } else { "Details" })
+        let details = text_link("details", if is_open.get() { tr("Hide details") } else { tr("Details") })
             .on_click(cx.listener(move |_, _, _, cx| {
                 toggled.set(!toggled.get());
                 cx.notify();
@@ -451,7 +475,7 @@ pub fn explain(
             .font_family(MONO_FONT)
             .text_size(SMALL_FONT_SIZE)
             .children(files.iter().map(|file| div().truncate().child(file.clone())))
-            .when(hidden > 0, |list| list.child(format!("and {hidden} more")));
+            .when(hidden > 0, |list| list.child(text!("and {hidden} more", hidden)));
         div()
             .flex()
             .flex_col()
@@ -539,7 +563,7 @@ fn notice(
                 .child(
                     Button::new("close-notice")
                         .icon(IconName::Close)
-                        .accessibility_label("Close")
+                        .accessibility_label(tr("Close"))
                         .ghost()
                         .on_click(cx.listener(|notice, _, window, cx| notice.dismiss(window, cx))),
                 )
@@ -679,23 +703,23 @@ pub fn path_menus(
     // only of what is there, one at a time
     let properties: Option<PopupMenuItem> = (paths.len() == 1).then(|| {
         let (model, path): (Entity<RepoModel>, String) = (model.clone(), paths[0].clone());
-        PopupMenuItem::new("Properties")
+        PopupMenuItem::new(tr("Properties"))
             .on_choose(move |_, window, cx| PropertiesDialog::open(&model, &path, window, cx))
             .unless((!first.exists()).then_some(NOT_ON_DISK))
     });
-    menu.submenu("Open in…", window, cx, move |menu, _, _| {
+    menu.submenu(tr("Open in…"), window, cx, move |menu, _, _| {
         let (shown, entered): (PathBuf, PathBuf) = (first.clone(), first.clone());
-        menu.item(PopupMenuItem::new("Explorer").on_choose(move |_, _, _| open_in_explorer(&shown)))
-            .item(PopupMenuItem::new("Terminal").on_choose(move |_, _, _| open_in_terminal(&entered)))
+        menu.item(PopupMenuItem::new(tr("Explorer")).on_choose(move |_, _, _| open_in_explorer(&shown)))
+            .item(PopupMenuItem::new(tr("Terminal")).on_choose(move |_, _, _| open_in_terminal(&entered)))
     })
-    .submenu("Copy…", window, cx, move |menu, _, _| {
+    .submenu(tr("Copy…"), window, cx, move |menu, _, _| {
         let entry = |label: &'static str, text: &String| {
             let text: String = text.clone();
             PopupMenuItem::new(label).on_choose(move |_, window, cx| copy(text.clone(), label, window, cx))
         };
-        menu.item(entry("Name", &names))
-            .item(entry("Absolute path", &absolutes))
-            .when(has_relatives, |menu| menu.item(entry("Relative path", &relatives)))
+        menu.item(entry(tr("Name"), &names))
+            .item(entry(tr("Absolute path"), &absolutes))
+            .when(has_relatives, |menu| menu.item(entry(tr("Relative path"), &relatives)))
     })
     .when_some(properties, |menu, properties| menu.separator().item(properties))
 }

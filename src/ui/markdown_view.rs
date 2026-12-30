@@ -18,6 +18,8 @@ use gpui_base::{TextView, TextViewState, TextViewStyle};
 use mx_git_viewer::git::ObjectId;
 use mx_git_viewer::git::contents::{self, Version};
 use mx_git_viewer::git::line_changes::{self, LineChange};
+use mx_git_viewer::language::{later, tr, tr_error};
+use mx_git_viewer::text;
 use rustc_hash::FxHashMap;
 use std::cell::Cell;
 use std::ops::Range;
@@ -57,7 +59,7 @@ pub struct Source {
 impl Source {
     pub fn read(workdir: &Path, version: &Version, commit: Option<ObjectId>) -> Result<Self> {
         let content: Vec<u8> = version.read(workdir)?;
-        ensure!(content.len() <= MAX_SIZE, "This file is too large to be formatted. Its source can still be read.");
+        ensure!(content.len() <= MAX_SIZE, later("This file is too large to be formatted. Its source can still be read."));
         // pages count their places without the other half of these endings
         Ok(Self { text: String::from_utf8_lossy(&content).replace("\r\n", "\n"), commit })
     }
@@ -315,8 +317,8 @@ impl Pages {
         if !self.is_change { return row.child(self.render_side(1, None)); }
         // before the texts, which keep the wheel for themselves
         row.children(self.render_follow(cx))
-            .child(self.render_side(0, Some("Before")).border_r_1().border_color(rgb(BORDER)))
-            .child(self.render_side(1, Some("After")))
+            .child(self.render_side(0, Some(tr("Before"))).border_r_1().border_color(rgb(BORDER)))
+            .child(self.render_side(1, Some(tr("After"))))
     }
 
     /// Compares both sides once they are drawn.
@@ -349,7 +351,7 @@ impl Pages {
     fn render_side(&self, index: usize, title: Option<&'static str>) -> Div {
         let view: AnyElement = match &self.sides[index] {
             Some(page) => page.clone().into_any_element(),
-            None => empty_state(if index == 0 { "New file" } else { "Deleted file" }).into_any_element(),
+            None => empty_state(if index == 0 { tr("New file") } else { tr("Deleted file") }).into_any_element(),
         };
         let header: Option<Div> = title.map(|title| {
             div()
@@ -519,7 +521,7 @@ impl Page {
                 let mut known = pictures.lock().ok()?;
                 if let Some(picture) = known.get(&address) { return picture.clone(); }
                 let Some(path) = target_of(&document, &address) else {
-                    return Some(Err(ImageCacheError::Asset("not in the repository".into())));
+                    return Some(Err(ImageCacheError::Asset(later("not in the repository").into())));
                 };
                 known.insert(address.clone(), None);
                 let (workdir, svg): (PathBuf, gpui::SvgRenderer) = (workdir.clone(), cx.svg_renderer());
@@ -527,7 +529,7 @@ impl Page {
                 let (address, pictures, text) = (address.clone(), Arc::downgrade(&pictures), text.clone());
                 cx.spawn(async move |cx| {
                     let picture: Picture =
-                        read.await.map_err(|error| ImageCacheError::Asset(format!("{error:#}").into()));
+                        read.await.map_err(|error| ImageCacheError::Asset(tr_error(&format!("{error:#}")).into()));
                     // the page can be closed since then
                     let Some(pictures) = pictures.upgrade() else { return };
                     if let Ok(mut pictures) = pictures.lock() {
@@ -625,7 +627,7 @@ fn read_picture(
     path: &str,
     svg: &gpui::SvgRenderer,
 ) -> Result<Arc<RenderImage>> {
-    let version: Version = contents::version_at(workdir, commit, path)?.context("This image is not there")?;
+    let version: Version = contents::version_at(workdir, commit, path)?.context(later("This image is not there"))?;
     image_view::read_inline(path, &version.read(workdir)?, svg)
 }
 
@@ -695,7 +697,7 @@ fn follow(
     let path: Option<String> = target_of(document, link);
     model.update(cx, |model, cx| match path.filter(|path| model.workdir.join(path).is_file()) {
         Some(path) => cx.emit(ModelEvent::Open(Document::File { path })),
-        None => model.notice(format!("{link} does not lead to any file here"), true, cx),
+        None => model.notice(text!("{link} does not lead to any file here", link), true, cx),
     });
 }
 

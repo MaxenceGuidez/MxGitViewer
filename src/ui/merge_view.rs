@@ -25,6 +25,8 @@ use gpui_component::tooltip::Tooltip;
 use mx_git_viewer::filesystem::text::{NotEditable, TextFile};
 use mx_git_viewer::git::merge::{self, Answer, Block, BlockKind, Merge};
 use mx_git_viewer::git::{command, diff};
+use mx_git_viewer::language::{english, later, tr};
+use mx_git_viewer::text;
 use mx_git_viewer::logs;
 use mx_git_viewer::settings::ConflictView;
 use std::cell::{Cell, RefCell};
@@ -37,10 +39,10 @@ const TITLES_HEIGHT: Pixels = px(28.);
 /// Under this, a row over a conflict only has its buttons.
 const WIDE_PANE: Pixels = px(330.);
 
-const READ_ONLY: NotEditable = NotEditable("Only the result in the middle can be edited");
+const READ_ONLY: NotEditable = NotEditable(later("Only the result in the middle can be edited"));
 pub const PANES_ICON: &str = "columns-3";
 pub const MARKERS_ICON: &str = "code";
-const HAS_OPEN: &str = "Resolve the conflicts first";
+const HAS_OPEN: &str = later("Resolve the conflicts first");
 
 pub enum MergeViewEvent {
     /// The content of the disk is needed.
@@ -450,18 +452,18 @@ impl MergeView {
     fn mark_as_resolved(&mut self, cx: &mut Context<Self>) {
         if self.merge.borrow().open() > 0 { return; }
         if !self.result().clone().update(cx, |editor, cx| editor.save_now(cx)) {
-            self.model.update(cx, |model, cx| model.notice("The result could not be saved, so nothing was marked", true, cx));
+            self.model.update(cx, |model, cx| model.notice(tr("The result could not be saved, so nothing was marked"), true, cx));
             return;
         }
         let path: String = self.path.clone();
         let job = move |workdir: &std::path::Path| command::run_on_paths(workdir, &["add", "--all"], &[path]);
-        self.model.update(cx, |model, cx| model.execute("Resolving…", None, job, cx).detach());
+        self.model.update(cx, |model, cx| model.execute(later("Resolving…"), None, job, cx).detach());
     }
 
     fn ask_start_over(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let view: Entity<Self> = cx.entity();
-        let prompt: Prompt = Prompt::new("Start over?", "Start over")
-            .message("Every conflict of this file comes back. Your answers and your edits in the result are lost.")
+        let prompt: Prompt = Prompt::new(tr("Start over?"), tr("Start over"))
+            .message(tr("Every conflict of this file comes back. Your answers and your edits in the result are lost."))
             .danger();
         prompt::open(prompt, window, cx, move |_, _, cx| {
             view.update(cx, |this, cx| {
@@ -469,7 +471,7 @@ impl MergeView {
                 this.result().clone().update(cx, |editor, cx| editor.save_now(cx));
                 let path: String = this.path.clone();
                 let job = move |workdir: &std::path::Path| merge::start_over(workdir, &path);
-                let done: Task<bool> = this.model.update(cx, |model, cx| model.execute("Starting over…", None, job, cx));
+                let done: Task<bool> = this.model.update(cx, |model, cx| model.execute(later("Starting over…"), None, job, cx));
                 cx.spawn(async move |this, cx| {
                     if done.await {
                         let _ = this.update(cx, |_, cx| cx.emit(MergeViewEvent::Reload));
@@ -485,23 +487,23 @@ impl MergeView {
         let (count, open): (usize, usize) = (shown.answers.len(), shown.open());
         let has_stops: bool = count > 0;
         let (glyph, color, text): (&str, u32, String) = match (open, count) {
-            (0, _) => ("circle-check", GREEN, "No conflict left".to_owned()),
-            (1, 1) => ("triangle-alert", RED, "1 conflict".to_owned()),
-            (open, count) if open == count => ("triangle-alert", RED, format!("{count} conflicts")),
-            (open, count) => ("triangle-alert", RED, format!("{open} of {count} conflicts left")),
+            (0, _) => ("circle-check", GREEN, tr("No conflict left").to_owned()),
+            (1, 1) => ("triangle-alert", RED, tr("1 conflict").to_owned()),
+            (open, count) if open == count => ("triangle-alert", RED, text!("{count} conflicts", count)),
+            (open, count) => ("triangle-alert", RED, text!("{open} of {count} conflicts left", open, count)),
         };
-        let done: TextButton = button("mark-resolved", "Mark as resolved")
+        let done: TextButton = button("mark-resolved", tr("Mark as resolved"))
             .primary()
             .disabled(open > 0)
             .on_click(cx.listener(|this, _, _, cx| this.mark_as_resolved(cx)));
         toolbar()
             .overflow_hidden()
             .child(
-                icon_button("previous-conflict", "arrow-up", "Previous conflict", has_stops)
+                icon_button("previous-conflict", "arrow-up", tr("Previous conflict"), has_stops)
                     .on_click(cx.listener(|this, _, window, cx| this.go_on(true, window, cx))),
             )
             .child(
-                icon_button("next-conflict", "arrow-down", "Next conflict", has_stops)
+                icon_button("next-conflict", "arrow-down", tr("Next conflict"), has_stops)
                     .on_click(cx.listener(|this, _, window, cx| this.go_on(false, window, cx))),
             )
             .child(separator())
@@ -517,19 +519,19 @@ impl MergeView {
             )
             .child(div().flex_1())
             .child(
-                icon_button("start-over", "rotate-ccw", "Start over", true)
+                icon_button("start-over", "rotate-ccw", tr("Start over"), true)
                     .on_click(cx.listener(|this, _, window, cx| this.ask_start_over(window, cx))),
             )
             .when(!is_simple(cx), |bar| bar.children(view_buttons(ConflictView::Panes)))
-            .child(if open > 0 { done.tooltip(HAS_OPEN) } else { done })
+            .child(if open > 0 { done.tooltip(tr(HAS_OPEN)) } else { done })
     }
 
     fn render_title(&self, pane: usize, cx: &mut Context<Self>) -> Div {
         let has_open: bool = self.shown.borrow().open() > 0;
-        let name: &str = ["Yours", "Result", "Theirs"][pane];
+        let name: &str = [tr("Yours"), tr("Result"), tr("Theirs")][pane];
         let detail: String = if pane == RESULT { String::new() } else { self.merge.borrow().titles[pane / 2].clone() };
         let all = |id: &'static str, side: usize, cx: &mut Context<Self>| {
-            accept_link(id, side, "Accept all", "Answers every conflict left with this side")
+            accept_link(id, side, tr("Accept all"), tr("Answers every conflict left with this side"))
                 .on_click(cx.listener(move |this, _, window, cx| this.resolve_all(side, window, cx)))
         };
         let title: Div = div()
@@ -684,22 +686,22 @@ impl MergeView {
                 .on_click(move |_, window, cx| view.update(cx, |this, cx| this.resolve(&[conflict], answer, window, cx)))
         };
         let text: String = match answer {
-            Answer::Open if count == 1 => "Conflict".to_owned(),
-            Answer::Open => format!("Conflict {} of {count}", conflict + 1),
-            Answer::Kept if is_empty => "Neither".to_owned(),
-            Answer::Kept => "Original lines".to_owned(),
-            Answer::Yours => "Yours".to_owned(),
-            Answer::Theirs => "Theirs".to_owned(),
-            Answer::YoursThenTheirs => "Yours, then theirs".to_owned(),
-            Answer::TheirsThenYours => "Theirs, then yours".to_owned(),
-            Answer::Edited => "Edited".to_owned(),
+            Answer::Open if count == 1 => tr("Conflict").to_owned(),
+            Answer::Open => text!("Conflict {value} of {count}", value = conflict + 1, count),
+            Answer::Kept if is_empty => tr("Neither").to_owned(),
+            Answer::Kept => tr("Original lines").to_owned(),
+            Answer::Yours => tr("Yours").to_owned(),
+            Answer::Theirs => tr("Theirs").to_owned(),
+            Answer::YoursThenTheirs => tr("Yours, then theirs").to_owned(),
+            Answer::TheirsThenYours => tr("Theirs, then yours").to_owned(),
+            Answer::Edited => tr("Edited").to_owned(),
         };
         let is_open: bool = answer == Answer::Open;
         let (glyph, color): (&str, u32) = if is_open { ("triangle-alert", RED) } else { ("check", GREEN) };
         let keep: (&str, &str) = if is_empty {
-            ("Neither", "Leave out the lines of both sides")
+            (tr("Neither"), tr("Leave out the lines of both sides"))
         } else {
-            ("Keep original", "Keep these lines, that both sides changed")
+            (tr("Keep original"), tr("Keep these lines, that both sides changed"))
         };
         head()
             .when(is_wide || !is_open, |head| {
@@ -708,10 +710,10 @@ impl MergeView {
             })
             .child(div().flex_1())
             .when(is_open, |head| {
-                head.child(link("accept-both", "Accept both", "Lines of yours, then of theirs", Answer::YoursThenTheirs))
+                head.child(link("accept-both", tr("Accept both"), tr("Lines of yours, then of theirs"), Answer::YoursThenTheirs))
                     .child(link("keep-original", keep.0, keep.1, Answer::Kept))
             })
-            .when(!is_open, |head| head.child(link("reopen", "Undo", "Brings the conflict back", Answer::Open)))
+            .when(!is_open, |head| head.child(link("reopen", tr("Undo"), tr("Brings the conflict back"), Answer::Open)))
     }
 }
 
@@ -732,8 +734,8 @@ fn head() -> Div {
 /// Both ways to see a conflict, with the current one lit.
 pub fn view_buttons(current: ConflictView) -> [Stateful<Div>; 2] {
     let ways: [(ConflictView, &'static str, &str, &str); 2] = [
-        (ConflictView::Panes, "show-panes", PANES_ICON, "Three panes"),
-        (ConflictView::Markers, "show-markers", MARKERS_ICON, "Git markers: the file as Git writes it, to edit by hand"),
+        (ConflictView::Panes, "show-panes", PANES_ICON, tr("Three panes")),
+        (ConflictView::Markers, "show-markers", MARKERS_ICON, tr("Git markers: the file as Git writes it, to edit by hand")),
     ];
     ways.map(|(view, id, glyph, tooltip)| {
         toggle_button(id, glyph, tooltip.to_owned(), view == current)
@@ -752,7 +754,7 @@ fn accept_link(
     text_link(id, "")
         .when(side == 1, |link| link.child(arrow("chevrons-left")))
         .child(label)
-        .on_click(move |_, _, _| logs::action(format_args!("Link “{label}”, side {side}")))
+        .on_click(move |_, _, _| logs::action(format_args!("Link “{}”, side {side}", english(label))))
         .when(side == 0, |link| link.child(arrow("chevrons-right")))
         .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
 }
@@ -764,14 +766,14 @@ fn render_choice(view: &Entity<MergeView>, conflict: usize, answer: Answer, side
         return row
             .text_color(rgb(GREEN))
             .child(icon("check", px(12.), rgb(GREEN)))
-            .child(div().child("Accepted"));
+            .child(div().child(tr("Accepted")));
     }
     let is_added: bool = answer.has(1 - side);
     let (label, tooltip): (&str, &str) = match (is_added, side) {
-        (true, 0) => ("Add yours", "Adds these lines after theirs"),
-        (true, _) => ("Add theirs", "Adds these lines after yours"),
-        (false, 0) => ("Accept yours", "Puts these lines in the result"),
-        (false, _) => ("Accept theirs", "Puts these lines in the result"),
+        (true, 0) => (tr("Add yours"), tr("Adds these lines after theirs")),
+        (true, _) => (tr("Add theirs"), tr("Adds these lines after yours")),
+        (false, 0) => (tr("Accept yours"), tr("Puts these lines in the result")),
+        (false, _) => (tr("Accept theirs"), tr("Puts these lines in the result")),
     };
     let view: Entity<MergeView> = view.clone();
     let id: &str = if side == 0 { "accept-yours" } else { "accept-theirs" };

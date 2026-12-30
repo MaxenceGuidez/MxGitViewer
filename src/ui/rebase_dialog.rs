@@ -13,6 +13,8 @@ use gpui_component::scroll::Scrollbar;
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{Disableable as _, WindowExt as _};
 use mx_git_viewer::git::rewrite::{Action, Plan, Step};
+use mx_git_viewer::language::{counted, later, tr};
+use mx_git_viewer::text;
 use mx_git_viewer::logs;
 use std::ops::Range;
 
@@ -38,7 +40,7 @@ impl RebaseDialog {
     /// `steps` are the commits of `line`, oldest first.
     pub fn open(model: Entity<RepoModel>, line: Line, steps: Vec<Step>, window: &mut Window, cx: &mut App) {
         let branch: String = model.read(cx).snapshot.refs.current_branch().unwrap_or("HEAD").to_owned();
-        let title: SharedString = format!("Interactive rebase of {branch}").into();
+        let title: SharedString = text!("Interactive rebase of {branch}", branch).into();
         let view: Entity<Self> = cx.new(|cx| {
             let message: Entity<TextareaState> = cx.new(|cx| TextareaState::new(window, cx));
             let message_changed: Subscription = cx.subscribe(&message, |this: &mut Self, message, event, cx| {
@@ -84,9 +86,9 @@ impl RebaseDialog {
     fn show_message(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let step: &Step = &self.steps[self.selected];
         let (text, placeholder): (String, &'static str) = if keeps_message(step.action) {
-            (step.message.clone(), "Commit message")
+            (step.message.clone(), tr("Commit message"))
         } else {
-            (String::new(), "The message of this commit is not kept")
+            (String::new(), tr("The message of this commit is not kept"))
         };
         self.message.update(cx, |message, cx| {
             message.set_placeholder(placeholder, window, cx);
@@ -143,18 +145,18 @@ impl RebaseDialog {
         let steps: Vec<Step> = self.plan().steps;
         let (model, line): (Entity<RepoModel>, Line) = (self.model.clone(), self.line.clone());
         window.close_dialog(cx);
-        rewriting::run(&model, "Rebasing…", &line, steps, window, cx);
+        rewriting::run(&model, later("Rebasing…"), &line, steps, window, cx);
     }
 
     fn render_row(&self, index: usize, step: &Step, cx: &mut Context<Self>) -> AnyElement {
         let is_selected: bool = index == self.selected;
         let is_dropped: bool = step.action == Action::Drop;
         let (word, color): (&str, u32) = match step.action {
-            Action::Pick if step.is_reworded() => ("Reword", LINK),
-            Action::Pick => ("Pick", TEXT_DIM),
-            Action::Squash => ("Squash", YELLOW),
-            Action::Fixup => ("Fixup", YELLOW),
-            Action::Drop => ("Drop", RED),
+            Action::Pick if step.is_reworded() => (tr("Reword"), LINK),
+            Action::Pick => (tr("Pick"), TEXT_DIM),
+            Action::Squash => (tr("Squash"), YELLOW),
+            Action::Fixup => (tr("Fixup"), YELLOW),
+            Action::Drop => (tr("Drop"), RED),
         };
         let message: &str = if keeps_message(step.action) { &step.message } else { &step.original };
         let subject: String = message.trim_start().lines().next().unwrap_or_default().to_owned();
@@ -195,7 +197,7 @@ impl RebaseDialog {
                     div()
                         .id("pushed")
                         .child(icon("cloud", px(14.), rgb(EXPERT)))
-                        .tooltip(|window, cx| Tooltip::new("Already pushed").build(window, cx)),
+                        .tooltip(|window, cx| Tooltip::new(tr("Already pushed")).build(window, cx)),
                 )
             })
             .on_click(cx.listener(move |this, _, window, cx| this.select(index, window, cx)))
@@ -222,13 +224,13 @@ impl RebaseDialog {
         let action = |id: &'static str, label: &'static str, tooltip: &'static str, action: Action, cx: &mut Context<Self>| {
             let is_refused: bool = action.joins() && is_last;
             let button: TextButton = button(id, label)
-                .tooltip(if is_refused { "There is no commit under this one to join" } else { tooltip })
+                .tooltip(if is_refused { tr("There is no commit under this one to join") } else { tooltip })
                 .disabled(is_refused)
                 .on_click(cx.listener(move |this, _, window, cx| this.act(action, window, cx)));
             if step.action == action && !is_reworded { button.primary() } else { button.outline() }
         };
-        let reword: TextButton = button("reword", "Reword")
-            .tooltip("Keep the commit, with the message that you write below")
+        let reword: TextButton = button("reword", tr("Reword"))
+            .tooltip(tr("Keep the commit, with the message that you write below"))
             .on_click(cx.listener(|this, _, window, cx| this.reword(window, cx)));
         let (selected, count): (usize, usize) = (self.selected, self.steps.len());
         div()
@@ -236,22 +238,22 @@ impl RebaseDialog {
             .flex_none()
             .items_center()
             .gap(px(6.))
-            .child(action("pick", "Pick", "Keep the commit as it is", Action::Pick, cx))
+            .child(action("pick", tr("Pick"), tr("Keep the commit as it is"), Action::Pick, cx))
             .child(if is_reworded { reword.primary() } else { reword.outline() })
-            .child(action("squash", "Squash", "Join the commit under it, with both messages", Action::Squash, cx))
-            .child(action("fixup", "Fixup", "Join the commit under it, without this message", Action::Fixup, cx))
-            .child(action("drop", "Drop", "Take the commit away, with what it changed", Action::Drop, cx))
+            .child(action("squash", tr("Squash"), tr("Join the commit under it, with both messages"), Action::Squash, cx))
+            .child(action("fixup", tr("Fixup"), tr("Join the commit under it, without this message"), Action::Fixup, cx))
+            .child(action("drop", tr("Drop"), tr("Take the commit away, with what it changed"), Action::Drop, cx))
             .child(div().flex_1())
-            .child(icon_button("up", "arrow-up", "Move up", selected > 0).when(selected > 0, |button| {
+            .child(icon_button("up", "arrow-up", tr("Move up"), selected > 0).when(selected > 0, |button| {
                 button.on_click(cx.listener(move |this, _, window, cx| {
                     this.move_step(selected, selected - 1, window, cx);
                 }))
             }))
-            .child(icon_button("down", "arrow-down", "Move down", selected + 1 < count).on_click(cx.listener(
+            .child(icon_button("down", "arrow-down", tr("Move down"), selected + 1 < count).on_click(cx.listener(
                 move |this, _, window, cx| this.move_step(selected, selected + 1, window, cx),
             )))
             .child(
-                icon_button("start-over", "rotate-ccw", "Start over", true)
+                icon_button("start-over", "rotate-ccw", tr("Start over"), true)
                     .on_click(cx.listener(|this, _, window, cx| this.start_over(window, cx))),
             )
     }
@@ -262,13 +264,13 @@ impl RebaseDialog {
         let is_unchanged: bool = plan.untouched() == plan.steps.len();
         // git cannot leave a branch without any commit
         let is_empty: bool = left == 0 && self.line.parent.is_none();
-        let commits = |count: usize| if count == 1 { "1 commit".to_owned() } else { format!("{count} commits") };
+        let commits = |count: usize| counted(count, "1 commit", "{count} commits");
         let (summary, color): (String, u32) = match problem {
             Some(problem) => (problem.to_owned(), RED),
-            None if is_empty => ("A branch needs one commit at least".to_owned(), RED),
-            None if is_unchanged => ("Nothing changes yet".to_owned(), TEXT_DIM),
+            None if is_empty => (tr("A branch needs one commit at least").to_owned(), RED),
+            None if is_unchanged => (tr("Nothing changes yet").to_owned(), TEXT_DIM),
             None if left == plan.steps.len() => (commits(left), TEXT_DIM),
-            None => (format!("{} become {left}", commits(plan.steps.len())), TEXT_DIM),
+            None => (text!("{value} become {left}", value = commits(plan.steps.len()), left), TEXT_DIM),
         };
         div()
             .flex()
@@ -276,9 +278,9 @@ impl RebaseDialog {
             .items_center()
             .gap(px(8.))
             .child(div().flex_1().min_w_0().truncate().text_color(rgb(color)).child(summary))
-            .child(button("cancel", "Cancel").outline().on_click(|_, window, cx| window.close_dialog(cx)))
+            .child(button("cancel", tr("Cancel")).outline().on_click(|_, window, cx| window.close_dialog(cx)))
             .child(
-                button("rebase", "Rebase")
+                button("rebase", tr("Rebase"))
                     .primary()
                     .disabled(problem.is_some() || is_unchanged || is_empty)
                     .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
@@ -307,7 +309,7 @@ impl Render for RebaseDialog {
             .child(
                 div()
                     .text_color(rgb(TEXT_DIM))
-                    .child("The newest commit is at the top. Drag the rows to put them in another order."),
+                    .child(tr("The newest commit is at the top. Drag the rows to put them in another order.")),
             )
             .child(self.render_toolbar(cx))
             .child(
@@ -329,8 +331,8 @@ impl Render for RebaseDialog {
             .child(Textarea::new(&self.message).h(px(120.)).text_size(FONT_SIZE).disabled(!is_kept))
             .when(pushed > 0, |body| {
                 let text: String = match pushed {
-                    1 => "One of the commits that change is already pushed. A force push has to follow.".to_owned(),
-                    _ => format!("{pushed} of the commits that change are already pushed. A force push has to follow."),
+                    1 => tr("One of the commits that change is already pushed. A force push has to follow.").to_owned(),
+                    _ => text!("{pushed} of the commits that change are already pushed. A force push has to follow.", pushed),
                 };
                 body.child(banner("cloud", text, EXPERT, EXPERT_TINT).rounded(CONTROL_RADIUS))
             })

@@ -19,6 +19,8 @@ use gpui_base::TextSelection;
 use gpui_component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
 use gpui_component::scroll::Scrollbar;
 use mx_git_viewer::git::ObjectId;
+use mx_git_viewer::language::{counted, tr};
+use mx_git_viewer::text;
 use mx_git_viewer::logs;
 use mx_git_viewer::settings::Panel;
 use mx_git_viewer::git::details::{CommitDetails, Person};
@@ -336,7 +338,7 @@ impl DetailsPanel {
             return information.child(
                 div()
                     .text_color(rgb(TEXT_DIM))
-                    .child(selectable("author", format!("{}, {}", author.name, time::full(author.time, " at ")))),
+                    .child(selectable("author", format!("{}, {}", author.name, time::at(author.time)))),
             );
         }
         let labels: Vec<Div> = self.labels(&details.id, cx);
@@ -350,7 +352,7 @@ impl DetailsPanel {
                     .flex()
                     .items_center()
                     .gap(px(6.))
-                    .child(div().text_color(rgb(TEXT_DIM)).child("Commit"))
+                    .child(div().text_color(rgb(TEXT_DIM)).child(tr("Commit")))
                     .child(
                         div()
                             .id("copy-hash")
@@ -362,21 +364,21 @@ impl DetailsPanel {
                             .on_click(move |_, window, cx| {
                                 // the mouse was selecting
                                 if TextSelection::has_selection(window, cx) { return; }
-                                copy(copied.clone(), "Full hash", window, cx);
+                                copy(copied.clone(), tr("Full hash"), window, cx);
                             }),
                     )
                     .child(
-                        icon_button("copy-full-hash", "copy", "Copy full hash", true)
+                        icon_button("copy-full-hash", "copy", tr("Copy full hash"), true)
                             .cursor_pointer()
                             // as thin as the line it is in
                             .size(px(20.))
-                            .on_click(move |_, window, cx| copy(whole.clone(), "Full hash", window, cx)),
+                            .on_click(move |_, window, cx| copy(whole.clone(), tr("Full hash"), window, cx)),
                     ),
             )
-            .child(person("Author", &details.author))
-            .when(!is_same_person, |panel| panel.child(person("Committer", &details.committer)))
+            .child(person(tr("Author"), &details.author))
+            .when(!is_same_person, |panel| panel.child(person(tr("Committer"), &details.committer)))
             .when(!parents.is_empty(), |panel| {
-                let title: &str = if parents.len() > 1 { "Parents" } else { "Parent" };
+                let title: &str = if parents.len() > 1 { tr("Parents") } else { tr("Parent") };
                 panel.child(
                     div()
                         .flex()
@@ -429,7 +431,7 @@ fn render_tag(index: usize, name: &str, annotation: Option<&Annotation>) -> Div 
                 ),
         )
         .children(tagger.map(|tagger| {
-            let origin: String = format!("{}, {}", tagger.name, time::full(tagger.time, " at "));
+            let origin: String = format!("{}, {}", tagger.name, time::at(tagger.time));
             div()
                 .text_size(SMALL_FONT_SIZE)
                 .text_color(rgb(TEXT_DIM))
@@ -445,7 +447,7 @@ fn render_tag(index: usize, name: &str, annotation: Option<&Annotation>) -> Div 
 
 /// Stands for the message of a commit that is not there yet.
 fn render_uncommitted(count: usize) -> Stateful<Div> {
-    let differs: &str = if count == 1 { "differs" } else { "differ" };
+    let text: String = counted(count, "1 file differs from the last commit.", "{count} files differ from the last commit.");
     div()
         .id("uncommitted")
         .size_full()
@@ -453,9 +455,9 @@ fn render_uncommitted(count: usize) -> Stateful<Div> {
         .flex()
         .flex_col()
         .gap(px(10.))
-        .child(div().font_family(MONO_FONT).font_weight(gpui::FontWeight::SEMIBOLD).child("Uncommitted changes"))
-        .child(div().text_color(rgb(TEXT_DIM)).child(format!("{} {differs} from the last commit.", count_label(count))))
-        .child(div().flex().child(button("open-changes", "Open changes").outline().on_click(|_, _, cx| {
+        .child(div().font_family(MONO_FONT).font_weight(gpui::FontWeight::SEMIBOLD).child(tr("Uncommitted changes")))
+        .child(div().text_color(rgb(TEXT_DIM)).child(text))
+        .child(div().flex().child(button("open-changes", tr("Open changes")).outline().on_click(|_, _, cx| {
             update_layout(cx, |layout| layout.set_open(Panel::Changes, true));
         })))
 }
@@ -471,20 +473,20 @@ fn person(role: &'static str, person: &Person) -> impl IntoElement {
         .flex_col()
         .id(role)
         .child(selectable("person", text).highlights(dims))
-        .child(div().text_color(rgb(TEXT_DIM)).child(selectable("time", time::full(person.time, " at "))))
+        .child(div().text_color(rgb(TEXT_DIM)).child(selectable("time", time::at(person.time))))
 }
 
 pub fn count_label(count: usize) -> String {
-    if count == 1 { "1 file".into() } else { format!("{count} files") }
+    counted(count, "1 file", "{count} files")
 }
 
 /// Directory in flat lists, previous name of renamed files.
 pub fn secondary_label(change: &FileChange, is_flat: bool) -> impl IntoElement {
     let text: String = match &change.old_path {
-        Some(old_path) => format!("from {old_path}"),
+        Some(old_path) => text!("from {old_path}", old_path),
         None => {
             let directory: &str = if is_flat { change.directory() } else { "" };
-            let nature: &str = if change.is_repository() { "Git repository" } else { "" };
+            let nature: &str = if change.is_repository() { tr("Git repository") } else { "" };
             [directory, nature].into_iter().filter(|part| !part.is_empty()).collect::<Vec<&str>>().join(", ")
         }
     };
@@ -496,7 +498,7 @@ impl Render for DetailsPanel {
         let model: &RepoModel = self.model.read(cx);
         let details: Option<Arc<CommitDetails>> = model.details.clone();
         if details.is_none() && !model.is_on_changes {
-            return div().size_full().child(empty_state("Select a commit")).into_any_element();
+            return div().size_full().child(empty_state(tr("Select a commit"))).into_any_element();
         }
         let changed: usize = self.changes(cx).len();
         let information: Stateful<Div> = match &details {
@@ -528,18 +530,18 @@ impl Render for DetailsPanel {
                     .child(div().pl(px(6.)).text_color(rgb(TEXT_DIM)).child(count_label(changed)))
                     .child(div().flex_1())
                     .when(!is_simple, |bar| {
-                        bar.child(toggle_button("group", "folder-tree", "Group by directory", !self.was_flat).on_click(
+                        bar.child(toggle_button("group", "folder-tree", tr("Group by directory"), !self.was_flat).on_click(
                             |_, _, cx| update_layout(cx, |layout| layout.is_details_flat = !layout.is_details_flat),
                         ))
                     })
                     .children(tucked(folding, [
-                        icon_button("expand", "chevrons-up-down", "Expand all", true).on_click(cx.listener(
+                        icon_button("expand", "chevrons-up-down", tr("Expand all"), true).on_click(cx.listener(
                             |this, _, _, cx| {
                                 this.collapsed.clear();
                                 this.rebuild(cx);
                             },
                         )),
-                        icon_button("collapse", "chevrons-down-up", "Collapse all", true).on_click(cx.listener(
+                        icon_button("collapse", "chevrons-down-up", tr("Collapse all"), true).on_click(cx.listener(
                             |this, _, _, cx| {
                                 let directories: Vec<String> =
                                     this.rows.iter().filter_map(TreeRow::directory).map(str::to_owned).collect();
@@ -556,7 +558,7 @@ impl Render for DetailsPanel {
                     .flex_1()
                     .min_h_0()
                     .p(px(4.))
-                    .when(count == 0, |list| list.child(empty_state("No changed files")))
+                    .when(count == 0, |list| list.child(empty_state(tr("No changed files"))))
                     .child(
                         uniform_list("changed-files", count, cx.processor(Self::render_rows))
                             .size_full()
@@ -567,10 +569,10 @@ impl Render for DetailsPanel {
                         let state: &Self = panel.read(cx);
                         let change: Option<FileChange> =
                             state.selected.and_then(|index| state.changes(cx).get(index).cloned());
-                        let Some(change) = change else { return menu.label("Select a file") };
+                        let Some(change) = change else { return menu.label(tr("Select a file")) };
                         let model: Entity<RepoModel> = state.model.clone();
                         let filter_path: String = change.path.clone();
-                        let menu: PopupMenu = menu.item(PopupMenuItem::new("Show history").on_choose(move |_, _, cx| {
+                        let menu: PopupMenu = menu.item(PopupMenuItem::new(tr("Show history")).on_choose(move |_, _, cx| {
                             model.update(cx, |model, cx| model.show_history(filter_path.clone(), cx));
                         }))
                         .separator();
@@ -590,9 +592,9 @@ impl Render for DetailsPanel {
                     .child(information)
                     .child(Scrollbar::vertical(&self.message_scroll))
                     .context_menu(move |menu, window, cx| {
-                        let Some(message) = message.clone() else { return menu.label("Nothing is committed yet") };
+                        let Some(message) = message.clone() else { return menu.label(tr("Nothing is committed yet")) };
                         let selected: String = TextSelection::selected_text(window, cx).trim().to_owned();
-                        let refusal: Option<&'static str> = selected.is_empty().then_some("Select some text first");
+                        let refusal: Option<&'static str> = selected.is_empty().then_some(tr("Select some text first"));
                         let state: &Self = pointed.read(cx);
                         let copied: Option<String> = match &state.pointed_tag {
                             Some(tag) => {
@@ -601,15 +603,15 @@ impl Render for DetailsPanel {
                             }
                             None => Some(message),
                         };
-                        let no_message: Option<&'static str> = copied.is_none().then_some("This tag has no message");
+                        let no_message: Option<&'static str> = copied.is_none().then_some(tr("This tag has no message"));
                         menu.item(
-                            PopupMenuItem::new("Copy")
-                                .on_choose(move |_, window, cx| copy(selected.clone(), "Text", window, cx))
+                            PopupMenuItem::new(tr("Copy"))
+                                .on_choose(move |_, window, cx| copy(selected.clone(), tr("Text"), window, cx))
                                 .unless(refusal),
                         )
-                        .item(PopupMenuItem::new("Copy message").on_choose(move |_, window, cx| {
+                        .item(PopupMenuItem::new(tr("Copy message")).on_choose(move |_, window, cx| {
                             let Some(copied) = copied.clone() else { return };
-                            copy(copied, "Message", window, cx);
+                            copy(copied, tr("Message"), window, cx);
                         }).unless(no_message))
                     }),
             )

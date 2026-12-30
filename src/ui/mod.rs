@@ -43,6 +43,7 @@ mod status_bar;
 mod tab_strip;
 mod tag_dialog;
 mod theme;
+mod tips;
 mod time;
 mod tree;
 mod updates;
@@ -74,6 +75,7 @@ pub fn run(
 ) {
     let started: Instant = Instant::now();
     let settings: Settings = Settings::load();
+    settings.appearance.language.apply();
     logs::keep(settings.appearance.logs.days());
     trust::trust(settings.trusted.iter().cloned());
     let first: Option<PathBuf> = requested.clone().or_else(|| settings.first_open().cloned());

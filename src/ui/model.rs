@@ -24,6 +24,8 @@ use mx_git_viewer::git::explain::Problem;
 use mx_git_viewer::git::trust::{self, Threat, Untrusted};
 use mx_git_viewer::git::command::{self, Side};
 use mx_git_viewer::git::{ObjectId, init};
+use mx_git_viewer::language::{later, tr};
+use mx_git_viewer::text;
 use mx_git_viewer::logs;
 use notify::event::ModifyKind;
 use notify::{EventKind, Watcher as _};
@@ -46,12 +48,12 @@ const FETCH_BACKGROUND_PERIOD: Duration = Duration::from_secs(5 * 60);
 const FETCH_LONGEST_PERIOD: Duration = Duration::from_secs(15 * 60);
 /// Time between two looks when the repository keeps coming back on screen.
 const FETCH_PAUSE: Duration = Duration::from_secs(10);
-const FETCHING: &str = "Fetching…";
-const PULLING: &str = "Pulling…";
-pub const PUSHING: &str = "Pushing…";
-pub const CHECKING_OUT: &str = "Checking out…";
-const FORCE_PUSHING: &str = "Force pushing…";
-const REFRESHING: &str = "Refreshing…";
+const FETCHING: &str = later("Fetching…");
+const PULLING: &str = later("Pulling…");
+pub const PUSHING: &str = later("Pushing…");
+pub const CHECKING_OUT: &str = later("Checking out…");
+const FORCE_PUSHING: &str = later("Force pushing…");
+const REFRESHING: &str = later("Refreshing…");
 /// Leaves the first moments to what is on screen.
 const FETCH_DELAY: Duration = Duration::from_millis(500);
 
@@ -340,7 +342,7 @@ impl Opened {
             Err(error) => return Err(error).with_context(|| format!("Cannot open the repository of {}", path.display())),
         };
         let workdir: PathBuf = match &git {
-            Some(git) => git.workdir().context("Bare repositories are not supported")?.canonicalize()?,
+            Some(git) => git.workdir().context(later("Bare repositories are not supported"))?.canonicalize()?,
             None => path.canonicalize()?,
         };
         let workdir: PathBuf = without_verbatim_prefix(workdir);
@@ -528,7 +530,7 @@ impl RepoModel {
     /// Why actions that move the branch or change the files have to wait. Git refuses most of them by itself, but some,
     /// such as a new branch that is checked out or a stash, make it forget the merge without a word.
     pub fn in_progress(&self) -> Option<&'static str> {
-        if self.status.operation.is_some() { return Some("Continue or abort what is in progress first"); }
+        if self.status.operation.is_some() { return Some(later("Continue or abort what is in progress first")); }
         has_conflicts(&self.status).then_some(HAS_CONFLICTS)
     }
 
@@ -538,9 +540,9 @@ impl RepoModel {
         if self.file_job.is_some() { return self.file_job.clone(); }
         let labels: [(bool, &'static str); 6] = [
             (self.refreshing.is_some(), REFRESHING),
-            (self.is_loading_log && !self.snapshot.complete, "Loading history…"),
-            (self.is_reading_paths(), "Looking for commits…"),
-            (self.is_loading_details, "Reading the commit…"),
+            (self.is_loading_log && !self.snapshot.complete, later("Loading history…")),
+            (self.is_reading_paths(), later("Looking for commits…")),
+            (self.is_loading_details, later("Reading the commit…")),
             (self.is_refreshing(), REFRESHING),
             (self.is_fetching, FETCHING),
         ];
@@ -1270,7 +1272,7 @@ impl RepoModel {
                 self.sort_changes();
                 if is_queued {
                     self.notice(
-                        "The project is open in a JetBrains IDE. The change shows here now and will be written once the IDE closes the project.",
+                        tr("The project is open in a JetBrains IDE. The change shows here now and will be written once the IDE closes the project."),
                         false,
                         cx,
                     );
@@ -1299,7 +1301,7 @@ impl RepoModel {
         // a rebase replays your commits onto the other branch, which swaps the sides
         let is_ours: bool = is_yours != (self.status.operation == Some(Operation::Rebase));
         let side: Side = if is_ours { Side::Ours } else { Side::Theirs };
-        self.execute("Resolving…", None, move |workdir| command::accept_side(workdir, side, &paths), cx).detach();
+        self.execute(later("Resolving…"), None, move |workdir| command::accept_side(workdir, side, &paths), cx).detach();
     }
 
     /// Runs a repository change in the background, then refreshes everything.
@@ -1311,7 +1313,7 @@ impl RepoModel {
         cx: &mut Context<Self>,
     ) -> Task<bool> {
         if self.busy.is_some() {
-            self.notice("Another Git operation is still running", true, cx);
+            self.notice(tr("Another Git operation is still running"), true, cx);
             return Task::ready(false);
         }
         let label: SharedString = label.into();
@@ -1358,7 +1360,7 @@ impl RepoModel {
         cx: &mut Context<Self>,
     ) {
         if self.file_job.is_some() {
-            self.notice("Other files are still being changed", true, cx);
+            self.notice(tr("Other files are still being changed"), true, cx);
             return;
         }
         logs::info(format_args!("{label} · {}", self.name));
@@ -1384,7 +1386,7 @@ impl RepoModel {
     /// Makes an empty file, or a folder, in a directory given with a trailing slash.
     pub fn create_entry(&mut self, directory: String, name: String, is_folder: bool, cx: &mut Context<Self>) {
         self.change_files(
-            if is_folder { "Creating the folder…" } else { "Creating the file…" },
+            if is_folder { later("Creating the folder…") } else { later("Creating the file…") },
             move |workdir| match is_folder {
                 true => filesystem::create_folder(workdir, &directory, &name),
                 false => filesystem::create_file(workdir, &directory, &name),
@@ -1403,7 +1405,7 @@ impl RepoModel {
     pub fn rename_entry(&mut self, path: String, name: String, cx: &mut Context<Self>) {
         let from: String = path.clone();
         self.change_files(
-            "Renaming…",
+            later("Renaming…"),
             move |workdir| filesystem::rename(workdir, &path, &name),
             move |to, cx| cx.emit(ModelEvent::Moved { from, to: Some(to) }),
             cx,
@@ -1412,7 +1414,7 @@ impl RepoModel {
 
     pub fn delete_entries(&mut self, paths: Vec<String>, cx: &mut Context<Self>) {
         self.change_files(
-            "Deleting…",
+            later("Deleting…"),
             move |workdir| {
                 let files: Vec<PathBuf> = paths.iter().map(|path| native_path(workdir, path)).collect();
                 shell::recycle(&files).map(|()| paths)
@@ -1425,7 +1427,7 @@ impl RepoModel {
     /// Same, for files only, with the folders that they leave empty.
     pub fn delete_files(&mut self, paths: Vec<String>, cx: &mut Context<Self>) {
         self.change_files(
-            "Deleting…",
+            later("Deleting…"),
             move |workdir| filesystem::delete_files(workdir, &paths).map(|()| paths),
             |paths, cx| paths.into_iter().for_each(|from| cx.emit(ModelEvent::Moved { from, to: None })),
             cx,
@@ -1435,9 +1437,9 @@ impl RepoModel {
     /// Puts the files of the clipboard in a directory.
     pub fn paste_files(&mut self, directory: String, cx: &mut Context<Self>) {
         self.change_files(
-            "Pasting files…",
+            later("Pasting files…"),
             move |workdir| {
-                let copied: Copied = shell::copied_files().context("There is no file in the clipboard")?;
+                let copied: Copied = shell::copied_files().context(later("There is no file in the clipboard"))?;
                 let pasted: Vec<Pasted> = filesystem::paste(workdir, &copied.paths, &directory, copied.is_cut)?;
                 if copied.is_cut {
                     shell::forget_files();
@@ -1452,7 +1454,7 @@ impl RepoModel {
     /// Puts files dropped by the user in a directory.
     pub fn drop_files(&mut self, paths: Vec<PathBuf>, directory: String, is_move: bool, cx: &mut Context<Self>) {
         self.change_files(
-            if is_move { "Moving files…" } else { "Copying files…" },
+            if is_move { later("Moving files…") } else { later("Copying files…") },
             move |workdir| filesystem::paste(workdir, &paths, &directory, is_move),
             Self::tell_pasted,
             cx,
@@ -1537,7 +1539,7 @@ impl RepoModel {
 
     pub fn push(&mut self, cx: &mut Context<Self>) {
         let Some(branch) = self.snapshot.refs.current_branch().map(str::to_owned) else {
-            self.notice("HEAD is detached, there is no branch to push", true, cx);
+            self.notice(tr("HEAD is detached, there is no branch to push"), true, cx);
             return;
         };
         let has_upstream: bool = self.status.upstream.is_some();
@@ -1547,14 +1549,14 @@ impl RepoModel {
             };
             return self.push_to(branch, remote, true, cx);
         }
-        let success: SharedString = format!("Pushed {branch}").into();
+        let success: SharedString = text!("Pushed {branch}", branch).into();
         let job = |workdir: &Path| command::run(workdir, &["push"]).map(drop);
         self.execute_remotely(PUSHING, Some(success), job, cx).detach();
     }
 
     /// Pushes a branch, which goes on with the one of this remote when `is_followed`.
     pub fn push_to(&mut self, branch: String, remote: String, is_followed: bool, cx: &mut Context<Self>) {
-        let success: SharedString = format!("Pushed {branch} to {remote}").into();
+        let success: SharedString = text!("Pushed {branch} to {remote}", branch, remote).into();
         let job = move |workdir: &Path| {
             let args: &[&str] = if is_followed { &["push", "--set-upstream"] } else { &["push"] };
             command::run(workdir, &[args, &[&remote, &branch]].concat()).map(drop)
@@ -1611,7 +1613,7 @@ impl RepoModel {
         let ForcePush { upstream, expected, .. } = push;
         let Some((remote, branch)) = self.snapshot.refs.split_remote(&upstream) else { return };
         let (remote, branch): (String, String) = (remote.to_owned(), branch.to_owned());
-        let success: SharedString = format!("Force pushed to {upstream}").into();
+        let success: SharedString = text!("Force pushed to {upstream}", upstream).into();
         let job = move |workdir: &Path| rewrite::force_push(workdir, &remote, &branch, expected);
         self.execute_remotely(FORCE_PUSHING, Some(success), job, cx).detach();
     }

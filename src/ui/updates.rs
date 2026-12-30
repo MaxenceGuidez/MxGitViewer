@@ -12,6 +12,8 @@ use gpui_component::text::TextView;
 use gpui_component::Disableable as _;
 use mx_git_viewer::filesystem::shell;
 use mx_git_viewer::git::releases::{self, Feed, Installer, Release, Version};
+use mx_git_viewer::language::{later, tr, tr_error};
+use mx_git_viewer::text;
 use mx_git_viewer::logs;
 use mx_git_viewer::settings::Settings;
 use std::path::{Path, PathBuf};
@@ -114,7 +116,7 @@ impl Updates {
         let read = cx.background_executor().spawn(async move {
             let installed: Option<Version> = product.installed();
             let releases: Result<Vec<Release>> = Settings::directory()
-                .context("There is no folder for the application data")
+                .context(later("There is no folder for the application data"))
                 .and_then(|directory| releases::read(product.feed(), &directory, installed, is_forced));
             (installed, releases)
         });
@@ -130,7 +132,7 @@ impl Updates {
                         this.releases = releases;
                         this.error = None;
                     }
-                    Err(error) => this.error = Some(format!("{error:#}").into()),
+                    Err(error) => this.error = Some(tr_error(&format!("{error:#}")).into()),
                 }
                 cx.notify();
             });
@@ -147,8 +149,8 @@ impl Updates {
     /// What the user should know without opening the page.
     pub fn notice(&self) -> Option<String> {
         if !self.has_checked { return None; }
-        if self.installed.is_none() { return Some(format!("{} was not found on this computer", self.product.name())); }
-        self.available().map(|_| format!("a new version of {} is available", self.product.name()))
+        if self.installed.is_none() { return Some(text!("{value} was not found on this computer", value = self.product.name())); }
+        self.available().map(|_| text!("a new version of {value} is available", value = self.product.name()))
     }
 
     /// Whether it was looked for and not found.
@@ -170,8 +172,8 @@ impl Updates {
         let release: &Release = self.releases.first()?;
         let (version, installer): (Version, Installer) = (release.version, release.installer.clone()?);
         let label: String = match self.download {
-            Some((_, received)) => format!("Downloading, {} MB…", received / 1_000_000),
-            None => format!("{label} ({} MB)", installer.size / 1_000_000),
+            Some((_, received)) => text!("Downloading, {value} MB…", value = received / 1_000_000),
+            None => format!("{label} ({} {})", installer.size / 1_000_000, tr("MB")),
         };
         let filled: Option<f32> = self.download.map(|_| self.filled(window, cx));
         let is_busy: bool = self.download.is_some() || self.is_installing;
@@ -242,9 +244,9 @@ impl Updates {
                 this.download = None;
                 this.is_installing = is_downloaded;
                 this.message = Some(match result {
-                    Ok(()) if product == Product::Application => "The application closes, and opens again up to date.".into(),
-                    Ok(()) => "The installer is open. This page changes once it is done.".into(),
-                    Err(error) => format!("{error:#}").into(),
+                    Ok(()) if product == Product::Application => tr("The application closes, and opens again up to date.").into(),
+                    Ok(()) => tr("The installer is open. This page changes once it is done.").into(),
+                    Err(error) => tr_error(&format!("{error:#}")).into(),
                 });
                 cx.notify();
             });
@@ -259,7 +261,7 @@ impl Updates {
             let result: Result<()> = closing.await.unwrap_or(Ok(()));
             let _ = this.update(cx, |this, cx| {
                 this.is_installing = false;
-                this.message = result.err().map(|error| format!("Cannot open the installer: {error:#}").into());
+                this.message = result.err().map(|error| text!("Cannot open the installer: {error}", error = tr_error(&format!("{error:#}"))).into());
                 this.check(false, cx);
                 cx.notify();
             });
@@ -274,7 +276,7 @@ impl Updates {
             Ok(_) => cx.quit(),
             Err(error) => {
                 self.is_installing = false;
-                self.message = Some(format!("Cannot open the installer: {error}").into());
+                self.message = Some(text!("Cannot open the installer: {error}", error).into());
                 cx.notify();
             }
         }
@@ -284,8 +286,8 @@ impl Updates {
         let version: Version = release.version;
         let is_shown: bool = self.shown().is_some_and(|shown| shown.version == version);
         let mark: Option<(&str, u32)> = match index {
-            _ if self.installed == Some(version) => Some(("Installed", GREEN)),
-            0 => Some(("Latest", LINK)),
+            _ if self.installed == Some(version) => Some((tr("Installed"), GREEN)),
+            0 => Some((tr("Latest"), LINK)),
             _ => None,
         };
         div()
@@ -322,7 +324,7 @@ impl Updates {
                 div()
                     .pb(px(8.))
                     .text_color(rgb(TEXT_DIM))
-                    .child(format!("{} {}, released on {}", self.product.name(), release.version, release.date)),
+                    .child(text!("{value} {other}, released on {third}", value = self.product.name(), other = release.version, third = release.date)),
             )
             .child(TextView::markdown(SharedString::from(release.page.clone()), release.notes.clone()))
             .into_any_element()
@@ -335,10 +337,10 @@ impl Updates {
             release.and_then(|release| Some((release.version, release.installer?)));
         let is_installed: bool = target.as_ref().is_some_and(|(version, _)| self.installed == Some(*version));
         let label: String = match (&self.download, &target) {
-            (Some((version, received)), _) => format!("Downloading {version}, {} MB…", received / 1_000_000),
-            (None, Some((version, _))) if is_installed => format!("{version} is installed"),
+            (Some((version, received)), _) => text!("Downloading {version}, {value} MB…", version, value = received / 1_000_000),
+            (None, Some((version, _))) if is_installed => text!("{version} is installed", version),
             (None, Some((version, installer))) => {
-                format!("Download and install {version} ({} MB)", installer.size / 1_000_000)
+                text!("Download and install {version} ({value} MB)", version, value = installer.size / 1_000_000)
             }
             (None, None) => String::new(),
         };
@@ -350,13 +352,13 @@ impl Updates {
             .items_center()
             .gap(px(8.))
             .child(
-                running_button("check-updates", &self.motion, "Check for updates", move |_, cx| {
+                running_button("check-updates", &self.motion, tr("Check for updates"), move |_, cx| {
                     let _ = view.update(cx, |this, cx| this.check(true, cx));
                 }),
             )
             .child(div().flex_1())
             .children(page.map(|page| {
-                button("release-page", "Open release page").outline().on_click(move |_, _, cx| cx.open_url(&page))
+                button("release-page", tr("Open release page")).outline().on_click(move |_, _, cx| cx.open_url(&page))
             }))
             // older releases have no checksum to verify their installer with
             .when(target.is_some() || self.download.is_some(), |bar| {
@@ -375,12 +377,12 @@ impl Render for Updates {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let name: &str = self.product.name();
         let installed: String = match self.installed {
-            Some(version) => format!("You have {name} {version}"),
-            None => format!("{name} is not installed"),
+            Some(version) => text!("You have {name} {version}", name, version),
+            None => text!("{name} is not installed", name),
         };
         let state: String = match (self.available(), self.releases.is_empty()) {
-            (Some(latest), _) => format!("{name} {latest} is available"),
-            (None, false) => "This is the latest version".into(),
+            (Some(latest), _) => text!("{name} {latest} is available", name, latest),
+            (None, false) => tr("This is the latest version").into(),
             (None, true) => String::new(),
         };
         let versions: Vec<AnyElement> =
@@ -388,8 +390,8 @@ impl Render for Updates {
         let notes: AnyElement = match (self.shown(), &self.error) {
             (Some(release), _) => self.render_notes(release),
             (None, Some(error)) => empty_state(error.clone()).into_any_element(),
-            (None, None) if self.has_checked => empty_state("No version is published yet").into_any_element(),
-            (None, None) => empty_state("Looking for versions…").into_any_element(),
+            (None, None) if self.has_checked => empty_state(tr("No version is published yet")).into_any_element(),
+            (None, None) => empty_state(tr("Looking for versions…")).into_any_element(),
         };
         let message: Option<SharedString> = self.message.clone().or_else(|| self.error.clone().filter(|_| !self.releases.is_empty()));
         div()

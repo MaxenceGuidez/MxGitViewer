@@ -29,6 +29,7 @@ use mx_git_viewer::git::line_changes::Committed;
 use mx_git_viewer::git::merge::{self, Merge, Reading};
 use mx_git_viewer::git::status::{ChangeKind, FileChange, Operation};
 use mx_git_viewer::images;
+use mx_git_viewer::language::{later, tr, tr_error};
 use mx_git_viewer::logs;
 use mx_git_viewer::settings::ConflictView;
 use std::path::Path;
@@ -52,9 +53,9 @@ pub enum View {
 impl View {
     /// Every one, with its icon and its name.
     const CHOICES: [(Self, &str, &str); 3] = [
-        (Self::Editor, "view-editor", "Editor"),
-        (Self::Split, "view-split", "Editor and preview"),
-        (Self::Preview, "view-preview", "Preview"),
+        (Self::Editor, "view-editor", later("Editor")),
+        (Self::Split, "view-split", later("Editor and preview")),
+        (Self::Preview, "view-preview", later("Preview")),
     ];
 }
 
@@ -414,7 +415,7 @@ impl DiffPanel {
                 visual
             }
             Err(error) => {
-                self.error = Some(format!("{error:#}"));
+                self.error = Some(tr_error(&format!("{error:#}")));
                 None
             }
         };
@@ -437,7 +438,7 @@ impl DiffPanel {
                     }
                 });
             }
-            Some(Err(error)) => self.visual_error = Some(format!("{error:#}")),
+            Some(Err(error)) => self.visual_error = Some(tr_error(&format!("{error:#}"))),
             None => {}
         }
         if let Some(old) = old {
@@ -648,16 +649,16 @@ impl DiffPanel {
         let other: Option<(&str, &str, Document)> = match &change {
             Some(change) if is_file => {
                 let diff: Document = Document::Diff { source: DiffSource::Worktree, change: change.clone() };
-                Some(("diff-arrows", "Show diff", diff))
+                Some(("diff-arrows", tr("Show diff"), diff))
             }
             Some(change) if is_worktree && change.kind != ChangeKind::Deleted => {
-                Some(("file-text", "Show file", Document::File { path: change.path.clone() }))
+                Some(("file-text", tr("Show file"), Document::File { path: change.path.clone() }))
             }
             _ => None,
         };
         let blame: Option<Stateful<Div>> = self.blame(cx).map(|(is_on, refusal)| match refusal {
             Some(refusal) => icon_button("blame", "user-round-pen", refusal, false),
-            None => toggle_button("blame", "user-round-pen", if is_on { "Hide blame" } else { "Show blame" }, is_on)
+            None => toggle_button("blame", "user-round-pen", if is_on { tr("Hide blame") } else { tr("Show blame") }, is_on)
                 .on_click(cx.listener(move |this, _, _, cx| this.set_blamed(!is_on, cx))),
         });
         div()
@@ -755,8 +756,11 @@ impl DiffPanel {
 
     fn render_banner(&self, cx: &App) -> Option<Div> {
         if self.document.is_outside() {
-            let place: &str = if self.model.read(cx).is_repository() { "repository" } else { "folder" };
-            return Some(banner("triangle-alert", format!("This file is outside of the {place}"), ORANGE, ORANGE_TINT));
+            let text: &str = match self.model.read(cx).is_repository() {
+                true => tr("This file is outside of the repository"),
+                false => tr("This file is outside of the folder"),
+            };
+            return Some(banner("triangle-alert", text, ORANGE, ORANGE_TINT));
         }
         if let Some(unmerged) = self.unmerged { return Some(self.render_unmerged(unmerged)); }
         let Some(Sheet::Diff(diff)) = &self.sheet else { return None };
@@ -766,10 +770,10 @@ impl DiffPanel {
     /// Over a file in conflict that is not shown as a merge: how to resolve it.
     fn render_unmerged(&self, unmerged: Unmerged) -> Div {
         let text: &str = match unmerged {
-            Unmerged::Markers => "This file has conflicts: keep the right lines, and delete the markers of Git",
-            Unmerged::Deleted { by_yours: false } => "You changed this file, they deleted it",
-            Unmerged::Deleted { by_yours: true } => "You deleted this file, they changed it",
-            Unmerged::NotText => "Both sides changed this file, and only one version can be kept",
+            Unmerged::Markers => tr("This file has conflicts: keep the right lines, and delete the markers of Git"),
+            Unmerged::Deleted { by_yours: false } => tr("You changed this file, they deleted it"),
+            Unmerged::Deleted { by_yours: true } => tr("You deleted this file, they changed it"),
+            Unmerged::NotText => tr("Both sides changed this file, and only one version can be kept"),
         };
         let bar: Div = banner("triangle-alert", text, RED, RED_TINT).child(div().flex_1());
         let accept = |id: &'static str, label: &'static str, is_yours: bool| {
@@ -784,9 +788,9 @@ impl DiffPanel {
                 let buttons = view_buttons(ConflictView::Markers).map(|button| button.size(px(22.)).rounded(px(4.)));
                 return bar.child(div().flex().gap(px(2.)).children(buttons));
             }
-            Unmerged::Deleted { by_yours: false } => ("Keep the file", "Delete the file"),
-            Unmerged::Deleted { by_yours: true } => ("Delete the file", "Keep the file"),
-            Unmerged::NotText => ("Accept yours", "Accept theirs"),
+            Unmerged::Deleted { by_yours: false } => (tr("Keep the file"), tr("Delete the file")),
+            Unmerged::Deleted { by_yours: true } => (tr("Delete the file"), tr("Keep the file")),
+            Unmerged::NotText => (tr("Accept yours"), tr("Accept theirs")),
         };
         bar.child(accept("accept-yours", yours, true)).child(accept("accept-theirs", theirs, false))
     }
@@ -826,7 +830,7 @@ fn read_images(
     let (versions, is_change): ([Option<Version>; 2], bool) = match document {
         Document::Diff { source, change } => (contents::versions(workdir, source, change)?, true),
         Document::File { path } => {
-            let version: Version = Version::on_disk(workdir, path).context("This file is not there anymore")?;
+            let version: Version = Version::on_disk(workdir, path).context(later("This file is not there anymore"))?;
             ([None, Some(version)], false)
         }
     };
@@ -839,7 +843,7 @@ fn read_pages(workdir: &Path, document: &Document) -> Result<[Option<Source>; 2]
             (contents::versions(workdir, source, change)?, contents::commits(workdir, source)?)
         }
         Document::File { path } => {
-            let version: Version = Version::on_disk(workdir, path).context("This file is not there anymore")?;
+            let version: Version = Version::on_disk(workdir, path).context(later("This file is not there anymore"))?;
             ([None, Some(version)], [None, None])
         }
     };
@@ -856,12 +860,12 @@ fn read_file(
     path: &str,
     repository: Option<(Option<&FileChange>, Option<Arc<Committed>>)>,
 ) -> Result<Body> {
-    let content: Vec<u8> = std::fs::read(workdir.join(path)).context("This file is not there anymore")?;
+    let content: Vec<u8> = std::fs::read(workdir.join(path)).context(later("This file is not there anymore"))?;
     let file: TextFile = match text::parse(&content) {
         Ok(file) => file,
         Err(reason) => {
             return Ok(match diff::notice_of(&content) {
-                Some(notice) => Body::Notice(format!("{notice}, {}", weight(content.len() as u64))),
+                Some(notice) => Body::Notice(format!("{}, {}", tr(notice), weight(content.len() as u64))),
                 None => Body::File(TextFile::show(&content), Role::File(Some(reason)), None),
             });
         }
@@ -876,7 +880,7 @@ fn read_file(
 
 fn with_weights(notice: &str, workdir: &Path, document: &Document) -> String {
     if ![diff::BINARY, diff::TOO_LARGE].contains(&notice) { return notice.to_owned(); }
-    weights(workdir, document).map_or_else(|_| notice.to_owned(), |weights| format!("{notice}, {weights}"))
+    weights(workdir, document).map_or_else(|_| tr(notice).to_owned(), |weights| format!("{}, {weights}", tr(notice)))
 }
 
 /// Size of a file, before and after a change if there is one.

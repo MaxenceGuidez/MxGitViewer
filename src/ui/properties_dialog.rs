@@ -16,6 +16,8 @@ use mx_git_viewer::filesystem::shell;
 use mx_git_viewer::git::ObjectId;
 use mx_git_viewer::git::files::{self, LastCommit};
 use mx_git_viewer::git::status::{ChangeKind, FileChange};
+use mx_git_viewer::language::{Language, fill_in, tr, tr_error};
+use mx_git_viewer::text;
 use mx_git_viewer::settings::Panel;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -43,7 +45,7 @@ impl PropertiesDialog {
     pub fn open(model: &Entity<RepoModel>, path: &str, window: &mut Window, cx: &mut App) {
         let dialog: Entity<Self> = cx.new(|cx| Self::new(model.clone(), path.to_owned(), cx));
         window.open_dialog(cx, move |view, _, _| {
-            view.title(div().text_size(px(14.)).font_weight(gpui::FontWeight::SEMIBOLD).child("Properties"))
+            view.title(div().text_size(px(14.)).font_weight(gpui::FontWeight::SEMIBOLD).child(tr("Properties")))
                 .w(px(520.))
                 .bg(rgb(RAISED))
                 .child(dialog.clone())
@@ -59,7 +61,7 @@ impl PropertiesDialog {
         let (sender, mut totals) = mpsc::unbounded();
         let read = cx.background_executor().spawn(async move {
             let properties: Result<Properties, String> =
-                Properties::read(&read_place).map_err(|error| format!("{error:#}"));
+                Properties::read(&read_place).map_err(|error| tr_error(&format!("{error:#}")));
             (properties, read_place)
         });
         let read: Task<()> = cx.spawn(async move |this, cx| {
@@ -108,43 +110,43 @@ impl PropertiesDialog {
     }
 
     fn kind(&self, properties: &Properties) -> String {
-        if let Some(target) = &properties.target { return format!("Link to {}", target.display()); }
-        if properties.content == Content::Folder { return "Folder".into(); }
+        if let Some(target) = &properties.target { return text!("Link to {value}", value = target.display()); }
+        if properties.content == Content::Folder { return tr("Folder").into(); }
         let name: &str = self.path.rsplit('/').next().unwrap_or_default();
         let extension: Option<&str> = name.rsplit_once('.').map(|(_, extension)| extension).filter(|end| !end.is_empty());
         match (extension, &properties.content) {
-            (Some(extension), _) => format!("{} file", extension.to_uppercase()),
-            (None, Content::Text(..)) => "Text file".into(),
-            _ => "File".into(),
+            (Some(extension), _) => text!("{value} file", value = extension.to_uppercase()),
+            (None, Content::Text(..)) => tr("Text file").into(),
+            _ => tr("File").into(),
         }
     }
 
     fn render_disk(&self, properties: &Properties) -> Vec<Div> {
-        let mut rows: Vec<Div> = vec![row("Type", self.kind(properties))];
+        let mut rows: Vec<Div> = vec![row(tr("Type"), self.kind(properties))];
         match (&properties.content, self.total) {
-            (Content::Folder, None) => rows.push(row("Size", "Adding up…")),
+            (Content::Folder, None) => rows.push(row(tr("Size"), tr("Adding up…"))),
             (Content::Folder, Some((total, is_whole))) => {
                 let more: &str = if is_whole { "" } else { "…" };
-                rows.push(row("Size", format!("{}{more}", size_of(total.size))));
+                rows.push(row(tr("Size"), format!("{}{more}", size_of(total.size))));
                 let content: String =
-                    format!("{}, {}{more}", counted(total.files, "file"), counted(total.folders, "folder"));
-                rows.push(row("Contains", content));
+                    format!("{}, {}{more}", many(total.files, "1 file", "{count} files"), many(total.folders, "1 folder", "{count} folders"));
+                rows.push(row(tr("Contains"), content));
             }
-            _ => rows.push(row("Size", size_of(properties.size))),
+            _ => rows.push(row(tr("Size"), size_of(properties.size))),
         }
         match &properties.content {
-            Content::Text(format, lines) => rows.push(row("Text", format!("{format}, {}", counted(*lines, "line")))),
-            Content::Image(width, height) => rows.push(row("Image", format!("{width} × {height} pixels"))),
+            Content::Text(format, lines) => rows.push(row(tr("Text"), format!("{}, {}", format.to_string().replace("mixed line endings", tr("mixed line endings")), many(*lines, "1 line", "{count} lines")))),
+            Content::Image(width, height) => rows.push(row(tr("Image"), text!("{width} × {height} pixels", width, height))),
             _ => {}
         }
-        let times = [("Created", properties.created), ("Modified", properties.modified)];
+        let times = [(tr("Created"), properties.created), (tr("Modified"), properties.modified)];
         rows.extend(times.into_iter().filter_map(|(label, time)| Some(row(label, date_of(time?)?))));
-        let attributes: Vec<&str> = [(properties.is_read_only, "Read-only"), (properties.is_hidden, "Hidden")]
+        let attributes: Vec<&str> = [(properties.is_read_only, tr("Read-only")), (properties.is_hidden, tr("Hidden"))]
             .into_iter()
             .filter_map(|(is_on, label)| is_on.then_some(label))
             .collect();
         if !attributes.is_empty() {
-            rows.push(row("Attributes", attributes.join(", ")));
+            rows.push(row(tr("Attributes"), attributes.join(", ")));
         }
         rows
     }
@@ -152,34 +154,34 @@ impl PropertiesDialog {
     /// State of the path, with its color.
     fn state(&self, tracking: &Tracking, cx: &App) -> (String, gpui::Rgba) {
         let model: &RepoModel = self.model.read(cx);
-        if tracking.is_ignored { return ("Ignored".into(), rgb(IGNORED)); }
+        if tracking.is_ignored { return (tr("Ignored").into(), rgb(IGNORED)); }
         if self.path.is_empty() || self.path.ends_with('/') {
             let changes = model.status.changes.iter().filter(|change| change.path.starts_with(&self.path));
             let color: gpui::Rgba = change_color(ChangeKind::Modified);
             return match changes.count() {
-                0 => ("Unchanged".into(), rgb(TEXT)),
-                count => (format!("{} changed", counted(count, "file")), color),
+                0 => (tr("Unchanged").into(), rgb(TEXT)),
+                count => (many(count, "1 file changed", "{count} files changed"), color),
             };
         }
         let change: Option<&FileChange> = model.change_of(&self.path);
         let label: &str = match change.map(|change| change.kind) {
-            None => "Unchanged",
-            Some(ChangeKind::Added) => "Added",
-            Some(ChangeKind::Modified) => "Modified",
-            Some(ChangeKind::Deleted) => "Deleted",
-            Some(ChangeKind::Untracked) => "Not versioned",
-            Some(ChangeKind::Conflicted) => "In conflict",
-            Some(ChangeKind::Renamed) => "Renamed",
+            None => tr("Unchanged"),
+            Some(ChangeKind::Added) => tr("Added"),
+            Some(ChangeKind::Modified) => tr("Modified"),
+            Some(ChangeKind::Deleted) => tr("Deleted"),
+            Some(ChangeKind::Untracked) => tr("Not versioned"),
+            Some(ChangeKind::Conflicted) => tr("In conflict"),
+            Some(ChangeKind::Renamed) => tr("Renamed"),
         };
         (label.into(), change.map_or(rgb(TEXT), |change| change_color(change.kind)))
     }
 
     fn render_git(&self, tracking: &Tracking, cx: &mut Context<Self>) -> Vec<Div> {
         let (state, color): (String, gpui::Rgba) = self.state(tracking, cx);
-        let mut rows: Vec<Div> = vec![row("Git", state).text_color(color)];
+        let mut rows: Vec<Div> = vec![row(tr("Git"), state).text_color(color)];
         if let Some(LastCommit { id, subject, author, time }) = tracking.last.clone() {
             rows.push(row_of(
-                "Last commit",
+                tr("Last commit"),
                 div()
                     .flex()
                     .flex_col()
@@ -195,7 +197,7 @@ impl PropertiesDialog {
                                 window.close_dialog(cx);
                             })),
                     )
-                    .child(div().text_color(rgb(TEXT_DIM)).child(format!("{author}, {}", time::full(time, " at ")))),
+                    .child(div().text_color(rgb(TEXT_DIM)).child(text!("{author}, {value}", author, value = time::at(time)))),
             ));
         }
         rows
@@ -218,8 +220,9 @@ fn row_of(label: &'static str, content: impl IntoElement) -> Div {
         .child(div().flex_1().min_w_0().child(content))
 }
 
-fn counted(count: usize, name: &str) -> String {
-    format!("{} {name}{}", grouped(count as u64), if count == 1 { "" } else { "s" })
+/// Same as `counted`, with digits by groups of three.
+fn many(count: usize, one: &'static str, many: &'static str) -> String {
+    if count == 1 { tr(one).to_owned() } else { fill_in(tr(many), &[("count", grouped(count as u64))]) }
 }
 
 /// Digits by groups of three.
@@ -228,7 +231,8 @@ fn grouped(number: u64) -> String {
     let mut grouped: String = String::with_capacity(digits.len() * 4 / 3);
     for (index, digit) in digits.chars().enumerate() {
         if index > 0 && (digits.len() - index).is_multiple_of(3) {
-            grouped.push(',');
+            // a comma would be the decimal one there
+            grouped.push(if Language::current() == Language::French { '\u{a0}' } else { ',' });
         }
         grouped.push(digit);
     }
@@ -236,13 +240,13 @@ fn grouped(number: u64) -> String {
 }
 
 fn size_of(bytes: u64) -> String {
-    if bytes < 1_000 { return counted(bytes as usize, "byte"); }
-    format!("{} ({} bytes)", weight(bytes), grouped(bytes))
+    if bytes < 1_000 { return many(bytes as usize, "1 byte", "{count} bytes"); }
+    format!("{} ({})", weight(bytes), many(bytes as usize, "1 byte", "{count} bytes"))
 }
 
 fn date_of(time: SystemTime) -> Option<String> {
     let seconds: u64 = time.duration_since(UNIX_EPOCH).ok()?.as_secs();
-    Some(time::full(seconds as i64, " at "))
+    Some(time::at(seconds as i64))
 }
 
 impl Render for PropertiesDialog {
@@ -277,7 +281,7 @@ impl Render for PropertiesDialog {
                     .child(div().flex_1().min_w_0().truncate().font_weight(gpui::FontWeight::SEMIBOLD).child(name)),
             )
             .child(row_of(
-                "Location",
+                tr("Location"),
                 div()
                     .flex()
                     .items_center()
@@ -286,8 +290,8 @@ impl Render for PropertiesDialog {
                         // the end of a path tells the most
                         div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis_start().child(location),
                     )
-                    .child(icon_button("copy-place", "copy", "Copy the absolute path", true).on_click(
-                        move |_, window, cx| copy(whole.clone(), "Absolute path", window, cx),
+                    .child(icon_button("copy-place", "copy", tr("Copy the absolute path"), true).on_click(
+                        move |_, window, cx| copy(whole.clone(), tr("Absolute path"), window, cx),
                     )),
             ))
             .children(rows)
@@ -301,7 +305,7 @@ impl Render for PropertiesDialog {
                     .gap(px(8.))
                     .pt(px(6.))
                     .child(
-                        button("windows-properties", "Windows properties")
+                        button("windows-properties", tr("Windows properties"))
                             .outline()
                             .on_click(move |_, _, _| shell::show_properties(&shown)),
                     ),

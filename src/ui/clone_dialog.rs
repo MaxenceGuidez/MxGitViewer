@@ -12,6 +12,7 @@ use gpui_component::input::{InputEvent, InputState};
 use gpui_component::{Disableable as _, WindowExt as _};
 use mx_git_viewer::git::clone;
 use mx_git_viewer::git::explain::Problem;
+use mx_git_viewer::language::{tr, tr_error};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -44,7 +45,7 @@ impl CloneDialog {
         let url: Entity<InputState> = dialog.read(cx).url.clone();
         window.open_dialog(cx, move |view, _, _| {
             let started: Entity<Self> = dialog.clone();
-            view.title(div().text_size(px(14.)).font_weight(gpui::FontWeight::SEMIBOLD).child("Clone repository"))
+            view.title(div().text_size(px(14.)).font_weight(gpui::FontWeight::SEMIBOLD).child(tr("Clone repository")))
                 .w(px(560.))
                 // a click outside must not cancel a clone
                 .overlay_closable(false)
@@ -88,7 +89,7 @@ impl CloneDialog {
             files: false,
             directories: true,
             multiple: false,
-            prompt: Some("Clone into this folder".into()),
+            prompt: Some(tr("Clone into this folder").into()),
         };
         let answer = cx.prompt_for_paths(options);
         cx.spawn_in(window, async move |this, cx| {
@@ -113,7 +114,7 @@ impl CloneDialog {
         let Some((url, directory)) = self.request(cx) else { return };
         let is_cancelled: Arc<AtomicBool> = Arc::default();
         self.running = Some(is_cancelled.clone());
-        self.status = Some(("Connecting…".into(), false));
+        self.status = Some((tr("Connecting…").into(), false));
         cx.notify();
         let (sender, mut progress) = mpsc::unbounded::<String>();
         let target: PathBuf = directory.clone();
@@ -140,7 +141,7 @@ impl CloneDialog {
                         // the workspace may be the one updating this dialog
                         window.defer(cx, move |window, cx| on_done(directory, window, cx));
                     }
-                    Err(error) => this.status = Some((format!("{error:#}").into(), true)),
+                    Err(error) => this.status = Some((tr_error(&format!("{error:#}")).into(), true)),
                 }
             });
         })
@@ -177,10 +178,10 @@ impl Render for CloneDialog {
                     .flex()
                     .items_center()
                     .gap(px(4.))
-                    .child(label("Directory"))
+                    .child(label(tr("Directory")))
                     .child(div().flex_1().min_w_0().child(field(&self.directory).disabled(is_running)))
                     .child(
-                        icon_button("browse-directory", "folder-open", "Choose the parent folder", !is_running)
+                        icon_button("browse-directory", "folder-open", tr("Choose the parent folder"), !is_running)
                             .on_click(cx.listener(|this, _, window, cx| this.browse(window, cx))),
                     ),
             )
@@ -193,8 +194,8 @@ impl Render for CloneDialog {
                     .gap(px(6.))
                     .children(problem.map(|problem| {
                         div()
-                            .child(div().text_color(rgb(RED)).child(problem.title()))
-                            .child(div().text_color(rgb(TEXT_DIM)).child(problem.advice()))
+                            .child(div().text_color(rgb(RED)).child(tr(problem.title())))
+                            .child(div().text_color(rgb(TEXT_DIM)).child(tr(problem.advice())))
                     }))
                     .child(
                         div()
@@ -210,12 +211,12 @@ impl Render for CloneDialog {
                     .flex()
                     .justify_end()
                     .gap(px(8.))
-                    .child(button("cancel-clone", "Cancel").outline().on_click(cx.listener(|this, _, window, cx| {
+                    .child(button("cancel-clone", tr("Cancel")).outline().on_click(cx.listener(|this, _, window, cx| {
                         this.cancel();
                         window.close_dialog(cx);
                     })))
                     .child(
-                        button("clone", if is_running { "Cloning…" } else { "Clone" })
+                        button("clone", if is_running { tr("Cloning…") } else { tr("Clone") })
                             .primary()
                             .disabled(!can_start)
                             .on_click(cx.listener(|this, _, window, cx| this.start(window, cx))),

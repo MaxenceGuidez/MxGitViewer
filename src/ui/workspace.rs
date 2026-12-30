@@ -14,6 +14,7 @@ use super::rewriting::ask_force_push;
 use super::settings_dialog::{SettingsDialog, notice_dot};
 use super::tab_strip::{Behavior, TabStrip, move_item};
 use super::theme::*;
+use super::tips::{is_explained, tip, tip_with};
 use super::updates::{Product, Updates};
 use super::welcome_dialog::WelcomeDialog;
 use super::widgets::{button, close_button, dragged_label, icon, icon_button, menu_button, notify, tell_crash};
@@ -34,6 +35,8 @@ use gpui_component::TitleBar;
 use mx_git_viewer::git::releases::Version;
 use mx_git_viewer::git::status::Operation;
 use mx_git_viewer::git::trust::Untrusted;
+use mx_git_viewer::language::{english, tr};
+use mx_git_viewer::text;
 use mx_git_viewer::logs;
 use mx_git_viewer::settings::{ActionsPlace, Appearance, Interface, Layout, RepositorySwitcher, Settings};
 use rustc_hash::FxHashSet;
@@ -477,7 +480,7 @@ impl Workspace {
             files: false,
             directories: true,
             multiple: true,
-            prompt: Some("Open folder".into()),
+            prompt: Some(tr("Open folder").into()),
         };
         let answer = cx.prompt_for_paths(options);
         cx.spawn_in(window, async move |this, cx| {
@@ -543,16 +546,16 @@ impl Workspace {
     fn erase(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let mut repositories: Vec<PathBuf> = self.settings.known.clone();
         repositories.extend(self.tabs.drain(..).map(|tab| tab.path));
-        self.settings = Settings::default();
+        self.settings = Settings::first();
         self.activate(0, window, cx);
-        update_appearance(cx, |appearance| *appearance = Appearance::default());
+        update_appearance(cx, |appearance| *appearance = Settings::first().appearance);
         update_layout(cx, |layout| *layout = Layout::default());
         let work: Task<Result<()>> = cx.background_executor().spawn(async move { Settings::erase(&repositories) });
         cx.spawn_in(window, async move |this, cx| {
             let result: Result<()> = work.await;
             let _ = this.update_in(cx, |_, window, cx| {
                 match result {
-                    Ok(()) => notify("Everything was cleared", false, window, cx),
+                    Ok(()) => notify(tr("Everything was cleared"), false, window, cx),
                     Err(error) => notify(format!("{error:#}"), true, window, cx),
                 }
                 Self::welcome(window, cx);
@@ -566,7 +569,7 @@ impl Workspace {
         let workspace: Entity<Self> = cx.entity();
         let label: AnyElement = if has_list {
             let name: SharedString =
-                self.tabs.get(self.active).map_or_else(|| "Open a folder".into(), |tab| tab.name.clone());
+                self.tabs.get(self.active).map_or_else(|| tr("Open a folder").into(), |tab| tab.name.clone());
             div()
                 .flex()
                 .items_center()
@@ -629,7 +632,7 @@ impl Workspace {
                     .child(location(&tab.path))
                     .child(
                         close_button(("close-repository", index))
-                            .tooltip(|window, cx| Tooltip::new("Close").build(window, cx))
+                            .tooltip(|window, cx| Tooltip::new(tr("Close")).build(window, cx))
                             .invisible()
                             .group_hover("repository", |style| style.visible())
                             .on_click(cx.listener(move |this, _, window, cx| {
@@ -648,7 +651,7 @@ impl Workspace {
         let action = |index: usize, glyph: &str, label: &'static str, run: fn(&mut Self, &mut Window, &mut Context<Self>)| {
             row(("repository-action", index)).child(icon(glyph, px(16.), rgb(TEXT_DIM))).child(label).on_click(cx.listener(
                 move |this, _, window, cx| {
-                    logs::action(format_args!("Menu “{label}”"));
+                    logs::action(format_args!("Menu “{}”", english(label)));
                     this.is_repository_menu_open = false;
                     run(this, window, cx);
                     cx.notify();
@@ -662,8 +665,8 @@ impl Workspace {
             .w(px(if has_list { 460. } else { 220. }))
             .max_h(px(560.))
             .overflow_y_scroll()
-            .child(action(0, "folder-open", "Open folder", Self::browse))
-            .child(action(1, "folder-down", "Clone repository", Self::clone_repository))
+            .child(action(0, "folder-open", tr("Open folder"), Self::browse))
+            .child(action(1, "folder-down", tr("Clone repository"), Self::clone_repository))
             .when(has_list, |list| {
                 list.child(div().flex_none().h(px(1.)).my(px(5.)).bg(rgb(CONTROL_BORDER))).children(open)
             })
@@ -675,7 +678,7 @@ impl Workspace {
         let state: &RepoModel = model.read(cx);
         if !state.is_repository() {
             let is_idle: bool = state.busy.is_none();
-            let create: Stateful<Div> = title_button("Create repository", title_icon("folder-git-2"), TEXT, is_idle, window)
+            let create: Stateful<Div> = title_button(tr("Create repository"), title_icon("folder-git-2"), TEXT, is_idle, window)
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .when(is_idle, |button| button.on_click(move |_, window, cx| InitDialog::open(model.clone(), window, cx)));
             return Some(create.flex_none().into_any_element());
@@ -711,10 +714,10 @@ impl Workspace {
             let is_enabled: bool = is_idle && !motion.is_on() && refusal.is_none();
             let (model, asked): (Entity<RepoModel>, Entity<RepoModel>) = (model.clone(), model.clone());
             title_button(name, |color| draw(motion, glyph, color), TEXT, is_enabled, window)
-                .child(counter(name, count, name == "Pull"))
+                .child(counter(name, count, name == tr("Pull")))
                 .tooltip(move |window, cx| {
-                    let text: String = format!("{}\n{}", refusal.unwrap_or(tooltip), freshness(asked.read(cx).fetched_at));
-                    Tooltip::new(text).build(window, cx)
+                    let state: String = freshness(asked.read(cx).fetched_at);
+                    tip_with(refusal.unwrap_or(tooltip), Some(state), window, cx)
                 })
                 .when(is_enabled, |button| button.on_click(move |_, _, cx| model.update(cx, run)))
         };
@@ -729,14 +732,14 @@ impl Workspace {
                 .children(render_ways_out(&model, operation, conflicts, is_idle, window))
                 // remotes are checked in the background anyway
                 .when(!is_simple(cx), |bar| {
-                    bar.child(action("Fetch", &self.fetch, &FETCH, 0, "Fetch every remote", None, RepoModel::fetch))
+                    bar.child(action(tr("Fetch"), &self.fetch, &FETCH, 0, tr("Fetch every remote"), None, RepoModel::fetch))
                 })
-                .child(action("Pull", &self.pull, &PULL, behind, "Pull the current branch", in_progress, RepoModel::pull))
+                .child(action(tr("Pull"), &self.pull, &PULL, behind, tr("Pull the current branch"), in_progress, RepoModel::pull))
                 .child(match forced {
-                    Some(push) => title_button("Force push", |color| draw(&self.push, &PUSH, color), EXPERT, is_idle, window)
-                        .child(counter("Force push", ahead, false))
+                    Some(push) => title_button(tr("Force push"), |color| draw(&self.push, &PUSH, color), EXPERT, is_idle, window)
+                        .child(counter(tr("Force push"), ahead, false))
                         .tooltip(|window, cx| {
-                            Tooltip::new("The server has commits that this branch does not. Pull to bring them, or replace them")
+                            Tooltip::new(tr("The server has commits that this branch does not. Pull to bring them, or replace them"))
                                 .build(window, cx)
                         })
                         .when(is_idle, |button| {
@@ -744,7 +747,7 @@ impl Workspace {
                             button.on_click(move |_, window, cx| ask_force_push(&model, push.clone(), window, cx))
                         })
                         .into_any_element(),
-                    None => action("Push", &self.push, &PUSH, ahead, "Push the current branch", rebasing, RepoModel::push)
+                    None => action(tr("Push"), &self.push, &PUSH, ahead, tr("Push the current branch"), rebasing, RepoModel::push)
                         .into_any_element(),
                 })
                 .into_any_element(),
@@ -759,7 +762,7 @@ impl Workspace {
         model: &Entity<RepoModel>,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        let label: Div = div()
+        let label: Stateful<Div> = div()
             .flex()
             .items_center()
             .gap(px(5.))
@@ -776,7 +779,12 @@ impl Workspace {
                     .when(is_busy, |label| label.text_color(rgb(YELLOW)))
                     .child(branch),
             )
-            .child(icon("chevron-down", px(14.), rgb(TEXT_DIM)));
+            .child(icon("chevron-down", px(14.), rgb(TEXT_DIM)))
+            .id("branch-label")
+            // it would cover the list
+            .when(is_explained("Current branch") && self.branch_picker.is_none(), |label| {
+                label.tooltip(|window, cx| tip(tr("Current branch"), window, cx))
+            });
         let picker: Option<Entity<BranchPicker>> = self.branch_picker.as_ref().map(|(picker, _)| picker.clone());
         let model: Entity<RepoModel> = model.clone();
         Popover::new("branches")
@@ -808,7 +816,7 @@ impl Workspace {
         let updates: [Entity<Updates>; 2] = self.updates.clone();
         let workspace: Entity<Self> = cx.entity();
         let notice: Option<String> = updates.iter().find_map(|updates| updates.read(cx).notice());
-        let tooltip: String = notice.as_ref().map_or_else(|| "Settings".to_owned(), |notice| format!("Settings: {notice}"));
+        let tooltip: String = notice.as_ref().map_or_else(|| tr("Settings").to_owned(), |notice| text!("Settings: {notice}", notice));
         div()
             .relative()
             .flex()
@@ -816,7 +824,7 @@ impl Workspace {
             .mr(px(6.))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(
-                icon_button("help", "circle-question-mark", "Help (F1)", true)
+                icon_button("help", "circle-question-mark", tr("Help (F1)"), true)
                     .on_click(|_, window, cx| HelpDialog::open(window, cx)),
             )
             .child(
@@ -882,7 +890,7 @@ impl Workspace {
                 if !event.bounds.contains(&event.event.position) { return; }
                 drops::answer(match event.drag(cx).paths().iter().any(|path| path.is_dir()) {
                     true => Answer::Open,
-                    false => Answer::Refused("Only a folder can be opened here".into()),
+                    false => Answer::Refused(tr("Only a folder can be opened here").into()),
                 });
             })
             .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
@@ -896,17 +904,17 @@ impl Workspace {
                     .flex()
                     .gap(px(8.))
                     .child(
-                        button("browse", "Open folder")
+                        button("browse", tr("Open folder"))
                             .primary()
                             .on_click(cx.listener(|this, _, window, cx| this.browse(window, cx))),
                     )
                     .child(
-                        button("clone", "Clone repository")
+                        button("clone", tr("Clone repository"))
                             .outline()
                             .on_click(cx.listener(|this, _, window, cx| this.clone_repository(window, cx))),
                     ),
             )
-            .child(div().text_color(rgb(TEXT_FAINT)).child("or drop a folder here"))
+            .child(div().text_color(rgb(TEXT_FAINT)).child(tr("or drop a folder here")))
     }
 }
 
@@ -915,14 +923,14 @@ fn ask_trust(workspace: &Entity<Workspace>, untrusted: Untrusted, window: &mut W
     let Untrusted { workdir, threats } = untrusted;
     let shown: Vec<(String, String)> =
         threats.iter().take(MAX_THREATS).map(|threat| (threat.name.clone(), threat.program.clone())).collect();
-    let prompt: Prompt = Prompt::new(format!("Do you trust “{}”?", repository_name(&workdir)), "Trust and open")
+    let prompt: Prompt = Prompt::new(text!("Do you trust “{value}”?", value = repository_name(&workdir)), tr("Trust and open"))
         .message(
-            "This repository can start programs on your computer without asking. Trust it only if you know who it comes \
-             from. Nothing has run yet.",
+            tr("This repository can start programs on your computer without asking. Trust it only if you know who it comes \
+             from. Nothing has run yet."),
         )
         .folder(workdir.clone())
         .programs(shown, threats.len().saturating_sub(MAX_THREATS))
-        .cancel("Do not open")
+        .cancel(tr("Do not open"))
         .danger();
     let workspace: Entity<Workspace> = workspace.clone();
     prompt::open(prompt, window, cx, move |_, window, cx| {
@@ -940,8 +948,8 @@ fn switch_interface(window: &mut Window, cx: &mut App) {
         appearance.interface = if is_simple { Interface::Complete } else { Interface::Simple };
     });
     let message: &str = match is_simple(cx) {
-        true => "Simple interface. Ctrl+Shift+M brings everything back.",
-        false => "Complete interface. Ctrl+Shift+M makes it simple again.",
+        true => tr("Simple interface. Ctrl+Shift+M brings everything back."),
+        false => tr("Complete interface. Ctrl+Shift+M makes it simple again."),
     };
     notify(message, false, window, cx);
 }
@@ -949,9 +957,9 @@ fn switch_interface(window: &mut Window, cx: &mut App) {
 /// When the counters were last checked against the remotes.
 fn freshness(fetched_at: Option<Instant>) -> String {
     match fetched_at.map(|at| at.elapsed().as_secs() / 60) {
-        None => "Remotes were not reached yet".to_owned(),
-        Some(0) => "Remotes checked just now".to_owned(),
-        Some(minutes) => format!("Remotes checked {minutes} min ago"),
+        None => tr("Remotes were not reached yet").to_owned(),
+        Some(0) => tr("Remotes checked just now").to_owned(),
+        Some(minutes) => text!("Remotes checked {minutes} min ago", minutes),
     }
 }
 
@@ -968,22 +976,22 @@ fn render_ways_out(
         let model: Entity<RepoModel> = model.clone();
         title_button(name, title_icon(glyph), color, is_idle, window)
             .child(Counter { key: name.into(), count, is_news: false })
-            .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
+            .tooltip(move |window, cx| tip(tooltip.clone(), window, cx))
             .when(is_idle, |button| button.on_click(move |_, window, cx| run(&model, operation, window, cx)))
     };
     let name: String = operation.map(|operation| operation.name().to_lowercase()).unwrap_or_default();
     let next: Stateful<Div> = match conflicts {
-        0 => way("Continue", "circle-play", 0, GREEN, format!("Finish the {name}"), |model, operation, _, cx| {
+        0 => way(tr("Continue"), "circle-play", 0, GREEN, text!("Finish the {name}", name), |model, operation, _, cx| {
             if let Some(operation) = operation {
                 operation::proceed(model, operation, cx);
             }
         }),
-        count => way("Resolve", "wrench", count as u32, GREEN, "Open the next file in conflict".to_owned(), |model, _, _, cx| {
+        count => way(tr("Resolve"), "wrench", count as u32, GREEN, tr("Open the next file in conflict").to_owned(), |model, _, _, cx| {
             operation::resolve(model, cx);
         }),
     };
     let abort: Option<Stateful<Div>> = operation.map(|_| {
-        way("Abort", "circle-x", 0, RED, format!("Give up the {name}"), |model, operation, window, cx| {
+        way(tr("Abort"), "circle-x", 0, RED, text!("Give up the {name}", name), |model, operation, window, cx| {
             if let Some(operation) = operation {
                 operation::ask_abort(model, operation, window, cx);
             }
@@ -1020,8 +1028,8 @@ fn title_button<G: IntoElement>(
         .text_color(rgb(color))
         .child(motion::pressing(name.into(), is_enabled, window))
         .on_click(move |_, _, _| match is_enabled {
-            true => logs::action(format_args!("Button “{name}”")),
-            false => logs::action(format_args!("Button “{name}”, greyed out")),
+            true => logs::action(format_args!("Button “{}”", english(name))),
+            false => logs::action(format_args!("Button “{}”, greyed out", english(name))),
         })
         .when(is_enabled, |button| button.hover(|style| style.bg(rgb(CONTROL_HOVER))))
         .child(glyph(rgb(color)))

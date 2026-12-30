@@ -13,6 +13,8 @@ use gpui_component::button::ButtonVariants as _;
 use gpui_component::input::{InputEvent, InputState};
 use gpui_component::{Disableable as _, WindowExt as _};
 use mx_git_viewer::git::remotes::{self, ORIGIN, Remote};
+use mx_git_viewer::language::{later, tr, tr_error};
+use mx_git_viewer::text;
 
 const LABEL_WIDTH: f32 = 70.;
 
@@ -40,7 +42,7 @@ impl RemotesDialog {
         let opened: Entity<Self> = dialog.clone();
         window.open_dialog(cx, move |view, _, _| {
             let accepted: Entity<Self> = dialog.clone();
-            view.title(div().text_size(px(14.)).font_weight(gpui::FontWeight::SEMIBOLD).child("Remotes"))
+            view.title(div().text_size(px(14.)).font_weight(gpui::FontWeight::SEMIBOLD).child(tr("Remotes")))
                 .w(px(620.))
                 .bg(rgb(RAISED))
                 // enter answers the form first
@@ -119,8 +121,8 @@ impl RemotesDialog {
         let is_taken: bool =
             old.is_none_or(|old| old.name != name) && model.snapshot.refs.remotes.iter().any(|remote| remote.name == name);
         let error: Option<String> = match remotes::check_name(&name) {
-            _ if is_taken => Some(format!("There is already a remote named {name}")),
-            Err(error) => Some(format!("{error:#}")),
+            _ if is_taken => Some(text!("There is already a remote named {name}", name)),
+            Err(error) => Some(tr_error(&format!("{error:#}"))),
             Ok(()) => None,
         };
         if let Some(error) = error {
@@ -129,7 +131,7 @@ impl RemotesDialog {
         }
         if old.is_some_and(|old| old.name == name && old.address == address) { return self.close_form(cx); }
         let is_elsewhere: bool = old.is_none_or(|old| old.address != address);
-        let label: &'static str = if old.is_some() { "Changing the remote…" } else { "Adding the remote…" };
+        let label: &'static str = if old.is_some() { tr("Changing the remote…") } else { tr("Adding the remote…") };
         let fetched: String = name.clone();
         let task: Task<bool> = self.model.update(cx, |model, cx| {
             let job = move |workdir: &std::path::Path| match &form {
@@ -159,18 +161,18 @@ impl RemotesDialog {
             .values()
             .filter(|upstream| refs.split_remote(upstream).is_some_and(|(remote, _)| remote == name))
             .count();
-        let mut message: String = "The server keeps everything. Only this repository forgets its address and its branches.".into();
+        let mut message: String = tr("The server keeps everything. Only this repository forgets its address and its branches.").into();
         match followed {
             0 => {}
-            1 => message.push_str(" One of your branches pulls from it and pushes to it: it will not anymore."),
-            _ => message.push_str(&format!(" {followed} of your branches pull from it and push to it: they will not anymore.")),
+            1 => message.push_str(tr(" One of your branches pulls from it and pushes to it: it will not anymore.")),
+            _ => message.push_str(&text!(" {followed} of your branches pull from it and push to it: they will not anymore.", followed)),
         }
         let (model, name): (Entity<RepoModel>, String) = (self.model.clone(), name.to_owned());
-        let question: Prompt = Prompt::new(format!("Remove the remote {name}?"), "Remove").message(message).danger();
+        let question: Prompt = Prompt::new(text!("Remove the remote {name}?", name), tr("Remove")).message(message).danger();
         prompt::open(question, window, cx, move |_, _, cx| {
             let name: String = name.clone();
             model.update(cx, |model, cx| {
-                model.execute("Removing the remote…", None, move |workdir| remotes::remove(workdir, &name), cx).detach();
+                model.execute(later("Removing the remote…"), None, move |workdir| remotes::remove(workdir, &name), cx).detach();
             });
         });
     }
@@ -198,13 +200,13 @@ impl RemotesDialog {
                     .child(div().truncate().child(selectable(("name", index), remote.name.clone())))
                     .child(line("address", remotes::shown(&remote.address).into_owned()))
                     .children(remote.push_address.as_ref().map(|address| {
-                        line("push-address", format!("Pushes go to {}", remotes::shown(address)))
+                        line("push-address", text!("Pushes go to {value}", value = remotes::shown(address)))
                     })),
             )
-            .child(icon_button(("edit", index), "pencil", "Edit", is_idle).on_click(cx.listener(move |this, _, window, cx| {
+            .child(icon_button(("edit", index), "pencil", tr("Edit"), is_idle).on_click(cx.listener(move |this, _, window, cx| {
                 this.open_form(Form::Edit(edited.clone()), window, cx);
             })))
-            .child(icon_button(("remove", index), "trash", "Remove", is_idle).on_click(cx.listener(move |this, _, window, cx| {
+            .child(icon_button(("remove", index), "trash", tr("Remove"), is_idle).on_click(cx.listener(move |this, _, window, cx| {
                 this.ask_remove(&removed, window, cx);
             })))
     }
@@ -224,8 +226,8 @@ impl RemotesDialog {
             .flex_col()
             .gap(px(10.))
             .p(px(10.))
-            .child(row("Name", &self.name))
-            .child(row("Address", &self.address))
+            .child(row(tr("Name"), &self.name))
+            .child(row(tr("Address"), &self.address))
             .children(self.error.clone().map(|error| div().pl(px(LABEL_WIDTH)).text_color(rgb(RED)).child(error)))
             .child(
                 div()
@@ -234,11 +236,11 @@ impl RemotesDialog {
                     .gap(px(8.))
                     .when(can_cancel, |buttons| {
                         buttons.child(
-                            button("cancel-remote", "Cancel").outline().on_click(cx.listener(|this, _, _, cx| this.close_form(cx))),
+                            button("cancel-remote", tr("Cancel")).outline().on_click(cx.listener(|this, _, _, cx| this.close_form(cx))),
                         )
                     })
                     .child(
-                        button("save-remote", if *form == Form::New { "Add" } else { "Save" })
+                        button("save-remote", if *form == Form::New { tr("Add") } else { tr("Save") })
                             .primary()
                             .disabled(!can_submit)
                             .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
@@ -264,10 +266,10 @@ impl Render for RemotesDialog {
         }
         let introduction: &str = match self.is_needed && remotes.is_empty() {
             true => {
-                "There is nowhere to push to yet. Create an empty repository on a server, such as GitHub or GitLab, and give \
-                 its address here."
+                tr("There is nowhere to push to yet. Create an empty repository on a server, such as GitHub or GitLab, and give \
+                 its address here.")
             }
-            false => "Servers that this repository fetches from and pushes to.",
+            false => tr("Servers that this repository fetches from and pushes to."),
         };
         let has_rows: bool = !rows.is_empty();
         let rows = rows.into_iter().enumerate().map(|(index, row)| {
@@ -295,7 +297,7 @@ impl Render for RemotesDialog {
             .when(form.is_none(), |dialog| {
                 dialog.child(
                     div().flex().justify_end().child(
-                        button("add-remote", "Add remote")
+                        button("add-remote", tr("Add remote"))
                             .outline()
                             .on_click(cx.listener(|this, _, window, cx| this.open_form(Form::New, window, cx))),
                     ),

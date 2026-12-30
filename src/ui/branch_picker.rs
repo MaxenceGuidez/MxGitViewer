@@ -3,7 +3,7 @@ use super::layout::is_simple;
 use super::model::{CHECKING_OUT, RepoModel};
 use super::remotes_dialog::RemotesDialog;
 use super::theme::*;
-use super::widgets::{empty_state, icon, search_field};
+use super::widgets::{empty_state, icon, hinted, search_field};
 use gpui::{
     AnyElement, App, AppContext as _, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable,
     InteractiveElement as _, IntoElement, ParentElement as _, Render, ScrollStrategy, SharedString,
@@ -14,6 +14,7 @@ use gpui_component::input::{InputEvent, InputState, MoveDown, MoveUp};
 use gpui_component::scroll::Scrollbar;
 use gpui_component::tooltip::Tooltip;
 use mx_git_viewer::git::refs::{RefKind, Refs};
+use mx_git_viewer::language::{later, tr};
 use mx_git_viewer::logs;
 use std::ops::Range;
 
@@ -47,7 +48,7 @@ impl EventEmitter<DismissEvent> for BranchPicker {}
 
 impl BranchPicker {
     pub fn new(model: Entity<RepoModel>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let search: Entity<InputState> = cx.new(|cx| InputState::new(window, cx).placeholder("Search for branches"));
+        let search: Entity<InputState> = cx.new(|cx| hinted(later("Search for branches"), window, cx));
         let subscriptions: Vec<Subscription> = vec![
             cx.subscribe_in(&search, window, |this, _, event, window, cx| match event {
                 InputEvent::Change => this.rebuild(cx),
@@ -129,8 +130,8 @@ impl BranchPicker {
             Row::Title(title) => {
                 return line().text_size(SMALL_FONT_SIZE).text_color(rgb(TEXT_FAINT)).child(title).into_any_element();
             }
-            Row::NewBranch => ("plus", TEXT_DIM, "New branch".into(), None),
-            Row::Remotes => ("server", TEXT_DIM, "Manage remotes".into(), None),
+            Row::NewBranch => ("plus", TEXT_DIM, tr("New branch").into(), None),
+            Row::Remotes => ("server", TEXT_DIM, tr("Manage remotes").into(), None),
             Row::Branch { name, is_current: true, upstream, .. } => ("tag", YELLOW, name, upstream),
             Row::Branch { name, upstream, .. } => ("git-branch", TEXT_DIM, name, upstream),
         };
@@ -159,7 +160,7 @@ fn rows(refs: &Refs, query: &str, has_remotes: bool) -> Vec<Row> {
         rows.extend(has_remotes.then_some(Row::Remotes));
     }
     let current: Option<&str> = refs.current_branch();
-    for (title, kind) in [("Local", RefKind::Local), ("Remote", RefKind::Remote)] {
+    for (title, kind) in [(tr("Local"), RefKind::Local), (tr("Remote"), RefKind::Remote)] {
         let mut branches: Vec<Row> = refs
             .of_kind(kind)
             .filter(|reference| reference.name.to_lowercase().contains(query))
@@ -205,7 +206,7 @@ impl Render for BranchPicker {
                 div()
                     .relative()
                     .h(ROW_HEIGHT * count.clamp(1, MAX_VISIBLE_ROWS) as f32)
-                    .when(count == 0, |list| list.child(empty_state("No matching branch")))
+                    .when(count == 0, |list| list.child(empty_state(tr("No matching branch"))))
                     .child(
                         uniform_list("branch-rows", count, cx.processor(Self::render_rows))
                             .size_full()

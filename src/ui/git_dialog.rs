@@ -9,6 +9,8 @@ use gpui::{
 };
 use gpui_component::WindowExt as _;
 use gpui_component::button::ButtonVariants as _;
+use mx_git_viewer::language::tr;
+use mx_git_viewer::text;
 use mx_git_viewer::logs;
 
 /// Versions of Git, for whatever finds out that it is missing.
@@ -39,12 +41,12 @@ impl GitDialog {
                 // once: the page of the versions goes on without this dialog
                 this._subscription = Subscription::new(|| {});
                 window.close_dialog(cx);
-                notify(format!("Git {version} is installed"), false, window, cx);
+                notify(text!("Git {version} is installed", version), false, window, cx);
             });
             Self { git, _subscription: subscription }
         });
         window.open_dialog(cx, move |view, _, _| {
-            view.title(div().text_size(px(14.)).font_weight(gpui::FontWeight::SEMIBOLD).child("Git is not installed"))
+            view.title(div().text_size(px(14.)).font_weight(gpui::FontWeight::SEMIBOLD).child(tr("Git is not installed")))
                 .w(px(460.))
                 .bg(rgb(RAISED))
                 .on_ok(|_, _, _| false)
@@ -63,18 +65,18 @@ impl Render for GitDialog {
             .gap(px(14.))
             .occlude()
             .child(closes_from_title_bar())
-            .child(div().text_color(rgb(TEXT_DIM)).child(
+            .child(div().text_color(rgb(TEXT_DIM)).child(tr(
                 "MxGitViewer needs it for everything it does with your repositories. It is free, and its installer asks \
                  nothing that you cannot leave as it is.",
-            ))
+            )))
             .children(state.map(|state| div().child(state)))
             .child(
                 div()
                     .flex()
                     .justify_end()
                     .gap(px(8.))
-                    .child(button("later", "Later").outline().on_click(|_, window, cx| window.close_dialog(cx)))
-                    .children(self.git.update(cx, |git, cx| git.render_install("Install Git", window, cx)).map(|button| button.primary())),
+                    .child(button("later", tr("Later")).outline().on_click(|_, window, cx| window.close_dialog(cx)))
+                    .children(self.git.update(cx, |git, cx| git.render_install(tr("Install Git"), window, cx)).map(|button| button.primary())),
             )
     }
 }

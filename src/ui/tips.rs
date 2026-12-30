@@ -1,0 +1,88 @@
+//! Tooltips of the actions. The interface keeps the words of Git, and explains them there.
+
+use super::theme::*;
+use gpui::{AnyView, App, Div, ParentElement as _, SharedString, Styled as _, Window, div, prelude::FluentBuilder as _, px, rgb};
+use gpui_component::tooltip::Tooltip;
+use mx_git_viewer::language::{english, later, tr};
+
+const MAKES_COMMIT: &str = later("Every conflict has its answer: makes the commit.");
+const GOES_BACK: &str = later("Brings your files back as they were before.");
+
+/// Title of the tooltip, and what the action does for somebody who does not know Git.
+const DESCRIPTIONS: &[(&str, &str)] = &[
+    ("Current branch", later("A branch is a line of work with its own commits. Click to go to another one, or to create one.")),
+    ("Pull the current branch", later("Brings here the commits that others sent to the server.")),
+    ("Push the current branch", later("Sends your commits to the server, for others to get them.")),
+    ("Commit", later("Saves the checked changes in the history, under your message. They stay on this computer until you push.")),
+    ("Commit and push", later("Saves the checked changes in the history, then sends them to the server.")),
+    ("Fetch every remote", later("Asks the servers for new commits, without touching your files.")),
+    ("Stash all changes", later("Puts your changes aside, and your files go back to the last commit. Pop the stash to get them back.")),
+    ("New changelist", later("A group of changes, to commit them apart from the others.")),
+    ("New branch", later("Starts another line of work from the current commit.")),
+    ("Manage remotes", later("Servers that the repository gets commits from, and sends them to.")),
+    ("Show blame", later("Tells who last changed each line, and in which commit.")),
+    ("Rollback", later("Brings files back to the last commit. Your versions go to the recycle bin.")),
+    ("Refresh (F5)", later("Reads the files of this computer again. It also runs by itself when they change.")),
+    ("Files (Alt+1)", later("Every file of the repository, the folder that Git follows.")),
+    ("Changes (Alt+0)", later("What you changed since the last commit, and where the next one is made.")),
+    ("History (Alt+9)", later("Every commit of the repository, the latest first.")),
+    ("Show hidden files", later("Files that Windows or other programs hide, such as settings whose name starts with a dot.")),
+    ("Open the next file in conflict", later("You and somebody else changed the same lines. Choose what to keep.")),
+    ("Finish the merge", later("Every conflict has its answer: makes the commit that joins both sides.")),
+    ("Finish the rebase", later("Every conflict has its answer: goes on with the next commits.")),
+    ("Finish the cherry-pick", MAKES_COMMIT),
+    ("Finish the revert", MAKES_COMMIT),
+    ("Give up the merge", GOES_BACK),
+    ("Give up the rebase", GOES_BACK),
+    ("Give up the cherry-pick", GOES_BACK),
+    ("Give up the revert", GOES_BACK),
+];
+
+fn known(title: &str) -> Option<&'static str> {
+    DESCRIPTIONS.iter().find(|(known, _)| *known == title || tr(known) == title).map(|(_, description)| tr(description))
+}
+
+/// Also finds the titles that have a value, which takes longer.
+fn description(title: &str) -> Option<&'static str> {
+    known(title).or_else(|| known(&english(title)))
+}
+
+/// Whether the tooltip says more than the name of the button. Asked each time the button is drawn.
+pub fn is_explained(title: &str) -> bool {
+    known(title).is_some()
+}
+
+pub fn tip(title: impl Into<SharedString>, window: &mut Window, cx: &mut App) -> AnyView {
+    tip_with(title, None, window, cx)
+}
+
+/// Same one, with something that changes on its last line.
+pub fn tip_with(title: impl Into<SharedString>, state: Option<String>, window: &mut Window, cx: &mut App) -> AnyView {
+    let title: SharedString = title.into();
+    let description: Option<&'static str> = description(&title);
+    if description.is_none() && state.is_none() { return Tooltip::new(title).build(window, cx); }
+    let line = |text: SharedString| -> Div { div().text_color(rgb(TEXT_DIM)).child(text) };
+    Tooltip::element(move |_, _| {
+        div()
+            .flex()
+            .flex_col()
+            .max_w(px(290.))
+            .when(description.is_some(), |tip| tip.py(px(3.)).gap(px(3.)))
+            .child(title.clone())
+            .children(description.map(|text| line(text.into())))
+            .children(state.clone().map(|text| line(text.into())))
+    })
+    .build(window, cx)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn actions_are_explained() {
+        assert!(description("Rollback").is_some());
+        assert!(description("Collapse all").is_none());
+        assert!(DESCRIPTIONS.iter().all(|(title, _)| is_explained(title)));
+    }
+}

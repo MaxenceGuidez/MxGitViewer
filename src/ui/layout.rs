@@ -4,6 +4,7 @@ use gpui::{
     App, AppContext as _, BorrowAppContext as _, Context, Div, DragMoveEvent, Global, InteractiveElement as _, IntoElement, MouseButton,
     MouseDownEvent, Pixels, Point, Render, Stateful, StatefulInteractiveElement as _, Styled as _, Window, div, px, rgb,
 };
+use mx_git_viewer::language::Language;
 use mx_git_viewer::settings::{Appearance, Interface, Layout, Zone};
 
 /// Space between two panels, which is also what moves their border.
@@ -30,6 +31,11 @@ impl SharedLayout {
 }
 
 impl Global for SharedLayout {}
+
+/// Set each time the user picks another language, for what keeps its texts.
+pub struct LanguageChanged;
+
+impl Global for LanguageChanged {}
 
 pub fn layout(cx: &App) -> &Layout {
     &cx.global::<SharedLayout>().shown
@@ -60,11 +66,18 @@ pub fn update_layout(cx: &mut App, update: impl FnOnce(&mut Layout)) {
 }
 
 pub fn update_appearance(cx: &mut App, update: impl FnOnce(&mut Appearance)) {
+    let before: Language = appearance(cx).language;
     cx.update_global::<SharedLayout, ()>(|shared, _| {
         update(&mut shared.appearance);
         *shared = SharedLayout::new(shared.chosen.clone(), shared.appearance);
     });
     motion::apply(appearance(cx).animations, cx);
+    let language: Language = appearance(cx).language;
+    if language != before {
+        language.apply();
+        cx.set_global(LanguageChanged);
+        cx.refresh_windows();
+    }
 }
 
 /// Border that can be dragged.

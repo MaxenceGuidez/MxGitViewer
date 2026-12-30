@@ -19,6 +19,8 @@ use gpui_component::menu::{ContextMenuExt as _, PopupMenuItem};
 use mx_git_viewer::git::ObjectId;
 use mx_git_viewer::git::blame::{self, Blame, Findings, Origin, Target};
 use mx_git_viewer::git::line_changes::{LineChange, line_before};
+use mx_git_viewer::language::tr;
+use mx_git_viewer::text;
 use mx_git_viewer::logs;
 use rustc_hash::FxHashMap;
 use std::ops::Range;
@@ -319,8 +321,8 @@ impl BlameColumn {
             .text_size(FONT_SIZE)
             .text_color(rgb(TEXT))
             .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(subject.clone()))
-            .child(faint(format!("{author}, {}", time::full(*time, " at "))))
-            .child(faint(format!("Commit {}. Click to show it in the history", id.to_hex_with_len(8))));
+            .child(faint(text!("{author}, {value}", author, value = time::at(*time))))
+            .child(faint(text!("Commit {value}. Click to show it in the history", value = id.to_hex_with_len(8))));
         let card = anchored().position(place + point(px(14.), px(18.))).snap_to_window_with_margin(px(8.)).child(card);
         Some(deferred(card).with_priority(1).into_any_element())
     }
@@ -363,13 +365,13 @@ impl Render for BlameColumn {
                 let model: Entity<RepoModel> = column.read(cx).model.clone();
                 menu.when_some(origin, |menu, origin| {
                     let id: ObjectId = origin.id;
-                    menu.item(PopupMenuItem::new("Show commit").on_choose(move |_, _, cx| {
+                    menu.item(PopupMenuItem::new(tr("Show commit")).on_choose(move |_, _, cx| {
                         model.update(cx, |model, cx| model.reveal_past_filters(id, cx));
                     }))
-                    .item(PopupMenuItem::new("Copy full hash").on_choose(move |_, window, cx| copy(id.to_string(), "Full hash", window, cx)))
+                    .item(PopupMenuItem::new(tr("Copy full hash")).on_choose(move |_, window, cx| copy(id.to_string(), tr("Full hash"), window, cx)))
                     .separator()
                 })
-                .item(PopupMenuItem::new("Hide blame").on_choose(move |_, _, cx| {
+                .item(PopupMenuItem::new(tr("Hide blame")).on_choose(move |_, _, cx| {
                     closed.update(cx, |_, cx| cx.emit(BlameEvent::Closed));
                 }))
             })

@@ -1,7 +1,7 @@
-//! First question of the application: which interface to start with.
+//! First question of the application: which language and which interface to start with.
 
 use super::layout::update_appearance;
-use super::settings_dialog::{choice, hint};
+use super::settings_dialog::{choice, hint, language_menu, promise};
 use super::theme::*;
 use super::widgets::{button, closes_from_title_bar};
 use gpui::{
@@ -10,6 +10,7 @@ use gpui::{
 };
 use gpui_component::button::ButtonVariants as _;
 use gpui_component::{Disableable as _, WindowExt as _};
+use mx_git_viewer::language::tr;
 use mx_git_viewer::logs;
 use mx_git_viewer::settings::Interface;
 
@@ -29,7 +30,8 @@ impl WelcomeDialog {
         let dialog: Entity<Self> = cx.new(|_| Self { interface: None, on_done: Some(Box::new(on_done)) });
         window.open_dialog(cx, move |view, _, _| {
             let closed: Entity<Self> = dialog.clone();
-            view.title(div().text_size(px(16.)).font_weight(gpui::FontWeight::SEMIBOLD).child("Welcome to MxGitViewer"))
+            // drawn again with the window, once the language is another one
+            view.title(div().text_size(px(16.)).font_weight(gpui::FontWeight::SEMIBOLD).child(tr("Welcome to MxGitViewer")))
                 .w(px(546.))
                 .bg(rgb(RAISED))
                 .on_ok(|_, _, _| false)
@@ -54,10 +56,10 @@ impl WelcomeDialog {
 
 impl Render for WelcomeDialog {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let card = |label: &'static str, interface: Interface, text: &'static str| {
+        let card = |label: &'static str, interface: Interface| {
             let view: Entity<Self> = cx.entity();
             choice(label, self.interface == Some(interface), move |cx| view.update(cx, |this, cx| this.pick(interface, cx)))
-                .child(hint(text))
+                .child(hint(promise(interface)))
         };
         div()
             .flex()
@@ -66,13 +68,15 @@ impl Render for WelcomeDialog {
             .gap(px(14.))
             .occlude()
             .child(closes_from_title_bar())
-            .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child("Which interface do you want?"))
+            .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(tr("Language")))
+            .child(div().flex().child(language_menu()))
+            .child(div().pt(px(6.)).font_weight(gpui::FontWeight::SEMIBOLD).child(tr("Which interface do you want?")))
             .child(
                 div()
                     .flex()
                     .gap(px(14.))
-                    .child(card("Simple", Interface::Simple, "What you need to share your work: commit, pull and push. Nothing to learn first."))
-                    .child(card("Complete", Interface::Complete, "Every tool of Git: history, branches, changelists, stashes, tags…")),
+                    .child(card(tr("Simple"), Interface::Simple))
+                    .child(card(tr("Complete"), Interface::Complete)),
             )
             .child(
                 div()
@@ -80,9 +84,9 @@ impl Render for WelcomeDialog {
                     .items_center()
                     .justify_between()
                     .gap(px(14.))
-                    .child(div().text_color(rgb(TEXT_DIM)).child("You can change it at any time in the settings."))
+                    .child(div().text_color(rgb(TEXT_DIM)).child(tr("You can change this at any time in the settings.")))
                     .child(
-                        button("start", "Start")
+                        button("start", tr("Start"))
                             .primary()
                             .disabled(self.interface.is_none())
                             .on_click(cx.listener(|this, _, window, cx| {

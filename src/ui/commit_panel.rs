@@ -2,15 +2,16 @@ use super::details_panel::{count_label, secondary_label};
 use super::inclusion::Inclusion;
 use super::drops;
 use super::file_picker::{Entry, FilePicker, Files};
-use super::git_dialog::{GitDialog, is_git_missing};
 use super::layout::{self, Divider, DraggedDivider, GAP, Resize, SharedLayout, appearance, is_simple, layout, update_layout};
 use super::model::{Document, ModelEvent, RepoModel};
 use super::motion::{Asker, Cue, Motion, STASH, Slide, Unfold, beating, tucked};
 use super::operation::{self, HAS_CONFLICTS};
 use super::prompt::{self, Prompt};
+use super::git_dialog::{GitDialog, is_git_missing};
 use super::theme::*;
 use super::tree::{Node, TreeRow, flat_rows, tree_rows};
 use super::widgets::{
+    hinted_text,
     DraggedLabel, MenuEntry as _, button, checkbox, clicks, dragged_label, drawn_button, empty_state, file_label, icon, icon_button, panel_header,
     path_icon, path_menus, refresh_button, selected_row, separator, toggle_button, toolbar, TextButton,
 };
@@ -32,6 +33,8 @@ use mx_git_viewer::git::command::{self, CommitRequest};
 use mx_git_viewer::git::diff::DiffSource;
 use mx_git_viewer::git::ignore::ignore;
 use mx_git_viewer::git::status::{ChangeKind, FileChange, Operation, split_path};
+use mx_git_viewer::language::{later, tr};
+use mx_git_viewer::text;
 use mx_git_viewer::logs;
 use mx_git_viewer::settings::{ConflictView, Panel, Zone};
 use rustc_hash::FxHashSet;
@@ -40,11 +43,11 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 /// Why entries and buttons are greyed out.
-pub const NO_NEW_FILE: &str = "There is no new file";
-pub const NOTHING_TO_ROLL_BACK: &str = "There is nothing to roll back";
+pub const NO_NEW_FILE: &str = later("There is no new file");
+pub const NOTHING_TO_ROLL_BACK: &str = later("There is nothing to roll back");
 
 const FORM_MIN_HEIGHT: f32 = 120.;
-const STASHING: &str = "Stashing…";
+const STASHING: &str = later("Stashing…");
 
 #[derive(Clone, Debug)]
 enum Row {
@@ -94,7 +97,7 @@ pub struct CommitPanel {
 
 impl CommitPanel {
     pub fn new(model: Entity<RepoModel>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let message: Entity<TextareaState> = cx.new(|cx| TextareaState::new(window, cx).placeholder("Commit message"));
+        let message: Entity<TextareaState> = cx.new(|cx| hinted_text(later("Commit message"), window, cx));
         let subscriptions: Vec<Subscription> = vec![
             cx.subscribe(&model, |this, _, event, cx| {
                 match event {
@@ -253,9 +256,9 @@ impl CommitPanel {
             }
             command::commit(workdir, &request)
         };
-        let success: String = format!("Committed {}", count_label(count));
+        let success: String = text!("Committed {value}", value = count_label(count));
         let asker: Option<Asker> = Asker::last();
-        let task = self.model.update(cx, |model, cx| model.execute("Committing…", Some(success.into()), job, cx));
+        let task = self.model.update(cx, |model, cx| model.execute(later("Committing…"), Some(success.into()), job, cx));
         self.committing = Some(then_push);
         cx.spawn_in(window, async move |this, cx| {
             let is_done: bool = task.await;
@@ -303,7 +306,7 @@ impl CommitPanel {
 
     fn add(&self, paths: Vec<String>, cx: &mut Context<Self>) -> Task<bool> {
         let job = move |workdir: &Path| command::run_on_paths(workdir, &["add"], &paths);
-        self.model.update(cx, |model, cx| model.execute("Adding…", None, job, cx))
+        self.model.update(cx, |model, cx| model.execute(later("Adding…"), None, job, cx))
     }
 
     fn section_changes(&self, list: Option<usize>, cx: &App) -> Vec<FileChange> {
@@ -432,15 +435,15 @@ impl CommitPanel {
         let model: Entity<RepoModel> = self.model.clone();
         let entries: Vec<Entry> = tracked(&model.read(cx).status.changes).map(Entry::from).collect();
         if entries.is_empty() { return; }
-        FilePicker::new(Files::Listed(entries), "Rollback")
-            .message("The selected files go back to the last commit. Your versions go to the recycle bin, and new files stay.")
+        FilePicker::new(Files::Listed(entries), tr("Rollback"))
+            .message(tr("The selected files go back to the last commit. Your versions go to the recycle bin, and new files stay."))
             .selected(selected.into_iter().map(|change| change.path).collect())
             .danger()
-            .open("Rollback changes", window, cx, move |selection, _, cx| {
+            .open(tr("Rollback changes"), window, cx, move |selection, _, cx| {
                 model.update(cx, |model, cx| {
                     let changes: Vec<FileChange> =
                         selection.files.iter().filter_map(|path| model.change_of(path)).cloned().collect();
-                    model.execute("Rolling back…", None, move |workdir| roll_back(workdir, &changes), cx).detach();
+                    model.execute(later("Rolling back…"), None, move |workdir| roll_back(workdir, &changes), cx).detach();
                 });
             });
     }
@@ -462,8 +465,8 @@ impl CommitPanel {
             .collect();
         let panel: Entity<Self> = cx.entity();
         let id: String = list.id.clone();
-        FilePicker::new(Files::Listed(entries), "Move").open(
-            format!("Move files to {}", list.name),
+        FilePicker::new(Files::Listed(entries), tr("Move")).open(
+            text!("Move files to {value}", value = list.name),
             window,
             cx,
             move |selection, _, cx| panel.update(cx, |panel, cx| panel.move_to(&selection.files, &id, cx)),
@@ -472,9 +475,9 @@ impl CommitPanel {
 
     fn stash(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let model: Entity<RepoModel> = self.model.clone();
-        let prompt: Prompt = Prompt::new("Stash all changes", "Stash")
-            .message("Every change, unversioned files included, moves to a stash. Find it in the branches panel.")
-            .input("Message (optional)", "")
+        let prompt: Prompt = Prompt::new(tr("Stash all changes"), tr("Stash"))
+            .message(tr("Every change, unversioned files included, moves to a stash. Find it in the branches panel."))
+            .input(tr("Message (optional)"), "")
             .allow_empty();
         prompt::open(prompt, window, cx, move |message, _, cx| {
             let mut args: Vec<&str> = vec!["stash", "push", "--include-untracked"];
@@ -487,7 +490,7 @@ impl CommitPanel {
 
     fn new_changelist(&mut self, moved: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
         let panel: Entity<Self> = cx.entity();
-        prompt::open(Prompt::new("New changelist", "Create").input("Name", ""), window, cx, move |name, _, cx| {
+        prompt::open(Prompt::new(tr("New changelist"), tr("Create")).input(tr("Name"), ""), window, cx, move |name, _, cx| {
             let edit: Edit = changelists::create(&name);
             let id: String = match &edit {
                 Edit::Create { id, .. } => id.clone(),
@@ -504,7 +507,11 @@ impl CommitPanel {
         let model: &RepoModel = self.model.read(cx);
         let changelist: Option<&Changelist> = list.and_then(|list| model.changelists.lists.get(list));
         let key: String = section_key(changelist);
-        let name: String = changelist.map_or_else(|| "Unversioned files".to_owned(), |list| list.name.clone());
+        let name: String = changelist.map_or_else(|| tr("Unversioned files").to_owned(), |list| match list.name.as_str() {
+            // the one that JetBrains creates, which nobody named
+            "Changes" => tr("Changes").to_owned(),
+            name => name.to_owned(),
+        });
         let label: String = name.clone();
         let is_active: bool = changelist.is_some_and(|list| list.is_active);
         let is_open: bool = !self.collapsed.contains(&key);
@@ -682,12 +689,12 @@ impl CommitPanel {
         let text: String = match model.changelists.source {
             Source::Own => return None,
             Source::Linked => {
-                let ide: &str = model.changelists.live.as_ref().map_or("your IDE", |live| &live.ide);
-                return Some((format!("Changelists and checked files are live with {ide}"), GREEN));
+                let ide: &str = model.changelists.live.as_ref().map_or(tr("your IDE"), |live| &live.ide);
+                return Some((text!("Changelists and checked files are live with {ide}", ide), GREEN));
             }
-            Source::IdeOpen if is_waiting => "Changelist edits will reach your JetBrains IDE once it closes this project".into(),
-            Source::IdeOpen => "Changelists follow your open JetBrains IDE".into(),
-            _ => "Changelists are shared with your JetBrains IDE".into(),
+            Source::IdeOpen if is_waiting => tr("Changelist edits will reach your JetBrains IDE once it closes this project").into(),
+            Source::IdeOpen => tr("Changelists follow your open JetBrains IDE").into(),
+            _ => tr("Changelists are shared with your JetBrains IDE").into(),
         };
         Some((text, if is_waiting { YELLOW } else { TEXT_FAINT }))
     }
@@ -697,14 +704,14 @@ impl CommitPanel {
         let has_tracked: bool = tracked(&model.status.changes).next().is_some();
         let is_clean: bool = model.has_status && model.status.changes.is_empty();
         let stash_refusal: Option<&'static str> =
-            model.in_progress().or(is_clean.then_some("There is nothing to stash"));
+            model.in_progress().or(is_clean.then_some(tr("There is nothing to stash")));
         let bar: Div = toolbar()
             .child(refresh_button("refresh-changes", &self.motion, &self.model))
-            .child(icon_button("rollback", "undo-2", if has_tracked { "Rollback" } else { NOTHING_TO_ROLL_BACK }, has_tracked).on_click(cx.listener(
+            .child(icon_button("rollback", "undo-2", if has_tracked { tr("Rollback") } else { tr(NOTHING_TO_ROLL_BACK) }, has_tracked).on_click(cx.listener(
                 |this, _, window, cx| this.rollback(this.selected_changes(cx), window, cx),
             )));
         if is_simple(cx) { return bar; }
-        let stash_name: &str = stash_refusal.unwrap_or("Stash all changes");
+        let stash_name: &str = stash_refusal.unwrap_or(tr("Stash all changes"));
         let stash: Stateful<Div> = match self.stashing.is_on() {
             true => drawn_button("stash", self.stashing.draw(&STASH, px(15.), rgb(TEXT)), stash_name, false),
             false => icon_button("stash", "archive", stash_name, stash_refusal.is_none()),
@@ -716,17 +723,17 @@ impl CommitPanel {
                 }),
         )
         .child(
-            icon_button("new-changelist", "list-plus", "New changelist", true)
+            icon_button("new-changelist", "list-plus", tr("New changelist"), true)
                 .on_click(cx.listener(|this, _, window, cx| this.new_changelist(Vec::new(), window, cx))),
         )
         .child(separator())
-        .child(toggle_button("group-changes", "folder-tree", "Group by directory", !self.was_flat).on_click(
+        .child(toggle_button("group-changes", "folder-tree", tr("Group by directory"), !self.was_flat).on_click(
             |_, _, cx| update_layout(cx, |layout| layout.is_changes_flat = !layout.is_changes_flat),
         ))
         .children(tucked(self.folding.toward(!self.was_flat, window, cx), [
-            icon_button("expand-changes", "chevrons-up-down", "Expand all", true)
+            icon_button("expand-changes", "chevrons-up-down", tr("Expand all"), true)
                 .on_click(cx.listener(|this, _, _, cx| this.toggle_directories(true, cx))),
-            icon_button("collapse-changes", "chevrons-down-up", "Collapse all", true)
+            icon_button("collapse-changes", "chevrons-down-up", tr("Collapse all"), true)
                 .on_click(cx.listener(|this, _, _, cx| this.toggle_directories(false, cx))),
         ]))
         .children(self.link(cx).map(|(text, color)| {
@@ -747,15 +754,15 @@ impl CommitPanel {
         let name: &str = operation.name();
         let has_conflicts: bool = operation::has_conflicts(&self.model.read(cx).status);
         let text: String = if has_conflicts {
-            format!("{name} conflicts")
+            text!("{name} conflicts", name)
         } else {
-            format!("{name} in progress")
+            text!("{name} in progress", name)
         };
         let main: TextButton = match has_conflicts {
-            true => button("resolve", "Resolve")
+            true => button("resolve", tr("Resolve"))
                 .outline()
                 .on_click(cx.listener(|this, _, _, cx| operation::resolve(&this.model, cx))),
-            false => button("continue", "Continue")
+            false => button("continue", tr("Continue"))
                 .outline()
                 .on_click(cx.listener(move |this, _, _, cx| operation::proceed(&this.model, operation, cx))),
         };
@@ -773,7 +780,7 @@ impl CommitPanel {
             })
             .child(div().flex_1().min_w_0().truncate().child(text))
             .child(main)
-            .child(button("abort", "Abort").outline().on_click(
+            .child(button("abort", tr("Abort")).outline().on_click(
                 cx.listener(move |this, _, window, cx| operation::ask_abort(&this.model, operation, window, cx)),
             ))
     }
@@ -807,17 +814,17 @@ fn section_key(list: Option<&Changelist>) -> String {
 
 /// Asks before every local modification is lost.
 pub fn ask_roll_back_all(model: &Entity<RepoModel>, window: &mut Window, cx: &mut App) {
-    let prompt: Prompt = Prompt::new("Roll back every change?", "Rollback")
+    let prompt: Prompt = Prompt::new(tr("Roll back every change?"), tr("Rollback"))
         .message(
-            "All files go back to the last commit. Your versions go to the recycle bin, and new files are kept as \
-             unversioned.",
+            tr("All files go back to the last commit. Your versions go to the recycle bin, and new files are kept as \
+             unversioned."),
         )
         .danger();
     let model: Entity<RepoModel> = model.clone();
     prompt::open(prompt, window, cx, move |_, _, cx| {
         model.update(cx, |model, cx| {
             let changes: Vec<FileChange> = tracked(&model.status.changes).cloned().collect();
-            model.execute("Rolling back…", None, move |workdir| roll_back(workdir, &changes), cx).detach();
+            model.execute(later("Rolling back…"), None, move |workdir| roll_back(workdir, &changes), cx).detach();
         });
     });
 }
@@ -828,11 +835,11 @@ pub fn ask_delete_new(model: &Entity<RepoModel>, window: &mut Window, cx: &mut A
     if entries.is_empty() { return; }
     let paths: Vec<String> = entries.iter().map(|entry| entry.path.clone()).collect();
     let model: Entity<RepoModel> = model.clone();
-    FilePicker::new(Files::Listed(entries), "Delete")
-        .message("The selected files go to the recycle bin. They are in no commit: Git cannot bring them back.")
+    FilePicker::new(Files::Listed(entries), tr("Delete"))
+        .message(tr("The selected files go to the recycle bin. They are in no commit: Git cannot bring them back."))
         .selected(paths)
         .danger()
-        .open("Delete new files", window, cx, move |selection, _, cx| {
+        .open(tr("Delete new files"), window, cx, move |selection, _, cx| {
             model.update(cx, |model, cx| {
                 // one can have been added to Git meanwhile
                 let selected: FxHashSet<&String> = selection.files.iter().collect();
@@ -847,11 +854,11 @@ pub fn ask_delete_new(model: &Entity<RepoModel>, window: &mut Window, cx: &mut A
 
 fn ask_delete_files(model: &Entity<RepoModel>, paths: &[String], window: &mut Window, cx: &mut App) {
     let (title, message): (String, &str) = match paths {
-        [path] => (format!("Delete {}?", split_path(path).1), "This file goes to the recycle bin."),
-        _ => (format!("Delete {}?", count_label(paths.len())), "These files go to the recycle bin."),
+        [path] => (text!("Delete {value}?", value = split_path(path).1), tr("This file goes to the recycle bin.")),
+        _ => (text!("Delete {value}?", value = count_label(paths.len())), tr("These files go to the recycle bin.")),
     };
     let (model, paths): (Entity<RepoModel>, Vec<String>) = (model.clone(), paths.to_vec());
-    prompt::open(Prompt::new(title, "Delete").message(message).danger(), window, cx, move |_, _, cx| {
+    prompt::open(Prompt::new(title, tr("Delete")).message(message).danger(), window, cx, move |_, _, cx| {
         model.update(cx, |model, cx| model.delete_files(paths.clone(), cx));
     });
 }
@@ -875,7 +882,7 @@ pub fn keep_copies(workdir: &Path, changes: &[FileChange]) -> Result<()> {
         // the bin wants the separators of Windows, and a link or a repository inside of this one has nothing to keep
         .filter_map(|path| Some(path.components().collect()).filter(|path: &PathBuf| is_plain_file(path)))
         .collect();
-    shell::recycle(&files).context("Your versions could not be kept in the recycle bin: nothing was rolled back")
+    shell::recycle(&files).context(later("Your versions could not be kept in the recycle bin: nothing was rolled back"))
 }
 
 fn is_plain_file(path: &Path) -> bool {
@@ -904,24 +911,23 @@ fn add_to_ignore(model: &Entity<RepoModel>, changes: &[FileChange], window: &mut
         move |cx: &mut App| {
             let (paths, unfollowed): (Vec<String>, Vec<String>) = (paths.clone(), unfollowed.clone());
             model.update(cx, |model, cx| {
-                model.execute("Ignoring…", None, move |workdir| ignore(workdir, &paths, &unfollowed), cx).detach();
+                model.execute(later("Ignoring…"), None, move |workdir| ignore(workdir, &paths, &unfollowed), cx).detach();
             });
         }
     };
     let committed: Vec<&FileChange> = tracked(changes).filter(|change| change.kind != ChangeKind::Added).collect();
     let (name, stays, them): (String, &str, &str) = match committed.as_slice() {
         [] => return ignoring(model, followed)(cx),
-        [change] => (change.file_name().to_owned(), "It stays", "it"),
-        _ => (count_label(committed.len()), "They stay", "them"),
+        [change] => (change.file_name().to_owned(), tr("It stays"), tr("it")),
+        _ => (count_label(committed.len()), tr("They stay"), tr("them")),
     };
     let stop = ignoring(model, followed);
     let only_edit = ignoring(model, Vec::new());
-    let prompt: Prompt = Prompt::new(format!("Stop versioning {name}?"), "Stop versioning")
-        .message(format!(
+    let prompt: Prompt = Prompt::new(text!("Stop versioning {name}?", name), tr("Stop versioning"))
+        .message(text!(
             "Git only ignores what is not versioned. {stays} on your disk, but the next commit removes {them} from the \
-             repository, and from the disk of everyone who pulls that commit.",
-        ))
-        .alternative("Only edit .gitignore", move |_, _, cx| only_edit(cx));
+             repository, and from the disk of everyone who pulls that commit.", stays, them))
+        .alternative(tr("Only edit .gitignore"), move |_, _, cx| only_edit(cx));
     prompt::open(prompt, window, cx, move |_, _, cx| stop(cx));
 }
 
@@ -932,14 +938,14 @@ fn files_menu(
     cx: &mut Context<PopupMenu>,
 ) -> PopupMenu {
     let changes: Vec<FileChange> = panel.read(cx).selected_changes(cx);
-    let Some(first) = changes.first().cloned() else { return menu.label("Select a file") };
+    let Some(first) = changes.first().cloned() else { return menu.label(tr("Select a file")) };
     let model: Entity<RepoModel> = panel.read(cx).model.clone();
     let paths: Vec<String> = changes.iter().map(|change| change.path.clone()).collect();
 
     let show: PopupMenuItem = {
         let panel: Entity<CommitPanel> = panel.clone();
         let is_merged: bool = first.kind == ChangeKind::Conflicted && appearance(cx).conflicts == ConflictView::Panes;
-        PopupMenuItem::new(if is_merged { "Resolve conflicts" } else { "Show diff" }).on_choose(move |_, _, cx| {
+        PopupMenuItem::new(if is_merged { tr("Resolve conflicts") } else { tr("Show diff") }).on_choose(move |_, _, cx| {
             let change: FileChange = first.clone();
             panel.update(cx, |panel, cx| panel.show_diff(change, cx));
         })
@@ -959,29 +965,29 @@ fn files_menu(
         };
         let mark: PopupMenuItem = {
             let (model, conflicts): (Entity<RepoModel>, Vec<String>) = (model.clone(), conflicts.clone());
-            PopupMenuItem::new("Mark as resolved").on_choose(move |_, _, cx| {
+            PopupMenuItem::new(tr("Mark as resolved")).on_choose(move |_, _, cx| {
                 let paths: Vec<String> = conflicts.clone();
                 let job = move |workdir: &Path| command::run_on_paths(workdir, &["add", "--all"], &paths);
-                model.update(cx, |model, cx| model.execute("Resolving…", None, job, cx).detach());
+                model.update(cx, |model, cx| model.execute(later("Resolving…"), None, job, cx).detach());
             })
         };
         menu = menu
             .separator()
-            .item(accept("Accept yours", true))
-            .item(accept("Accept theirs", false))
+            .item(accept(tr("Accept yours"), true))
+            .item(accept(tr("Accept theirs"), false))
             .item(mark)
             .separator();
     }
     if new_files(&changes).count() == changes.len() {
         let (model, paths): (Entity<RepoModel>, Vec<String>) = (model.clone(), paths.clone());
         menu = menu
-            .item(PopupMenuItem::new("Delete").on_choose(move |_, window, cx| ask_delete_files(&model, &paths, window, cx)));
+            .item(PopupMenuItem::new(tr("Delete")).on_choose(move |_, window, cx| ask_delete_files(&model, &paths, window, cx)));
     }
     menu = changes_actions(menu, panel, changes.clone(), None, window, cx);
     if conflicts.is_empty() && !is_simple(cx) {
         let model: Entity<RepoModel> = model.clone();
         menu = menu.item(
-            PopupMenuItem::new("Add to .gitignore")
+            PopupMenuItem::new(tr("Add to .gitignore"))
                 .on_choose(move |_, window, cx| add_to_ignore(&model, &changes, window, cx)),
         );
     }
@@ -1014,12 +1020,12 @@ fn changes_actions(
     let rolling_back: Entity<CommitPanel> = panel.clone();
     let panel: Entity<CommitPanel> = panel.clone();
     let menu: PopupMenu = menu.when(has_tracked, |menu| {
-        menu.item(PopupMenuItem::new("Rollback").on_choose(move |_, window, cx| {
+        menu.item(PopupMenuItem::new(tr("Rollback")).on_choose(move |_, window, cx| {
             rolling_back.update(cx, |panel, cx| panel.rollback(changes.clone(), window, cx));
         }))
     });
     if is_simple(cx) { return menu; }
-    menu.submenu("Move to another changelist…", window, cx, move |menu, _, _| {
+    menu.submenu(tr("Move to another changelist…"), window, cx, move |menu, _, _| {
         let menu: PopupMenu = lists.iter().fold(menu, |menu, list| {
             let panel: Entity<CommitPanel> = panel.clone();
             let paths: Vec<String> = paths.clone();
@@ -1030,7 +1036,7 @@ fn changes_actions(
         });
         let panel: Entity<CommitPanel> = panel.clone();
         let paths: Vec<String> = paths.clone();
-        menu.when(!lists.is_empty(), PopupMenu::separator).item(PopupMenuItem::new("New changelist").on_choose(
+        menu.when(!lists.is_empty(), PopupMenu::separator).item(PopupMenuItem::new(tr("New changelist")).on_choose(
             move |_, window, cx| {
                 let paths: Vec<String> = paths.clone();
                 panel.update(cx, |panel, cx| panel.new_changelist(paths, window, cx));
@@ -1042,7 +1048,7 @@ fn changes_actions(
 fn background_menu(menu: PopupMenu, panel: &Entity<CommitPanel>, cx: &App) -> PopupMenu {
     if is_simple(cx) { return menu; }
     let panel: Entity<CommitPanel> = panel.clone();
-    menu.item(PopupMenuItem::new("New changelist").on_choose(move |_, window, cx| {
+    menu.item(PopupMenuItem::new(tr("New changelist")).on_choose(move |_, window, cx| {
         panel.update(cx, |panel, cx| panel.new_changelist(Vec::new(), window, cx));
     }))
 }
@@ -1060,7 +1066,7 @@ fn section_menu(
     let Some(changelist) = list.and_then(|list| lists.get(list)).cloned() else {
         let has_new: bool = new_files(&changes).next().is_some();
         let menu: PopupMenu = menu.item(
-            PopupMenuItem::new("Delete new files")
+            PopupMenuItem::new(tr("Delete new files"))
                 .on_choose(move |_, window, cx| ask_delete_new(&model, window, cx))
                 .unless((!has_new).then_some(NO_NEW_FILE)),
         );
@@ -1078,10 +1084,10 @@ fn section_menu(
     let rename: PopupMenuItem = {
         let model: Entity<RepoModel> = model.clone();
         let list: Changelist = changelist.clone();
-        PopupMenuItem::new("Rename").on_choose(move |_, window, cx| {
+        PopupMenuItem::new(tr("Rename")).on_choose(move |_, window, cx| {
             let model: Entity<RepoModel> = model.clone();
             let id: String = list.id.clone();
-            let prompt: Prompt = Prompt::new("Rename changelist", "Rename").input("Name", list.name.clone());
+            let prompt: Prompt = Prompt::new(tr("Rename changelist"), tr("Rename")).input(tr("Name"), list.name.clone());
             prompt::open(prompt, window, cx, move |name, _, cx| {
                 let edit: Edit = Edit::Rename { id: id.clone(), name };
                 model.update(cx, |model, cx| model.edit_changelists(&[edit], cx));
@@ -1095,16 +1101,16 @@ fn section_menu(
     let menu: PopupMenu = menu
         .item(rename)
         .when(!changelist.is_active, |menu| {
-            menu.item(edit("Set active changelist", Edit::Activate { id: id.clone() }))
+            menu.item(edit(tr("Set active changelist"), Edit::Activate { id: id.clone() }))
         })
-        .item(PopupMenuItem::new("Move files here")
+        .item(PopupMenuItem::new(tr("Move files here"))
             .on_choose(move |_, window, cx| {
                 gathering.update(cx, |panel, cx| panel.gather(&gathered, window, cx));
             })
-            .unless(is_all_there.then_some("Every file is already there")))
+            .unless(is_all_there.then_some(tr("Every file is already there"))))
         .when(has_changes, PopupMenu::separator);
     changes_actions(menu, panel, changes, Some(&changelist.id), window, cx)
-        .when(!is_only, |menu| menu.separator().item(edit("Delete, move files to active", Edit::Delete { id })))
+        .when(!is_only, |menu| menu.separator().item(edit(tr("Delete, move files to active"), Edit::Delete { id })))
 }
 
 impl Render for CommitPanel {
@@ -1118,10 +1124,10 @@ impl Render for CommitPanel {
         let has_message: bool = !self.message.read(cx).value().trim().is_empty();
         let has_conflicts: bool = operation::has_conflicts(&model.status);
         let refusal: Option<&'static str> = match () {
-            () if is_busy => Some("Wait for the end of what is running"),
-            () if has_conflicts => Some(HAS_CONFLICTS),
-            () if included == 0 => Some("Check one file at least"),
-            () if !has_message => Some("Write a message first"),
+            () if is_busy => Some(tr("Wait for the end of what is running")),
+            () if has_conflicts => Some(tr(HAS_CONFLICTS)),
+            () if included == 0 => Some(tr("Check one file at least")),
+            () if !has_message => Some(tr("Write a message first")),
             () => None,
         };
         let committing = |id: &'static str, label: &'static str| {
@@ -1153,13 +1159,13 @@ impl Render for CommitPanel {
                             .track_scroll(&self.scroll),
                     )
                     .when(is_clean, |list| {
-                        list.child(div().absolute().inset_0().child(empty_state("No local changes")))
+                        list.child(div().absolute().inset_0().child(empty_state(tr("No local changes"))))
                     })
                     .when(is_unreadable, |list| {
-                        let install: TextButton = button("install-git", "Install Git").outline();
+                        let install: TextButton = button("install-git", tr("Install Git")).outline();
                         list.child(
                             div().absolute().inset_0().child(
-                                empty_state("Your changes cannot be read without Git")
+                                empty_state(tr("Your changes cannot be read without Git"))
                                     .flex_col()
                                     .gap(px(12.))
                                     .child(install.on_click(|_, window, cx| GitDialog::open(window, cx))),
@@ -1213,12 +1219,12 @@ impl Render for CommitPanel {
                     .items_center()
                     .gap(px(8.))
                     .child(
-                        committing("commit", "Commit")
+                        committing("commit", tr("Commit"))
                             .primary()
                             .on_click(cx.listener(|this, _, window, cx| this.commit(false, window, cx))),
                     )
                     .child(
-                        committing("commit-push", "Commit and push")
+                        committing("commit-push", tr("Commit and push"))
                             .outline()
                             .on_click(cx.listener(|this, _, window, cx| this.commit(true, window, cx))),
                     )
@@ -1245,7 +1251,7 @@ impl Render for CommitPanel {
                     resize.follow(event, cx);
                 }
             }));
-        body.child(panel_header("Changes")).child(
+        body.child(panel_header(tr("Changes"))).child(
             div()
                 .relative()
                 .flex()

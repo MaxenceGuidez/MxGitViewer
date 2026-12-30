@@ -8,13 +8,15 @@ use gpui::{
 };
 use gpui_component::WindowExt as _;
 use gpui_component::input::InputState;
+use mx_git_viewer::language::{english, tr};
 use mx_git_viewer::logs;
 
+/// `title` stays in English here: the dialog translates it each time, since the language can change while it is open.
 pub fn open<View: Render>(title: &'static str, view: Entity<View>, window: &mut Window, cx: &mut App) {
-    logs::action(format_args!("Open “{title}”"));
+    logs::action(format_args!("Open “{}”", title));
     window.open_dialog(cx, move |dialog, _, _| {
         dialog
-            .title(div().text_size(px(14.)).font_weight(gpui::FontWeight::SEMIBOLD).child(title))
+            .title(div().text_size(px(14.)).font_weight(gpui::FontWeight::SEMIBOLD).child(tr(title)))
             .w(px(980.))
             .margin_top(px(70.))
             .bg(rgb(RAISED))
@@ -28,7 +30,7 @@ pub fn open<View: Render>(title: &'static str, view: Entity<View>, window: &mut 
 pub fn entry(name: &'static str, glyph: &str, is_shown: bool) -> Stateful<Div> {
     div()
         .id(name)
-        .on_click(move |_, _, _| logs::action(format_args!("Page “{name}”")))
+        .on_click(move |_, _, _| logs::action(format_args!("Page “{}”", english(name))))
         .flex()
         .flex_none()
         .items_center()

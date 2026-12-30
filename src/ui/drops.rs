@@ -16,11 +16,13 @@ use gpui::{App, Task, Window};
 use mx_git_viewer::filesystem;
 use mx_git_viewer::git::contents;
 use mx_git_viewer::git::diff::DiffSource;
+use mx_git_viewer::language::{later, tr, tr_error};
+use mx_git_viewer::text;
 use mx_git_viewer::settings::Settings;
 use std::cell::RefCell;
 use std::path::{Component, Path, PathBuf};
 
-const NOWHERE: &str = "Drop files on the list of files to add them, or in the viewer to open them";
+const NOWHERE: &str = later("Drop files on the list of files to add them, or in the viewer to open them");
 
 /// What a drop would do where the mouse is.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -73,7 +75,7 @@ pub fn is_move(paths: &[PathBuf], folder: &Path) -> bool {
 pub fn answer_of(folder: &Path, name: String, paths: &[PathBuf]) -> Answer {
     let is_move: bool = is_move(paths, folder);
     match paths.iter().try_for_each(|path| filesystem::check_paste(path, folder, is_move)) {
-        Err(error) => Answer::Refused(format!("{error:#}")),
+        Err(error) => Answer::Refused(tr_error(&format!("{error:#}"))),
         Ok(()) if is_move => Answer::Move(name),
         Ok(()) => Answer::Copy(name),
     }
@@ -114,7 +116,7 @@ pub fn carry(documents: Vec<Document>, workdir: PathBuf, window: &Window, cx: &m
         let _ = handle.update(cx, |_, window, cx| {
             cx.stop_active_drag(window);
             if let Err(error) = result {
-                refuse(format!("Cannot drag these files: {error:#}"), window, cx);
+                refuse(text!("Cannot drag these files: {error}", error = tr_error(&format!("{error:#}"))), window, cx);
             }
         });
         source.release();
@@ -142,7 +144,7 @@ fn files_of(documents: &[Document], workdir: &Path) -> Result<Vec<PathBuf>> {
 
 #[cfg(windows)]
 mod platform {
-    use super::{Answer, DRAG, Drag, NOWHERE, UnboundedReceiver, mpsc};
+    use super::{Answer, DRAG, Drag, NOWHERE, UnboundedReceiver, mpsc, tr};
     use futures::channel::mpsc::UnboundedSender;
     use gpui::Window;
     use raw_window_handle::RawWindowHandle;
@@ -398,7 +400,7 @@ mod platform {
     }
 
     fn current() -> Answer {
-        DRAG.with_borrow(|drag| drag.answer.clone()).unwrap_or_else(|| Answer::Refused(NOWHERE.to_owned()))
+        DRAG.with_borrow(|drag| drag.answer.clone()).unwrap_or_else(|| Answer::Refused(tr(NOWHERE).to_owned()))
     }
 
     fn effect_of(answer: &Answer, allowed: DROPEFFECT) -> DROPEFFECT {

@@ -16,6 +16,8 @@ use mx_git_viewer::filesystem;
 use mx_git_viewer::git::diff::DiffSource;
 use mx_git_viewer::git::status::{ChangeKind, FileChange};
 use mx_git_viewer::images::is_image;
+use mx_git_viewer::language::{counted, tr};
+use mx_git_viewer::text;
 use std::path::PathBuf;
 
 /// `path` ends with a slash for a folder, and is empty for the one of the repository. `tab` is the one that the menu is
@@ -40,10 +42,10 @@ pub fn file_menu(
         change.as_ref().is_some_and(|change| matches!(change.kind, ChangeKind::Untracked | ChangeKind::Added));
     let missing: Option<&'static str> = (!is_on_disk).then_some(NOT_ON_DISK);
     let no_history: Option<&'static str> = match state.is_repository() {
-        false => Some("This folder is not a repository"),
-        true => is_new.then_some("No commit has it yet"),
+        false => Some(tr("This folder is not a repository")),
+        true => is_new.then_some(tr("No commit has it yet")),
     };
-    let no_diff: &str = if change.is_some() { "It is the one on screen" } else { "Nothing changed since the last commit" };
+    let no_diff: &str = if change.is_some() { tr("It is the one on screen") } else { tr("Nothing changed since the last commit") };
     let file: Option<Document> = (is_on_disk && !is_folder).then(|| Document::File { path: path.to_owned() });
     let diff: Option<Document> = change.map(|change| Document::Diff { source: DiffSource::Worktree, change });
     let is_elsewhere =
@@ -70,10 +72,10 @@ pub fn file_menu(
     let mut menu: PopupMenu = menu;
     if !is_root {
         menu = menu
-            .when(is_in_list && !is_folder, |menu| menu.item(open("Open", file.clone(), NOT_ON_DISK)).separator())
-            .when(!is_in_list && !is_file_shown, |menu| menu.item(open("Show file", file, NOT_ON_DISK)))
-            .item(open("Show diff", diff.filter(is_elsewhere), no_diff))
-            .item(entry("Show history", no_history, |model, path, _, cx| {
+            .when(is_in_list && !is_folder, |menu| menu.item(open(tr("Open"), file.clone(), NOT_ON_DISK)).separator())
+            .when(!is_in_list && !is_file_shown, |menu| menu.item(open(tr("Show file"), file, NOT_ON_DISK)))
+            .item(open(tr("Show diff"), diff.filter(is_elsewhere), no_diff))
+            .item(entry(tr("Show history"), no_history, |model, path, _, cx| {
                 model.update(cx, |model, cx| model.show_history(path.to_owned(), cx));
             }))
             .map(|menu| match blame {
@@ -85,11 +87,11 @@ pub fn file_menu(
                         model.update(cx, |_, cx| cx.emit(ModelEvent::Open(document)));
                         tab.update(cx, |tab, cx| tab.set_blamed(!is_on, cx));
                     };
-                    let label: &str = if is_on { "Hide blame" } else { "Show blame" };
+                    let label: &str = if is_on { tr("Hide blame") } else { tr("Show blame") };
                     menu.item(PopupMenuItem::new(label).on_choose(run).unless(refusal))
                 }
                 None if is_folder || is_image(path) || is_simple(cx) => menu,
-                None => menu.item(entry("Show blame", missing.or(no_history), |model, path, _, cx| {
+                None => menu.item(entry(tr("Show blame"), missing.or(no_history), |model, path, _, cx| {
                     model.update(cx, |_, cx| cx.emit(ModelEvent::Blame(path.to_owned())));
                 })),
             })
@@ -99,21 +101,21 @@ pub fn file_menu(
         let (made, directory): (Entity<RepoModel>, String) = (model.clone(), directory_of(path).to_owned());
         if is_folder {
             menu = menu
-                .submenu("New…", window, cx, move |menu, _, _| new_entries(menu, &made, &directory))
+                .submenu(tr("New…"), window, cx, move |menu, _, _| new_entries(menu, &made, &directory))
                 .separator();
         }
         menu = menu
             .when(!is_root, |menu| {
-                menu.item(entry("Cut", missing, |model, path, _, cx| copy(model, &[path.to_owned()], true, cx)))
-                    .item(entry("Copy", missing, |model, path, _, cx| copy(model, &[path.to_owned()], false, cx)))
+                menu.item(entry(tr("Cut"), missing, |model, path, _, cx| copy(model, &[path.to_owned()], true, cx)))
+                    .item(entry(tr("Copy"), missing, |model, path, _, cx| copy(model, &[path.to_owned()], false, cx)))
             })
-            .item(entry("Paste", (!shell::has_files()).then_some("The clipboard has no file"), |model, path, _, cx| paste(model, path, cx)))
+            .item(entry(tr("Paste"), (!shell::has_files()).then_some(tr("The clipboard has no file")), |model, path, _, cx| paste(model, path, cx)))
             .separator();
     }
     if !is_root {
         menu = menu
-            .item(entry("Rename", missing, ask_rename))
-            .item(entry("Delete", missing, |model, path, window, cx| ask_delete(model, &[path.to_owned()], window, cx)))
+            .item(entry(tr("Rename"), missing, ask_rename))
+            .item(entry(tr("Delete"), missing, |model, path, window, cx| ask_delete(model, &[path.to_owned()], window, cx)))
             .separator();
     }
     path_menus(menu, model, vec![path.to_owned()], window, cx)
@@ -136,11 +138,11 @@ pub fn entries_menu(
     };
     let has_files: bool = paths.iter().any(|path| !path.ends_with('/'));
     let menu: PopupMenu = menu
-        .when(has_files, |menu| menu.item(entry("Open", |model, paths, _, cx| open_files(model, paths, cx))).separator())
-        .item(entry("Cut", |model, paths, _, cx| copy(model, paths, true, cx)))
-        .item(entry("Copy", |model, paths, _, cx| copy(model, paths, false, cx)))
+        .when(has_files, |menu| menu.item(entry(tr("Open"), |model, paths, _, cx| open_files(model, paths, cx))).separator())
+        .item(entry(tr("Cut"), |model, paths, _, cx| copy(model, paths, true, cx)))
+        .item(entry(tr("Copy"), |model, paths, _, cx| copy(model, paths, false, cx)))
         .separator()
-        .item(entry("Delete", ask_delete))
+        .item(entry(tr("Delete"), ask_delete))
         .separator();
     path_menus(menu, model, paths, window, cx)
 }
@@ -159,7 +161,7 @@ pub fn new_entries(menu: PopupMenu, model: &Entity<RepoModel>, directory: &str) 
         let (model, directory): (Entity<RepoModel>, String) = (model.clone(), directory.to_owned());
         PopupMenuItem::new(label).on_choose(move |_, window, cx| ask_new(&model, &directory, is_folder, window, cx))
     };
-    menu.item(entry("File", false)).item(entry("Folder", true))
+    menu.item(entry(tr("File"), false)).item(entry(tr("Folder"), true))
 }
 
 /// Folder that a new file goes into, next to a file or inside of a folder.
@@ -195,13 +197,13 @@ fn icon_of(is_folder: bool) -> fn(&str) -> AnyElement {
 
 fn ask_new(model: &Entity<RepoModel>, directory: &str, is_folder: bool, window: &mut Window, cx: &mut App) {
     let (model, directory): (Entity<RepoModel>, String) = (model.clone(), directory.to_owned());
-    let title: &str = if is_folder { "New folder" } else { "New file" };
-    let mut prompt: Prompt = Prompt::new(title, "Create")
-        .input("Name", "")
+    let title: &str = if is_folder { tr("New folder") } else { tr("New file") };
+    let mut prompt: Prompt = Prompt::new(title, tr("Create"))
+        .input(tr("Name"), "")
         .icon(icon_of(is_folder))
         .check(|name| name.split(['/', '\\']).try_for_each(filesystem::check_name));
     if !directory.is_empty() {
-        prompt = prompt.message(format!("In {}", directory.trim_end_matches('/')));
+        prompt = prompt.message(text!("In {value}", value = directory.trim_end_matches('/')));
     }
     prompt::open(prompt, window, cx, move |name, _, cx| {
         model.update(cx, |model, cx| model.create_entry(directory.clone(), name, is_folder, cx));
@@ -212,8 +214,8 @@ pub fn ask_rename(model: &Entity<RepoModel>, path: &str, window: &mut Window, cx
     let name: &str = name_of(path);
     // the extension rarely changes
     let kept: usize = if path.ends_with('/') { name.len() } else { name.rfind('.').filter(|&dot| dot > 0).unwrap_or(name.len()) };
-    let prompt: Prompt = Prompt::new(format!("Rename {name}"), "Rename")
-        .input("New name", name)
+    let prompt: Prompt = Prompt::new(text!("Rename {name}", name), tr("Rename"))
+        .input(tr("New name"), name)
         .select(0..kept)
         .icon(icon_of(path.ends_with('/')))
         .check(filesystem::check_name);
@@ -226,19 +228,20 @@ pub fn ask_rename(model: &Entity<RepoModel>, path: &str, window: &mut Window, cx
 pub fn ask_delete(model: &Entity<RepoModel>, paths: &[String], window: &mut Window, cx: &mut App) {
     let folders: usize = paths.iter().filter(|path| path.ends_with('/')).count();
     let files: usize = paths.len() - folders;
-    let count = |count: usize, name: &str| format!("{count} {name}{}", if count == 1 { "" } else { "s" });
+    let all_files: String = counted(files, "1 file", "{count} files");
+    let all_folders: String = counted(folders, "1 folder", "{count} folders");
     let (what, message): (String, &str) = match paths {
         [] => return,
-        [path] if folders == 1 => (name_of(path).to_owned(), "This folder and everything in it go to the recycle bin."),
-        [path] => (name_of(path).to_owned(), "This file goes to the recycle bin."),
-        _ if folders == 0 => (count(files, "file"), "These files go to the recycle bin."),
-        _ if files == 0 => (count(folders, "folder"), "These folders and everything in them go to the recycle bin."),
+        [path] if folders == 1 => (name_of(path).to_owned(), tr("This folder and everything in it go to the recycle bin.")),
+        [path] => (name_of(path).to_owned(), tr("This file goes to the recycle bin.")),
+        _ if folders == 0 => (all_files, tr("These files go to the recycle bin.")),
+        _ if files == 0 => (all_folders, tr("These folders and everything in them go to the recycle bin.")),
         _ => (
-            format!("{} and {}", count(folders, "folder"), count(files, "file")),
-            "They go to the recycle bin, with everything in the folders.",
+            text!("{folders} and {files}", folders = all_folders, files = all_files),
+            tr("They go to the recycle bin, with everything in the folders."),
         ),
     };
-    let prompt: Prompt = Prompt::new(format!("Delete {what}?"), "Delete").message(message).danger();
+    let prompt: Prompt = Prompt::new(text!("Delete {what}?", what), tr("Delete")).message(message).danger();
     let (model, paths): (Entity<RepoModel>, Vec<String>) = (model.clone(), paths.to_vec());
     prompt::open(prompt, window, cx, move |_, _, cx| {
         model.update(cx, |model, cx| model.delete_entries(paths.clone(), cx));

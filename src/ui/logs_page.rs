@@ -17,6 +17,7 @@ use gpui_base::TextSelection;
 use gpui_component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_component::scroll::Scrollbar;
 use jiff::civil::Date;
+use mx_git_viewer::language::tr;
 use mx_git_viewer::logs::{self, Day, Kind, Line};
 use std::ops::Range;
 use std::path::PathBuf;
@@ -44,11 +45,11 @@ impl Level {
 
     fn name(self) -> &'static str {
         match self {
-            Self::All => "All",
-            Self::Actions => "Actions",
-            Self::Git => "Git",
-            Self::Warnings => "Warnings",
-            Self::Errors => "Errors",
+            Self::All => tr("All"),
+            Self::Actions => tr("Actions"),
+            Self::Git => tr("Git"),
+            Self::Warnings => tr("Warnings"),
+            Self::Errors => tr("Errors"),
         }
     }
 
@@ -253,7 +254,7 @@ impl LogsPage {
     fn copy_all(&self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(day) = &self.day else { return };
         let text: String = day.copy(self.rows.iter().map(|line| *line as usize));
-        copy(text, "Logs", window, cx);
+        copy(text, tr("Logs"), window, cx);
     }
 
     /// Menu of the lines.
@@ -261,10 +262,10 @@ impl LogsPage {
         let page: Entity<Self> = cx.entity();
         let entry: Option<String> = self.day.as_ref().zip(self.pointed).map(|(day, line)| day.copy(day.entry(line)));
         menu.when_some(entry, |menu, entry| {
-            menu.item(PopupMenuItem::new("Copy").on_choose(move |_, window, cx| copy(entry.clone(), "Entry", window, cx)))
+            menu.item(PopupMenuItem::new(tr("Copy")).on_choose(move |_, window, cx| copy(entry.clone(), tr("Entry"), window, cx)))
         })
         .item(
-            PopupMenuItem::new("Copy all")
+            PopupMenuItem::new(tr("Copy all"))
                 .on_choose(move |_, window, cx| page.update(cx, |page, cx| page.copy_all(window, cx))),
         )
     }
@@ -281,7 +282,7 @@ impl LogsPage {
     fn render_bar(&self, cx: &mut Context<Self>) -> Div {
         let today: Date = time::today();
         let date: Option<Date> = self.day.as_ref().map(|day| day.date);
-        let label: String = date.map_or_else(|| "Today".into(), |date| time::day(date, today));
+        let label: String = date.map_or_else(|| tr("Today").into(), |date| time::day(date, today));
         let (days, page) = (self.days.clone(), cx.entity());
         let choice = menu_button(
             "log-day",
@@ -422,10 +423,10 @@ impl LogsPage {
                     .text_color(rgb(color_of(kind)))
                     .child(div().flex_1().child(title))
                     .child(
-                        small_button("copy-entry", "copy", "Copy")
-                            .on_click(move |_, window, cx| copy(copied.clone(), "Entry", window, cx)),
+                        small_button("copy-entry", "copy", tr("Copy"))
+                            .on_click(move |_, window, cx| copy(copied.clone(), tr("Entry"), window, cx)),
                     )
-                    .child(small_button("close-entry", "x", "Close").on_click(cx.listener(|this, _, _, cx| {
+                    .child(small_button("close-entry", "x", tr("Close")).on_click(cx.listener(|this, _, _, cx| {
                         this.selected = None;
                         cx.notify();
                     }))),
@@ -445,8 +446,8 @@ impl LogsPage {
             .context_menu(move |menu, window, cx| {
                 let selected: String = TextSelection::selected_text(window, cx).trim().to_owned();
                 let (text, what): (String, &'static str) =
-                    if selected.is_empty() { (whole.clone(), "Entry") } else { (selected, "Text") };
-                menu.item(PopupMenuItem::new("Copy").on_choose(move |_, window, cx| copy(text.clone(), what, window, cx)))
+                    if selected.is_empty() { (whole.clone(), tr("Entry")) } else { (selected, tr("Text")) };
+                menu.item(PopupMenuItem::new(tr("Copy")).on_choose(move |_, window, cx| copy(text.clone(), what, window, cx)))
             })
             .into_any_element()
     }
@@ -454,7 +455,7 @@ impl LogsPage {
     fn render_list(&self, day: Arc<Day>, cx: &mut Context<Self>) -> AnyElement {
         if self.rows.is_empty() {
             // the search is quicker than the eye
-            let text: &str = if self.filter_task.is_some() { "" } else { "Nothing found" };
+            let text: &str = if self.filter_task.is_some() { "" } else { tr("Nothing found") };
             return empty_state(SharedString::new_static(text)).into_any_element();
         }
         let list = uniform_list("log-lines", self.rows.len(), cx.processor(move |this, range: Range<usize>, _, cx| {
@@ -486,10 +487,10 @@ impl LogsPage {
             .justify_end()
             .gap(px(8.))
             .child(
-                icon_button("copy-logs", "copy", "Copy all", has_rows)
+                icon_button("copy-logs", "copy", tr("Copy all"), has_rows)
                     .when(has_rows, |button| button.on_click(cx.listener(|this, _, window, cx| this.copy_all(window, cx)))),
             )
-            .child(button("open-logs", "Open folder").outline().on_click(move |_, _, _| open_in_explorer(&file)))
+            .child(button("open-logs", tr("Open folder")).outline().on_click(move |_, _, _| open_in_explorer(&file)))
     }
 }
 
@@ -497,7 +498,7 @@ impl Render for LogsPage {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let list: AnyElement = match self.day.clone() {
             Some(day) => self.render_list(day, cx),
-            None => empty_state(if self.read_task.is_some() { "" } else { "Nothing is written yet" }).into_any_element(),
+            None => empty_state(if self.read_task.is_some() { "" } else { tr("Nothing is written yet") }).into_any_element(),
         };
         let entry: Option<AnyElement> = match (&self.day, self.selected) {
             (Some(day), Some(selected)) if selected < day.lines.len() => Some(self.render_entry(day, selected, cx)),

@@ -10,6 +10,8 @@ use gpui_component::button::ButtonVariants as _;
 use gpui_component::input::{InputEvent, InputState};
 use gpui_component::{Disableable as _, WindowExt as _};
 use mx_git_viewer::git::init::{self, Options, Suggestion};
+use mx_git_viewer::language::{later, tr};
+use mx_git_viewer::text;
 use mx_git_viewer::logs;
 use mx_git_viewer::settings::Panel;
 use std::path::PathBuf;
@@ -32,7 +34,7 @@ impl InitDialog {
         let dialog: Entity<Self> = cx.new(|cx| Self::new(model, window, cx));
         window.open_dialog(cx, move |view, _, _| {
             let accepted: Entity<Self> = dialog.clone();
-            view.title(div().text_size(px(14.)).font_weight(gpui::FontWeight::SEMIBOLD).child("Create repository"))
+            view.title(div().text_size(px(14.)).font_weight(gpui::FontWeight::SEMIBOLD).child(tr("Create repository")))
                 .w(px(520.))
                 .on_ok(move |_, _, cx| accepted.update(cx, |dialog, cx| dialog.start(cx)))
                 .bg(rgb(RAISED))
@@ -46,7 +48,7 @@ impl InitDialog {
         };
         let branch: Entity<InputState> = input("main", "main");
         let remote: Entity<InputState> = input("https://github.com/owner/repository.git, optional", "");
-        let message: Entity<InputState> = input("Commit message", "Initial commit");
+        let message: Entity<InputState> = input(tr("Commit message"), tr("Initial commit"));
         let subscriptions: Vec<Subscription> =
             [&branch, &message].map(|input| cx.subscribe(input, |_, _, _: &InputEvent, cx| cx.notify())).into();
         let folder: PathBuf = model.read(cx).workdir.clone();
@@ -93,8 +95,8 @@ impl InitDialog {
         let Some(options) = self.options(cx) else { return false };
         let has_commit: bool = options.message.is_some();
         let task: Task<bool> = self.model.update(cx, |model, cx| {
-            let success: SharedString = format!("{} is now a repository", model.name).into();
-            model.execute("Creating the repository…", Some(success), move |folder| init::create(folder, &options), cx)
+            let success: SharedString = text!("{value} is now a repository", value = model.name).into();
+            model.execute(later("Creating the repository…"), Some(success), move |folder| init::create(folder, &options), cx)
         });
         cx.spawn(async move |_, cx| {
             if !task.await { return; }
@@ -128,8 +130,8 @@ impl Render for InitDialog {
                 .children(details.map(|details| div().min_w_0().truncate().text_color(rgb(TEXT_FAINT)).child(details)))
         };
         let ignored = self.suggestion.as_ref().map(|suggestion| {
-            let kinds: Option<String> = (!suggestion.kinds.is_empty()).then(|| format!("for {}", suggestion.kinds.join(", ")));
-            option("add-ignored", self.is_ignoring, "Add a .gitignore".into(), kinds).on_click(cx.listener(|this, _, _, cx| {
+            let kinds: Option<String> = (!suggestion.kinds.is_empty()).then(|| text!("for {value}", value = suggestion.kinds.join(", ")));
+            option("add-ignored", self.is_ignoring, tr("Add a .gitignore").into(), kinds).on_click(cx.listener(|this, _, _, cx| {
                 this.is_ignoring = !this.is_ignoring;
                 logs::action(format_args!("Add a .gitignore: {}", this.is_ignoring));
                 cx.notify();
@@ -144,13 +146,13 @@ impl Render for InitDialog {
             .child(
                 div()
                     .text_color(rgb(TEXT_DIM))
-                    .child("Git will keep every version of the files of this folder. Nothing leaves this computer until you push."),
+                    .child(tr("Git will keep every version of the files of this folder. Nothing leaves this computer until you push.")),
             )
-            .child(row("Branch", field(&self.branch).into_any_element()))
-            .child(row("Remote", field(&self.remote).into_any_element()))
+            .child(row(tr("Branch"), field(&self.branch).into_any_element()))
+            .child(row(tr("Remote"), field(&self.remote).into_any_element()))
             .children(ignored)
             .child(
-                option("commit-files", self.is_committing, "Commit every file right away".into(), None).on_click(cx.listener(
+                option("commit-files", self.is_committing, tr("Commit every file right away").into(), None).on_click(cx.listener(
                     |this, _, _, cx| {
                         this.is_committing = !this.is_committing;
                         logs::action(format_args!("Commit every file right away: {}", this.is_committing));
@@ -158,16 +160,16 @@ impl Render for InitDialog {
                     },
                 )),
             )
-            .when(self.is_committing, |form| form.child(row("Message", field(&self.message).into_any_element())))
+            .when(self.is_committing, |form| form.child(row(tr("Message"), field(&self.message).into_any_element())))
             .child(
                 div()
                     .flex()
                     .justify_end()
                     .gap(px(8.))
                     .child(
-                        button("cancel-creation", "Cancel").outline().on_click(|_, window, cx| window.close_dialog(cx)),
+                        button("cancel-creation", tr("Cancel")).outline().on_click(|_, window, cx| window.close_dialog(cx)),
                     )
-                    .child(button("create-repository", "Create repository").primary().disabled(!can_start).on_click(
+                    .child(button("create-repository", tr("Create repository")).primary().disabled(!can_start).on_click(
                         cx.listener(|this, _, window, cx| {
                             if this.start(cx) {
                                 window.close_dialog(cx);

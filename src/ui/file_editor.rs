@@ -32,6 +32,7 @@ use mx_git_viewer::git::diff::DiffSource;
 use mx_git_viewer::git::line_changes::{Committed, LineChange, LineChangeKind};
 use mx_git_viewer::git::merge::{Answer, Merge};
 use mx_git_viewer::git::status::{ChangeKind, FileChange};
+use mx_git_viewer::language::{counted, later, tr};
 use mx_git_viewer::logs;
 use std::cell::RefCell;
 use std::ops::Range;
@@ -59,7 +60,7 @@ const SIDE_GAP: Pixels = px(14.);
 const MARK_WIDTH: Pixels = px(4.);
 const WIDE_MARK_WIDTH: Pixels = px(8.);
 /// Half of the height of the triangle that stands for deleted lines.
-pub const NOT_COMMITTED: &str = "No commit has this file yet";
+pub const NOT_COMMITTED: &str = later("No commit has this file yet");
 const TRIANGLE_SIDE: Pixels = px(5.);
 const GUIDE: u32 = 0x313438;
 /// Guide of the brackets at the cursor.
@@ -775,7 +776,7 @@ impl FileEditor {
     /// Why nobody can be named beside this text.
     pub fn blame_refusal(&self) -> Option<&'static str> {
         match self.role {
-            Role::File(Some(_)) => Some("Only texts that can be edited have it"),
+            Role::File(Some(_)) => Some(tr("Only texts that can be edited have it")),
             Role::File(None) => self.committed.is_none().then_some(NOT_COMMITTED),
             Role::Side(_) => self.diff_blame.and_then(Result::err),
         }
@@ -1062,7 +1063,7 @@ impl FileEditor {
             .gap(px(2.))
             .font_family(UI_FONT)
             .child(
-                icon_button("mark-previous", "arrow-up", "Previous change", index > 0).on_click(cx.listener(
+                icon_button("mark-previous", "arrow-up", tr("Previous change"), index > 0).on_click(cx.listener(
                     move |this, _, window, cx| {
                         if index > 0 {
                             this.open_change(index - 1, window, cx);
@@ -1071,7 +1072,7 @@ impl FileEditor {
                 )),
             )
             .child(
-                icon_button("mark-next", "arrow-down", "Next change", index + 1 < count).on_click(cx.listener(
+                icon_button("mark-next", "arrow-down", tr("Next change"), index + 1 < count).on_click(cx.listener(
                     move |this, _, window, cx| {
                         if index + 1 < this.changes.len() {
                             this.open_change(index + 1, window, cx);
@@ -1081,11 +1082,11 @@ impl FileEditor {
             )
             .child(separator())
             .child(
-                icon_button("mark-rollback", "undo-2", "Roll back these lines", true)
+                icon_button("mark-rollback", "undo-2", tr("Roll back these lines"), true)
                     .on_click(cx.listener(move |this, _, window, cx| this.roll_back(index, window, cx))),
             )
             .child(
-                icon_button("mark-diff", "diff-arrows", "Show diff", true)
+                icon_button("mark-diff", "diff-arrows", tr("Show diff"), true)
                     .on_click(cx.listener(move |this, _, _, cx| this.show_diff(index, cx))),
             );
         let mut highlighter: Highlighter = Highlighter::new(Syntax::of(&self.path));
@@ -1144,12 +1145,12 @@ impl FileEditor {
     }
 
     fn render_conflict(&self, cx: &mut Context<Self>) -> Div {
-        strip("Another application changed this file while you were editing it.")
-            .child(button("keep-mine", "Keep mine").primary().on_click(cx.listener(|this, _, _, cx| {
+        strip(tr("Another application changed this file while you were editing it."))
+            .child(button("keep-mine", tr("Keep mine")).primary().on_click(cx.listener(|this, _, _, cx| {
                 this.set_conflicted(false, cx);
                 this.write(true, cx);
             })))
-            .child(button("take-theirs", "Discard mine").outline().on_click(cx.listener(|this, _, _, cx| {
+            .child(button("take-theirs", tr("Discard mine")).outline().on_click(cx.listener(|this, _, _, cx| {
                 this.takes_disk = true;
                 cx.emit(FileEditorEvent::Reload);
             })))
@@ -1377,7 +1378,7 @@ impl Render for FileEditor {
             .on_key_down(cx.listener(Self::on_search_key))
             .children(self.finder.render(window, cx))
             .when(self.is_conflicted, |view| view.child(self.render_conflict(cx)))
-            .children(self.reason().map(|reason| strip(reason).text_color(rgb(TEXT_DIM))))
+            .children(self.reason().map(|reason| strip(tr(reason)).text_color(rgb(TEXT_DIM))))
             .when(self.room > bars, |view| view.child(div().flex_none().h(self.room - bars)))
             // the column goes last, drawn once the lines have their place
             .child(
@@ -1428,20 +1429,20 @@ impl Render for FileEditor {
                         let has_selection: bool = !state.read(cx).selected_range().is_empty();
                         menu.action_context(state.focus_handle(cx))
                             .when(is_editable, |menu| {
-                                menu.menu("Undo", Box::new(Undo))
-                                    .menu("Redo", Box::new(Redo))
+                                menu.menu(tr("Undo"), Box::new(Undo))
+                                    .menu(tr("Redo"), Box::new(Redo))
                                     .separator()
-                                    .menu_with_enable("Cut", Box::new(Cut), has_selection)
+                                    .menu_with_enable(tr("Cut"), Box::new(Cut), has_selection)
                             })
-                            .menu_with_enable("Copy", Box::new(Copy), has_selection)
-                            .when(is_editable, |menu| menu.menu("Paste", Box::new(Paste)))
+                            .menu_with_enable(tr("Copy"), Box::new(Copy), has_selection)
+                            .when(is_editable, |menu| menu.menu(tr("Paste"), Box::new(Paste)))
                             .separator()
-                            .menu("Select all", Box::new(SelectAll))
+                            .menu(tr("Select all"), Box::new(SelectAll))
                             .when(has_blame, |menu| {
                                 let (is_on, refusal): (bool, Option<&'static str>) =
                                     (blamed.read(cx).is_blamed(), blamed.read(cx).blame_refusal());
                                 let blamed: Entity<Self> = blamed.clone();
-                                let entry: PopupMenuItem = PopupMenuItem::new(if is_on { "Hide blame" } else { "Show blame" })
+                                let entry: PopupMenuItem = PopupMenuItem::new(if is_on { tr("Hide blame") } else { tr("Show blame") })
                                     .on_choose(move |_, _, cx| blamed.update(cx, |this, cx| this.ask_blame(!is_on, cx)));
                                 menu.separator().item(entry.unless(refusal))
                             })
@@ -1510,7 +1511,7 @@ impl Searchable for FileEditor {
             return;
         }
         let count: usize = self.replace_all(replacement, window, cx);
-        let message: String = if count == 1 { "1 match replaced".into() } else { format!("{count} matches replaced") };
+        let message: String = counted(count, "1 match replaced", "{count} matches replaced");
         self.model.update(cx, |model, cx| model.notice(message, false, cx));
     }
 }

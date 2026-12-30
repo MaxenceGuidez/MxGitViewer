@@ -19,6 +19,8 @@ use gpui_component::menu::{ContextMenuExt as _, DropdownMenu as _};
 use gpui_component::scroll::Scrollbar;
 use mx_git_viewer::git::files::{self, Entry};
 use mx_git_viewer::git::status::{ChangeKind, FileChange};
+use mx_git_viewer::language::tr;
+use mx_git_viewer::text;
 use rustc_hash::{FxHashMap, FxHashSet};
 use mx_git_viewer::logs;
 use std::ops::Range;
@@ -404,7 +406,7 @@ impl FilesPanel {
             };
             let answer: Answer = match row.is_none_or(|row| row.is_directory) {
                 true => drops::answer_of(&native_path(&model.workdir, &path), name, event.drag(cx).paths()),
-                false => Answer::Refused("Files go into a folder, or under the list for the root of the repository".into()),
+                false => Answer::Refused(tr("Files go into a folder, or under the list for the root of the repository").into()),
             };
             directory = (!matches!(answer, Answer::Refused(_))).then_some(path);
             drops::answer(answer);
@@ -475,7 +477,7 @@ impl FilesPanel {
                 });
                 let label: String = match dragged.paths().len() {
                     0 | 1 => row.name.clone(),
-                    count => format!("{count} items"),
+                    count => text!("{count} items", count),
                 };
                 let base = div()
                     .id(index)
@@ -534,7 +536,7 @@ pub fn find_files(model: &Entity<RepoModel>, window: &mut Window, cx: &mut App) 
     let state: &RepoModel = model.read(cx);
     let files: Files = Files::Worktree { workdir: state.workdir.clone(), changes: state.status.changes.clone() };
     let model: Entity<RepoModel> = model.clone();
-    FilePicker::new(files, "Open").take_first().open("Find files", window, cx, move |selection, _, cx| {
+    FilePicker::new(files, tr("Open")).take_first().open(tr("Find files"), window, cx, move |selection, _, cx| {
         model.update(cx, |_, cx| {
             for path in selection.files.into_iter().take(MAX_OPENED) {
                 cx.emit(ModelEvent::Open(Document::File { path }));
@@ -564,20 +566,20 @@ impl Render for FilesPanel {
             .size_full()
             .on_drag_move(cx.listener(|this, event: &DragMoveEvent<ExternalPaths>, _, cx| this.drag_over(event, cx)))
             .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| this.drop_files(paths, cx)))
-            .child(panel_header("Files"))
+            .child(panel_header(tr("Files")))
             .child(
                 toolbar()
                     .child(refresh_button("refresh-files", &self.motion, &self.model))
                     .child(
                         menu_button("new-entry", icon("plus", px(16.), rgb(TEXT)))
-                            .tooltip("New")
+                            .tooltip(tr("New"))
                             .dropdown_menu(move |menu, _, _| new_entries(menu, &made, "")),
                     )
-                    .child(icon_button("find-files", "search", "Find files (Ctrl+P)", true).on_click(cx.listener(
+                    .child(icon_button("find-files", "search", tr("Find files (Ctrl+P)"), true).on_click(cx.listener(
                         |this, _, window, cx| find_files(&this.model, window, cx),
                     )))
                     .child(separator())
-                    .child(toggle_button("hidden-files", "eye", "Show hidden files", self.had_hidden).on_click(
+                    .child(toggle_button("hidden-files", "eye", tr("Show hidden files"), self.had_hidden).on_click(
                         move |_, _, cx| {
                             update_layout(cx, |layout| {
                                 let choice: &mut bool = match is_simple {
@@ -589,14 +591,14 @@ impl Render for FilesPanel {
                         },
                     ))
                     .when(!is_simple, |bar| {
-                        bar.child(toggle_button("group-files", "folder-tree", "Group by directory", !self.was_flat).on_click(
+                        bar.child(toggle_button("group-files", "folder-tree", tr("Group by directory"), !self.was_flat).on_click(
                             |_, _, cx| update_layout(cx, |layout| layout.is_files_flat = !layout.is_files_flat),
                         ))
                     })
                     .children(tucked(folding, [
-                        icon_button("expand-files", "chevrons-up-down", "Expand all", true)
+                        icon_button("expand-files", "chevrons-up-down", tr("Expand all"), true)
                             .on_click(cx.listener(|this, _, _, cx| this.expand_all(cx))),
-                        icon_button("collapse-files", "chevrons-down-up", "Collapse all", true).on_click(cx.listener(
+                        icon_button("collapse-files", "chevrons-down-up", tr("Collapse all"), true).on_click(cx.listener(
                             |this, _, _, cx| {
                                 this.open.clear();
                                 this.rebuild(cx);

@@ -1,3 +1,4 @@
+use crate::language::Language;
 use crate::logs::Noted as _;
 use anyhow::{Context as _, Result};
 use serde::{Deserialize, Deserializer, Serialize};
@@ -61,6 +62,8 @@ pub enum ConflictView {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Appearance {
+    /// English for the ones who never chose, except the very first time: it is then the one of Windows.
+    pub language: Language,
     #[serde(alias = "project_switcher")]
     pub repository_switcher: RepositorySwitcher,
     pub actions_place: ActionsPlace,
@@ -313,7 +316,13 @@ impl Settings {
         Self::file()
             .and_then(|file| std::fs::read(file).ok())
             .and_then(|json| Self::parse(&json).noted("The settings cannot be read, and start over").ok())
-            .unwrap_or_default()
+            .unwrap_or_else(Self::first)
+    }
+
+    /// The ones of somebody who opens the application for the first time.
+    pub fn first() -> Self {
+        let appearance: Appearance = Appearance { language: Language::of_system(), ..Appearance::default() };
+        Self { appearance, ..Self::default() }
     }
 
     fn parse(json: &[u8]) -> Result<Self> {
@@ -472,6 +481,7 @@ mod tests {
         assert_eq!(read(r#"{"is_simple":true}"#), Interface::Simple);
         assert_eq!(read(r#"{"is_simple":false}"#), Interface::Complete);
         assert_eq!(read("{}"), Interface::Complete);
+        assert_eq!(serde_json::from_str::<Appearance>("{}").unwrap().language, Language::English);
         assert_eq!(serde_json::from_str::<Appearance>("{}").unwrap().animations, Animations::On);
         let expert: Appearance = Appearance { interface: Interface::Expert, ..Appearance::default() };
         assert_eq!(read(&serde_json::to_string(&expert).unwrap()), Interface::Expert);

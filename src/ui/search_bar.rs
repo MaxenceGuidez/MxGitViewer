@@ -4,7 +4,7 @@
 use super::layout::is_simple;
 use super::motion::Slide;
 use super::theme::*;
-use super::widgets::{button, field, field_toggle, icon_button, search_field, toolbar};
+use super::widgets::{button, field, field_toggle, icon_button, hinted, search_field, toolbar};
 use gpui::{
     App, AppContext as _, Context, Div, Entity, EventEmitter, IntoElement, KeyDownEvent, Keystroke, ParentElement as _, Pixels, Render,
     StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, prelude::FluentBuilder as _, px, rgb,
@@ -12,6 +12,8 @@ use gpui::{
 use gpui_base::input::SearchMatcher;
 use gpui_component::Disableable as _;
 use gpui_component::input::{InputEvent, InputState, Rope};
+use mx_git_viewer::language::{later, tr};
+use mx_git_viewer::text;
 
 const FIELD_WIDTH: Pixels = px(420.);
 /// A longer selection is not something to look for.
@@ -213,8 +215,8 @@ impl EventEmitter<SearchEvent> for SearchBar {}
 
 impl SearchBar {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let words: Entity<InputState> = cx.new(|cx| InputState::new(window, cx).placeholder("Search"));
-        let replacement: Entity<InputState> = cx.new(|cx| InputState::new(window, cx).placeholder("Replace with"));
+        let words: Entity<InputState> = cx.new(|cx| hinted(later("Search"), window, cx));
+        let replacement: Entity<InputState> = cx.new(|cx| hinted(later("Replace with"), window, cx));
         let subscriptions: Vec<Subscription> = vec![
             cx.subscribe(&words, |this, words, event, cx| match event {
                 InputEvent::Change => {
@@ -301,17 +303,17 @@ impl SearchBar {
             // as far from the side as from the top and bottom of the field
             .mr(px(-10.))
             .when(is_shown(has_case), |options| {
-                options.child(field_toggle("search-case", "case-sensitive", "Match case", has_case).on_click(
+                options.child(field_toggle("search-case", "case-sensitive", tr("Match case"), has_case).on_click(
                     cx.listener(|this, _, _, cx| this.change(|criteria| criteria.has_case = !criteria.has_case, cx)),
                 ))
             })
             .when(is_shown(is_whole_word), |options| {
-                options.child(field_toggle("search-words", "whole-word", "Whole words", is_whole_word).on_click(
+                options.child(field_toggle("search-words", "whole-word", tr("Whole words"), is_whole_word).on_click(
                     cx.listener(|this, _, _, cx| this.change(|criteria| criteria.is_whole_word = !criteria.is_whole_word, cx)),
                 ))
             })
             .when(is_shown(is_pattern), |options| {
-                options.child(field_toggle("search-regex", "regex", "Regular expression", is_pattern).on_click(
+                options.child(field_toggle("search-regex", "regex", tr("Regular expression"), is_pattern).on_click(
                     cx.listener(|this, _, _, cx| this.change(|criteria| criteria.is_pattern = !criteria.is_pattern, cx)),
                 ))
             })
@@ -322,15 +324,15 @@ impl SearchBar {
         let has_words: bool = !self.criteria.words.is_empty();
         let label: String = match current {
             _ if !has_words => String::new(),
-            _ if is_invalid => "Not a valid expression".into(),
-            Some(current) => format!("{current} of {count}"),
-            None => "No results".into(),
+            _ if is_invalid => tr("Not a valid expression").into(),
+            Some(current) => text!("{current} of {count}", current, count),
+            None => tr("No results").into(),
         };
         let glyph: &str = if self.is_replacing { "chevron-down" } else { "chevron-right" };
         toolbar()
             .overflow_hidden()
             .when(self.can_replace, |bar| {
-                bar.child(icon_button("toggle-replace", glyph, "Replace (Ctrl+R)", true).on_click(cx.listener(
+                bar.child(icon_button("toggle-replace", glyph, tr("Replace (Ctrl+R)"), true).on_click(cx.listener(
                     |this, _, _, cx| {
                         this.is_replacing = !this.is_replacing;
                         cx.notify();
@@ -339,11 +341,11 @@ impl SearchBar {
             })
             .child(self.field_box().child(search_field(&self.words).suffix(self.render_options(cx))))
             .child(
-                icon_button("previous-match", "arrow-up", "Previous match (Shift+F3)", current.is_some())
+                icon_button("previous-match", "arrow-up", tr("Previous match (Shift+F3)"), current.is_some())
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(SearchEvent::Step { is_back: true }))),
             )
             .child(
-                icon_button("next-match", "arrow-down", "Next match (F3)", current.is_some())
+                icon_button("next-match", "arrow-down", tr("Next match (F3)"), current.is_some())
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(SearchEvent::Step { is_back: false }))),
             )
             .child(
@@ -355,7 +357,7 @@ impl SearchBar {
             )
             .child(div().flex_1())
             .child(
-                icon_button("close-search", "x", "Close (Esc)", true)
+                icon_button("close-search", "x", tr("Close (Esc)"), true)
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(SearchEvent::Closed))),
             )
     }
@@ -368,13 +370,13 @@ impl SearchBar {
             .child(div().flex_none().size(CONTROL_HEIGHT))
             .child(self.field_box().child(field(&self.replacement)))
             .child(
-                button("replace", "Replace")
+                button("replace", tr("Replace"))
                     .outline()
                     .disabled(!has_match)
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(SearchEvent::Replace))),
             )
             .child(
-                button("replace-all", "Replace all")
+                button("replace-all", tr("Replace all"))
                     .outline()
                     .disabled(!has_match)
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(SearchEvent::ReplaceAll))),

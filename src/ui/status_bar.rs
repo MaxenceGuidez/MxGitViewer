@@ -7,6 +7,7 @@ use gpui::{
     AnyElement, App, Context, Div, Entity, IntoElement, ParentElement as _, Render, SharedString, Styled as _, Subscription, Task, Window,
     div, prelude::FluentBuilder as _, px, rgb,
 };
+use mx_git_viewer::language::{later, tr};
 use std::path::Path;
 use std::time::Duration;
 
@@ -53,9 +54,10 @@ impl StatusBar {
             .busy
             .clone()
             .or_else(|| model.is_refreshing().then(|| model.activity()).flatten())
-            .or_else(|| is_opening.then(|| "Opening the file…".into()))
-            .or_else(|| is_blaming.then(|| "Reading the blame…".into()))
+            .or_else(|| is_opening.then(|| later("Opening the file…").into()))
+            .or_else(|| is_blaming.then(|| later("Reading the blame…").into()))
             .or_else(|| model.activity())
+            .map(|label| tr(&label).to_owned().into())
     }
 
     fn follow(&mut self, cx: &mut Context<Self>) {

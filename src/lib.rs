@@ -3,6 +3,7 @@ pub mod filesystem;
 pub mod git;
 pub mod images;
 pub mod instance;
+pub mod language;
 pub mod logs;
 pub mod memory;
 pub mod settings;

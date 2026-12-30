@@ -8,6 +8,7 @@ use gpui::{
 use image::{Frame, RgbaImage};
 use mx_git_viewer::git::contents::Version;
 use mx_git_viewer::images::{self, Decoded};
+use mx_git_viewer::language::{tr, tr_error};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -64,7 +65,7 @@ impl Pictures {
             if let Some(picture) = known.iter().find(|picture| picture.version == version) {
                 return Some(Ok(picture.clone()));
             }
-            Some(Picture::read(workdir, path, version, svg).map(Arc::new).map_err(|error| format!("{error:#}")))
+            Some(Picture::read(workdir, path, version, svg).map(Arc::new).map_err(|error| tr_error(&format!("{error:#}"))))
         });
         Self { sides, is_change, started: Instant::now() }
     }
@@ -76,8 +77,8 @@ impl Pictures {
     pub fn render(&self) -> Div {
         let row: Div = div().flex().size_full();
         if !self.is_change { return row.child(self.render_side(1, None)); }
-        row.child(self.render_side(0, Some("Before")).border_r_1().border_color(rgb(BORDER)))
-            .child(self.render_side(1, Some("After")))
+        row.child(self.render_side(0, Some(tr("Before"))).border_r_1().border_color(rgb(BORDER)))
+            .child(self.render_side(1, Some(tr("After"))))
     }
 
     fn render_side(&self, index: usize, title: Option<&'static str>) -> Div {
@@ -87,7 +88,7 @@ impl Pictures {
                 (render_picture(picture.clone(), self.started).into_any_element(), Some(picture.description()))
             }
             Some(Err(error)) => (empty_state(error.clone()).into_any_element(), None),
-            None => (empty_state(if index == 0 { "New image" } else { "Deleted image" }).into_any_element(), None),
+            None => (empty_state(if index == 0 { tr("New image") } else { tr("Deleted image") }).into_any_element(), None),
         };
         side.child(
             div()

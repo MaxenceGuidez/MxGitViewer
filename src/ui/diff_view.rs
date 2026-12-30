@@ -25,6 +25,8 @@ use mx_git_viewer::git::contents::{self, Version};
 use mx_git_viewer::git::diff::{self, DiffRow, DiffSource, FileDiff, RowKey, RowKind};
 use mx_git_viewer::git::line_changes::LineChange;
 use mx_git_viewer::git::status::{ChangeKind, FileChange};
+use mx_git_viewer::language::{later, tr};
+use mx_git_viewer::text;
 use std::cell::{Cell, RefCell};
 use std::ops::Range;
 use std::path::Path;
@@ -45,7 +47,7 @@ const ROWS_ABOVE: usize = 8;
 const CARET_WIDTH: Pixels = px(1.);
 const CARET_HEIGHT: f32 = 0.85;
 
-const COMMITTED: NotEditable = NotEditable("This view is read-only");
+const COMMITTED: NotEditable = NotEditable(later("This view is read-only"));
 
 /// A diff and the texts of its sides, the one before first. A new or deleted file only has one.
 pub struct Versions {
@@ -56,7 +58,7 @@ pub struct Versions {
 impl Versions {
     /// Fails with the reason when there is no text to compare.
     pub fn read(workdir: &Path, source: &DiffSource, change: &FileChange, has_head: bool) -> Result<Result<Self, &'static str>> {
-        if change.is_repository() { return Ok(Err("This folder is another repository, with its own history")); }
+        if change.is_repository() { return Ok(Err(tr("This folder is another repository, with its own history"))); }
         let diff: FileDiff = diff::read(workdir, source, change, has_head)?;
         if let Some(notice) = diff.notice.filter(|notice| [diff::BINARY, diff::TOO_LARGE].contains(notice)) {
             return Ok(Err(notice));
@@ -80,7 +82,7 @@ impl Versions {
             Err(_) => None,
         };
         let Some((file, _)) = &after else {
-            if diff.rows.is_empty() { bail!("This file is not there anymore"); }
+            if diff.rows.is_empty() { bail!(later("This file is not there anymore")); }
             return Ok(Ok(Self { sides: [diff.side(0).map(shown), None], diff }));
         };
         if diff.notice.is_none() && diff.leads_to(&file.text) {
@@ -425,8 +427,8 @@ impl DiffView {
         let has_both: bool = self.panes.iter().all(Option::is_some);
         if !has_both || !self.shown.borrow().diff.blocks.is_empty() { return None; }
         Some(match self.change.old_path {
-            Some(_) => "File was renamed, its contents are identical",
-            None => "Contents are identical",
+            Some(_) => tr("File was renamed, its contents are identical"),
+            None => tr("Contents are identical"),
         })
     }
 
@@ -834,9 +836,9 @@ impl DiffView {
         let position: String = match (blocks, current) {
             // the banner tells
             (0, _) => String::new(),
-            (1, _) => "1 change".to_owned(),
-            (_, Some(current)) => format!("Change {} of {blocks}", current + 1),
-            (_, None) => format!("{blocks} changes"),
+            (1, _) => tr("1 change").to_owned(),
+            (_, Some(current)) => text!("Change {value} of {blocks}", value = current + 1, blocks),
+            (_, None) => text!("{blocks} changes", blocks),
         };
         let picked: Option<(usize, usize)> = self.pickable(cx).map(|path| {
             let inclusion: &Inclusion = self.model.read(cx).inclusion(path);
@@ -850,19 +852,19 @@ impl DiffView {
         toolbar()
             .overflow_hidden()
             .child(
-                icon_button("previous-change", "arrow-up", "Previous change", previous.is_some())
+                icon_button("previous-change", "arrow-up", tr("Previous change"), previous.is_some())
                     .on_click(cx.listener(|this, _, window, cx| this.go_to_block(this.around(cx).previous, window, cx))),
             )
             .child(
-                icon_button("next-change", "arrow-down", "Next change", next.is_some())
+                icon_button("next-change", "arrow-down", tr("Next change"), next.is_some())
                     .on_click(cx.listener(|this, _, window, cx| this.go_to_block(this.around(cx).next, window, cx))),
             )
             .when_some(picked.filter(|(_, count)| *count > 0), |bar, (included, count)| {
                 let is_all: bool = included == count;
                 let label: String = match included {
-                    0 => "Not in the commit".into(),
-                    _ if is_all => "In the commit".into(),
-                    _ => format!("{included} of {count} lines in the commit"),
+                    0 => tr("Not in the commit").into(),
+                    _ if is_all => tr("In the commit").into(),
+                    _ => text!("{included} of {count} lines in the commit", included, count),
                 };
                 bar.child(separator()).child(
                     div()
@@ -899,7 +901,7 @@ impl DiffView {
                 editor.update(cx, |editor, _| editor.set_room(room));
                 editor.clone().into_any_element()
             }
-            None => empty_state(if side == 0 { "New file" } else { "Deleted file" }).into_any_element(),
+            None => empty_state(if side == 0 { tr("New file") } else { tr("Deleted file") }).into_any_element(),
         };
         let typed: Rc<Cell<usize>> = self.leader.clone();
         let is_there: bool = self.panes[side].is_some();

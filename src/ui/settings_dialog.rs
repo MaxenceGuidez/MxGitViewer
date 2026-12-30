@@ -5,7 +5,7 @@ use super::{motion, paged_dialog};
 use super::theme::*;
 use super::prompt::{self, Prompt};
 use super::updates::Updates;
-use super::widgets::{TextButton, button, empty_state, icon, open_folder, weight};
+use super::widgets::{MenuEntry as _, TextButton, button, empty_state, hinted, icon, menu_button, open_folder, weight};
 use gpui::{
     AnyElement, App, AppContext as _, Context, Div, Entity, Global, InteractiveElement as _, IntoElement, ParentElement as _, Render, ScrollHandle, Stateful,
     StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div, prelude::FluentBuilder as _, px, relative, rgb,
@@ -13,19 +13,22 @@ use gpui::{
 use gpui_component::WindowExt as _;
 use gpui_component::button::ButtonVariants as _;
 use gpui_component::input::InputState;
+use gpui_component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_component::scroll::Scrollbar;
 use mx_git_viewer::git::identity::Identity;
+use mx_git_viewer::language::{Language, english, later, tr};
+use mx_git_viewer::text;
 use mx_git_viewer::logs;
 use mx_git_viewer::settings::{ActionsPlace, Animations, Appearance, ConflictView, Interface, Layout, LogsLife, RepositorySwitcher};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-const ERASE_WARNING: &str = "These are deleted for good:\n\n\
+const ERASE_WARNING: &str = later("These are deleted for good:\n\n\
     • settings, and the list of open repositories\n\
     • logs\n\
     • history caches\n\
     • changelists of the repositories without a JetBrains project, and edits waiting for your IDE\n\n\
-    Repositories, their files, commits and JetBrains changelists are left alone.";
+    Repositories, their files, commits and JetBrains changelists are left alone.");
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Page {
@@ -41,11 +44,11 @@ impl Page {
 
     fn name(self) -> &'static str {
         match self {
-            Self::Appearance => "Appearance",
+            Self::Appearance => tr("Appearance"),
             Self::Git => "Git",
-            Self::Application => "Updates",
-            Self::Logs => "Logs",
-            Self::Reset => "Reset",
+            Self::Application => tr("Updates"),
+            Self::Logs => tr("Logs"),
+            Self::Reset => tr("Reset"),
         }
     }
 
@@ -62,16 +65,16 @@ impl Page {
     /// What the search finds the page by, in lowercase.
     fn keywords(self) -> &'static str {
         match self {
-            Self::Appearance => "appearance design interface simple simplified complete mode layout repositories repository tabs menu dropdown git actions center right panels size shared same own conflicts merge three panes markers animations motion on off",
-            Self::Git => "git version update release installer download name e-mail email author identity commits signed user",
-            Self::Application => "mxgitviewer application version update release installer download new",
-            Self::Logs => "logs log files keep days week month year errors crashes debug folder size",
-            Self::Reset => "reset restore default clear erase delete all data cache settings",
+            Self::Appearance => later("appearance design interface simple simplified complete mode layout repositories repository tabs menu dropdown git actions center right panels size shared same own conflicts merge three panes markers animations motion on off language english french"),
+            Self::Git => later("git version update release installer download name e-mail email author identity commits signed user"),
+            Self::Application => later("mxgitviewer application version update release installer download new"),
+            Self::Logs => later("logs log files keep days week month year errors crashes debug folder size"),
+            Self::Reset => later("reset restore default clear erase delete all data cache settings"),
         }
     }
 
     fn matches(self, query: &str) -> bool {
-        query.to_lowercase().split_whitespace().all(|word| self.keywords().contains(word))
+        query.to_lowercase().split_whitespace().all(|word| self.keywords().contains(word) || tr(self.keywords()).contains(word))
     }
 }
 
@@ -108,7 +111,7 @@ impl SettingsDialog {
         git.update(cx, Updates::reopen);
         application.update(cx, Updates::reopen);
         let dialog: Entity<Self> = cx.new(|cx| {
-            let search: Entity<InputState> = cx.new(|cx| InputState::new(window, cx).placeholder("Search settings"));
+            let search: Entity<InputState> = cx.new(|cx| hinted(later("Search settings"), window, cx));
             let subscriptions: Vec<Subscription> =
                 vec![
                 cx.observe(&search, |_, _, cx| cx.notify()),
@@ -137,7 +140,7 @@ impl SettingsDialog {
             dialog.read_identity(cx);
             dialog
         });
-        paged_dialog::open("Settings", dialog, window, cx);
+        paged_dialog::open(later("Settings"), dialog, window, cx);
     }
 
     fn render_entry(&self, page: Page, cx: &mut Context<Self>) -> AnyElement {
@@ -178,7 +181,7 @@ impl SettingsDialog {
         let identity: String = match &self.identity {
             None => String::new(),
             Some(identity) if identity.is_known() => format!("{} <{}>", identity.name, identity.email),
-            Some(_) => "Nobody yet".to_owned(),
+            Some(_) => tr("Nobody yet").to_owned(),
         };
         div()
             .flex()
@@ -192,10 +195,10 @@ impl SettingsDialog {
                     .items_center()
                     .gap(px(8.))
                     .child(icon("user", px(15.), rgb(TEXT_DIM)))
-                    .child(div().flex_none().child("Author of your commits"))
+                    .child(div().flex_none().child(tr("Author of your commits")))
                     .child(div().flex_1().min_w_0().truncate().text_color(rgb(TEXT_DIM)).child(identity))
-                    .child(button("change-identity", "Change").outline().on_click(|_, window, cx| {
-                        IdentityDialog::open("Save", window, cx, |_, cx| cx.set_global(IdentityChanged));
+                    .child(button("change-identity", tr("Change")).outline().on_click(|_, window, cx| {
+                        IdentityDialog::open(tr("Save"), window, cx, |_, cx| cx.set_global(IdentityChanged));
                     })),
             )
             .child(div().flex_1().min_h_0().child(self.git.clone()))
@@ -219,7 +222,7 @@ impl SettingsDialog {
         let kept: LogsLife = appearance(cx).logs;
         let card = |label: &'static str, life: LogsLife, pick: fn(&mut App)| choice(label, kept == life, pick).into_any_element();
         let size: String = match self.logs_weight {
-            Some(bytes) => format!("They take {} on this computer.", weight(bytes)),
+            Some(bytes) => text!("They take {value} on this computer.", value = weight(bytes)),
             None => String::new(),
         };
         let folder: Option<PathBuf> = logs::directory().map(Path::to_owned);
@@ -228,28 +231,28 @@ impl SettingsDialog {
             .flex_col()
             .items_start()
             .gap(px(14.))
-            .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child("Keep the logs for"))
+            .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(tr("Keep the logs for")))
             .child(div().flex().w_full().gap(px(14.)).children([
-                card("1 week", LogsLife::Week, |cx| update_appearance(cx, |appearance| appearance.logs = LogsLife::Week)),
-                card("1 month", LogsLife::Month, |cx| update_appearance(cx, |appearance| appearance.logs = LogsLife::Month)),
-                card("3 months", LogsLife::Quarter, |cx| update_appearance(cx, |appearance| appearance.logs = LogsLife::Quarter)),
-                card("1 year", LogsLife::Year, |cx| update_appearance(cx, |appearance| appearance.logs = LogsLife::Year)),
+                card(tr("1 week"), LogsLife::Week, |cx| update_appearance(cx, |appearance| appearance.logs = LogsLife::Week)),
+                card(tr("1 month"), LogsLife::Month, |cx| update_appearance(cx, |appearance| appearance.logs = LogsLife::Month)),
+                card(tr("3 months"), LogsLife::Quarter, |cx| update_appearance(cx, |appearance| appearance.logs = LogsLife::Quarter)),
+                card(tr("1 year"), LogsLife::Year, |cx| update_appearance(cx, |appearance| appearance.logs = LogsLife::Year)),
             ]))
             .child(div().text_color(rgb(TEXT_DIM)).child(
-                "What you do, commands of Git, warnings, errors and crashes are written in one file per day, to find out what \
-                 went wrong. They are never sent anywhere, and passwords are hidden.",
+                tr("What you do, commands of Git, warnings, errors and crashes are written in one file per day, to find out what \
+                 went wrong. They are never sent anywhere, and passwords are hidden."),
             ))
             .child(div().text_color(rgb(TEXT_DIM)).child(size))
             .child(
                 div()
                     .flex()
                     .gap(px(8.))
-                    .child(button("show-logs", "Show logs").outline().on_click(|_, window, cx| {
+                    .child(button("show-logs", tr("Show logs")).outline().on_click(|_, window, cx| {
                         window.close_dialog(cx);
                         window.defer(cx, HelpDialog::open_logs);
                     }))
                     .children(folder.map(|folder| {
-                        button("logs-folder", "Open folder").outline().on_click(move |_, _, _| open_folder(&folder))
+                        button("logs-folder", tr("Open folder")).outline().on_click(move |_, _, _| open_folder(&folder))
                     })),
             )
             .into_any_element()
@@ -272,24 +275,27 @@ impl SettingsDialog {
             .flex_col()
             .gap(px(26.))
             .child(section(
-                "Default settings",
-                "Appearance, place and size of the panels go back to what they were at first. Repositories stay open.",
-                button("reset", "Reset to defaults").outline().on_click(|_, window, cx| {
-                    let prompt: Prompt = Prompt::new("Reset to defaults?", "Reset")
-                        .message("Appearance, place and size of the panels go back to what they were at first.");
+                tr("Default settings"),
+                tr("Appearance, place and size of the panels go back to what they were at first. Repositories stay open."),
+                button("reset", tr("Reset to defaults")).outline().on_click(|_, window, cx| {
+                    let prompt: Prompt = Prompt::new(tr("Reset to defaults?"), tr("Reset"))
+                        .message(tr("Appearance, place and size of the panels go back to what they were at first."));
                     prompt::open(prompt, window, cx, |_, _, cx| {
-                        update_appearance(cx, |appearance| *appearance = Appearance::default());
+                        update_appearance(cx, |appearance| {
+                            // they could not read the settings anymore
+                            *appearance = Appearance { language: appearance.language, ..Appearance::default() };
+                        });
                         update_layout(cx, |layout| *layout = Layout::default());
                     });
                 }),
             ))
             .child(section(
-                "All data",
-                "Starts over as if MxGitViewer had never been opened. Your repositories, their files and their commits are left alone.",
-                button("erase", "Clear everything").danger().on_click(move |_, window, cx| {
+                tr("All data"),
+                tr("Starts over as if MxGitViewer had never been opened. Your repositories, their files and their commits are left alone."),
+                button("erase", tr("Clear everything")).danger().on_click(move |_, window, cx| {
                     let on_erase: Rc<Erase> = on_erase.clone();
-                    let prompt: Prompt = Prompt::new("Clear everything?", "Clear everything")
-                        .message(ERASE_WARNING)
+                    let prompt: Prompt = Prompt::new(tr("Clear everything?"), tr("Clear everything"))
+                        .message(tr(ERASE_WARNING))
                         .danger();
                     prompt::open(prompt, window, cx, move |_, window, cx| {
                         let on_erase: Rc<Erase> = on_erase.clone();
@@ -330,88 +336,86 @@ fn render_appearance(scroll: &ScrollHandle, cx: &App) -> AnyElement {
         .overflow_y_scroll()
         .track_scroll(scroll)
         .gap(px(22.))
+        .child(section(tr("Language"), vec![language_menu().into_any_element()]))
         .child(section("Interface (Ctrl+Shift+M)", vec![
-            choice("Simple", interface == Interface::Simple, |cx| {
+            choice(tr("Simple"), interface == Interface::Simple, |cx| {
                 update_appearance(cx, |appearance| appearance.interface = Interface::Simple);
             })
-            .child(hint("Commit, pull, push and rollback"))
+            .child(hint(promise(Interface::Simple)))
             .into_any_element(),
-            choice("Complete", interface == Interface::Complete, |cx| {
+            choice(tr("Complete"), interface == Interface::Complete, |cx| {
                 update_appearance(cx, |appearance| appearance.interface = Interface::Complete);
             })
-            .child(hint("Every tool of Git and of your changelists"))
+            .child(hint(promise(Interface::Complete)))
             .into_any_element(),
-            choice("Expert", interface == Interface::Expert, |cx| {
+            choice(tr("Expert"), interface == Interface::Expert, |cx| {
                 update_appearance(cx, |appearance| appearance.interface = Interface::Expert);
             })
-            .child(hint("Also rewrites commits that are pushed").text_color(rgb(EXPERT)))
+            .child(hint(promise(Interface::Expert)).text_color(rgb(EXPERT)))
             .into_any_element(),
         ]))
         .when(has_conflicts, |page| {
-            page.child(section("Files in conflict", vec![
-                choice("Three panes", conflicts == ConflictView::Panes, |cx| {
+            page.child(section(tr("Files in conflict"), vec![
+                choice(tr("Three panes"), conflicts == ConflictView::Panes, |cx| {
                     update_appearance(cx, |appearance| appearance.conflicts = ConflictView::Panes);
                 })
                 .child(merge_miniature())
-                .child(hint("Yours, the result and theirs side by side"))
+                .child(hint(tr("Yours, the result and theirs side by side")))
                 .into_any_element(),
-                choice("Git markers", conflicts == ConflictView::Markers, |cx| {
+                choice(tr("Git markers"), conflicts == ConflictView::Markers, |cx| {
                     update_appearance(cx, |appearance| appearance.conflicts = ConflictView::Markers);
                 })
                 .child(markers_miniature())
-                .child(hint("The file as Git writes it, to edit by hand"))
+                .child(hint(tr("The file as Git writes it, to edit by hand")))
                 .into_any_element(),
             ]))
         })
-        .child(section("Repositories", vec![
-            choice("Tabs", switcher == RepositorySwitcher::Tabs, |cx| {
+        .child(section(tr("Repositories"), vec![
+            choice(tr("Tabs"), switcher == RepositorySwitcher::Tabs, |cx| {
                 update_appearance(cx, |appearance| appearance.repository_switcher = RepositorySwitcher::Tabs);
             })
             .child(preview(bar().child(block(44., ACCENT)).children([block(44., TEXT_FAINT), block(44., TEXT_FAINT)])))
             .into_any_element(),
-            choice("Dropdown", switcher == RepositorySwitcher::Menu, |cx| {
+            choice(tr("Dropdown"), switcher == RepositorySwitcher::Menu, |cx| {
                 update_appearance(cx, |appearance| appearance.repository_switcher = RepositorySwitcher::Menu);
             })
             .child(preview(bar().child(block(60., ACCENT)).child(icon("chevron-down", px(12.), rgb(TEXT_DIM)))))
             .into_any_element(),
         ]))
-        .child(section("Git actions", vec![
-            choice("Center", place == ActionsPlace::Center, |cx| {
+        .child(section(tr("Git actions"), vec![
+            choice(tr("Center"), place == ActionsPlace::Center, |cx| {
                 update_appearance(cx, |appearance| appearance.actions_place = ActionsPlace::Center);
             })
             .child(preview(bar().justify_center().child(actions())))
             .into_any_element(),
-            choice("Right", place == ActionsPlace::Right, |cx| {
+            choice(tr("Right"), place == ActionsPlace::Right, |cx| {
                 update_appearance(cx, |appearance| appearance.actions_place = ActionsPlace::Right);
             })
             .child(preview(bar().justify_end().child(actions())))
             .into_any_element(),
         ]))
-        .child(section("Animations", vec![
-            choice("On", animations == Animations::On, |cx| {
-                update_appearance(cx, |appearance| appearance.animations = Animations::On);
-            })
-            .child(hint(match motion::is_reduced() {
-                true => "Windows turns them off, in its accessibility settings",
-                false => "Panels, menus and buttons move",
-            }))
-            .into_any_element(),
-            choice("Off", animations == Animations::Off, |cx| {
-                update_appearance(cx, |appearance| appearance.animations = Animations::Off);
-            })
-            .child(hint("Nothing moves"))
-            .into_any_element(),
-        ]))
-        .child(section("Open panels and their sizes", vec![
-            choice("Same for every repository", !has_own_layouts, |cx| {
+        .child(section(tr("Open panels and their sizes"), vec![
+            choice(tr("Same for every repository"), !has_own_layouts, |cx| {
                 update_appearance(cx, |appearance| appearance.has_own_layouts = false);
             })
             .child(div().flex().gap(px(8.)).children([miniature(0.35, 0.), miniature(0.35, 0.)]))
             .into_any_element(),
-            choice("Own to each repository", has_own_layouts, |cx| {
+            choice(tr("Own to each repository"), has_own_layouts, |cx| {
                 update_appearance(cx, |appearance| appearance.has_own_layouts = true);
             })
             .child(div().flex().gap(px(8.)).children([miniature(0.35, 0.), miniature(0.2, 0.45)]))
+            .into_any_element(),
+        ]))
+        .child(section(tr("Animations"), vec![
+            choice(tr("On"), animations == Animations::On, |cx| {
+                update_appearance(cx, |appearance| appearance.animations = Animations::On);
+            })
+            // the choice would seem broken otherwise
+            .when(motion::is_reduced(), |card| card.child(hint(tr("Windows turns them off, in its accessibility settings"))))
+            .into_any_element(),
+            choice(tr("Off"), animations == Animations::Off, |cx| {
+                update_appearance(cx, |appearance| appearance.animations = Animations::Off);
+            })
             .into_any_element(),
         ]));
     div().relative().size_full().child(content).child(Scrollbar::vertical(scroll)).into_any_element()
@@ -478,6 +482,15 @@ fn markers_miniature() -> Div {
         ])
 }
 
+/// What each interface is for, in the settings and in the welcome.
+pub fn promise(interface: Interface) -> &'static str {
+    tr(match interface {
+        Interface::Simple => later("The basic tools of Git, to save and share your work simply."),
+        Interface::Complete => later("Every tool of Git, to master your branches, your changelists and your history."),
+        Interface::Expert => later("The complete interface, and the right to rewrite commits that are already on the server."),
+    })
+}
+
 pub fn hint(text: &'static str) -> Div {
     div().text_size(SMALL_FONT_SIZE).text_color(rgb(TEXT_DIM)).child(text)
 }
@@ -485,6 +498,27 @@ pub fn hint(text: &'static str) -> Div {
 /// Title bar in miniature.
 fn preview(bar: Div) -> Div {
     div().h(px(30.)).w_full().rounded(px(5.)).bg(rgb(WINDOW)).child(bar)
+}
+
+/// Every language, each one under its own name.
+pub fn language_menu() -> impl IntoElement {
+    let current: Language = Language::current();
+    let label: Div = div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .w(px(160.))
+        .text_size(FONT_SIZE)
+        .child(current.name())
+        .child(icon("chevron-down", px(12.), rgb(TEXT_DIM)));
+    menu_button("language", label).border_1().border_color(rgb(CONTROL_BORDER)).px(px(10.)).dropdown_menu(move |menu, _, _| {
+        [Language::English, Language::French].into_iter().fold(menu.min_w(px(180.)), |menu, language| {
+            let entry: PopupMenuItem = PopupMenuItem::new(language.name()).checked(language == current);
+            menu.item(entry.on_choose(move |_, _, cx| {
+                update_appearance(cx, |appearance| appearance.language = language);
+            }))
+        })
+    })
 }
 
 /// Option of a setting, shown as a card with its preview.
@@ -513,7 +547,7 @@ pub fn choice(label: &'static str, is_on: bool, pick: impl Fn(&mut App) + 'stati
                 .when(is_on, |row| row.child(icon("check", px(14.), rgb(LINK)))),
         )
         .on_click(move |_, _, cx| {
-            logs::action(format_args!("Choice “{label}”"));
+            logs::action(format_args!("Choice “{}”", english(label)));
             pick(cx);
         })
 }
@@ -532,7 +566,7 @@ impl Render for SettingsDialog {
             self.show(*first, cx);
         }
         let content: AnyElement = match self.page {
-            _ if found.is_empty() => empty_state("Nothing found").into_any_element(),
+            _ if found.is_empty() => empty_state(tr("Nothing found")).into_any_element(),
             Page::Appearance => render_appearance(&self.scroll, cx),
             Page::Git => self.render_git(),
             Page::Application => self.application.clone().into_any_element(),

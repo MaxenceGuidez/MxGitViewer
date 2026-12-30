@@ -11,6 +11,7 @@ use gpui_component::button::ButtonVariants as _;
 use gpui_component::input::{InputEvent, InputState};
 use gpui_component::{Disableable as _, WindowExt as _};
 use mx_git_viewer::git::identity::Identity;
+use mx_git_viewer::language::tr;
 use mx_git_viewer::logs;
 use std::rc::Rc;
 
@@ -41,7 +42,7 @@ impl IdentityDialog {
         let name: Entity<InputState> = dialog.read(cx).name.clone();
         window.open_dialog(cx, move |view, _, _| {
             let accepted: Entity<Self> = dialog.clone();
-            view.title(div().text_size(px(14.)).font_weight(gpui::FontWeight::SEMIBOLD).child("Who are you?"))
+            view.title(div().text_size(px(14.)).font_weight(gpui::FontWeight::SEMIBOLD).child(tr("Who are you?")))
                 .w(px(480.))
                 .bg(rgb(RAISED))
                 .on_ok(move |_, window, cx| {
@@ -111,19 +112,19 @@ impl Render for IdentityDialog {
             .gap(px(12.))
             .occlude()
             .child(div().text_color(rgb(TEXT_DIM)).child(
-                "Git writes your name and your e-mail in every commit. Everyone who can see the repository can read them.",
+                tr("Git writes your name and your e-mail in every commit. Everyone who can see the repository can read them."),
             ))
-            .child(row("Name", &self.name))
-            .child(row("E-mail", &self.email))
+            .child(row(tr("Name"), &self.name))
+            .child(row(tr("E-mail"), &self.email))
             .child(div().text_color(rgb(TEXT_DIM)).child(
-                "With the e-mail of your GitHub account, your commits show under your name there.",
+                tr("With the e-mail of your GitHub account, your commits show under your name there."),
             ))
             .child(
                 div()
                     .flex()
                     .justify_end()
                     .gap(px(8.))
-                    .child(button("cancel-identity", "Cancel").outline().on_click(|_, window, cx| window.close_dialog(cx)))
+                    .child(button("cancel-identity", tr("Cancel")).outline().on_click(|_, window, cx| window.close_dialog(cx)))
                     .child(
                         button("save-identity", self.confirm)
                             .primary()

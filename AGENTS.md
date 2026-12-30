@@ -53,6 +53,7 @@ Speed is the main feature: judge every change by its cost at startup, on refresh
 - `.github/workflows/release.yml`: tests, builds and publishes the version of every tag that is pushed. Started by hand,
   it does not publish: `gh workflow run release.yml`
 - `src/memory.rs`: gives the memory of large documents back to the system
+- `src/language.rs`: language of the interface, see "Languages". `assets/languages/french.json` has the texts
 - `src/settings.rs`: what is saved for the user. `Layout` is the panels and their sizes, `Appearance` the choices of the
   settings; `known` repositories are never displayed, they only tell `erase` where to look
 - `src/ui/`: panels; `model.rs` holds the state of a repository and runs every background job
@@ -81,7 +82,8 @@ Speed is the main feature: judge every change by its cost at startup, on refresh
   - `help_dialog.rs`: words of Git, icons, colors and shortcuts. Every new one goes there too. `paged_dialog.rs`
     is the frame that it shares with the settings
   - `logs_page.rs`: page of the help with the logs, which follows the file while it is open
-  - `welcome_dialog.rs`: only question of the very first start
+  - `welcome_dialog.rs`: only question of the very first start, about the language and the interface
+  - `tips.rs`: tooltips. `DESCRIPTIONS` explains the words of Git under the title, in every interface
   - `identity_dialog.rs` and `git_dialog.rs`: ask for a name and an e-mail, and offer to install Git, when they are missing
   - `file_picker.rs`: dialog to select files, for anything that needs some; `tree.rs` gives rows to every tree
   - `operation.rs`: merge, rebase and the like that are in progress, shown in the title bar and in the changes, with the
@@ -185,6 +187,20 @@ What they all follow:
 - Ask an answer to the button with `Asker::last`, before the work starts, then `answer`. `RepoModel::execute` already does
   for refusals, and `copy` for its check
 - A new button gets its press from `widgets.rs`. A new icon only gets a gesture of its own when it can act what it does
+
+## Languages
+
+- Texts are written in English in the code, which is also the key of their translation. `tr("Delete")` gives the one to
+  show, `text!("Delete {name}?", name)` fills it, `counted` picks the singular. A constant is marked with `later`, and
+  goes through `tr` where it is shown. Never cut a sentence in pieces: the order of the words changes
+- Only `src/ui` translates. Errors of the engine stay in English until `notify` or `tr_error` shows them, and logs are
+  always in English: `language::english` finds the text of the code back
+- Compare the English text or an enum, never what `tr` returned. Names of the user never go through `tr`
+- Words of Git are never translated: commit, push, pull, fetch, merge, rebase, stash, tag, remote, checkout, cherry-pick,
+  revert, reset, rollback, changelist, blame, diff, hash, repository… Branch, file, conflict and history are. The user
+  insists on it
+- `tests/languages.rs` fails on a text without its translation, and on a translation that nothing uses
+- What keeps a text while the language changes follows `LanguageChanged`, as `widgets::hinted` does for the fields
 
 ## Logs
 

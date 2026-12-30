@@ -11,7 +11,7 @@ use super::rewriting::{ask_drop, ask_reset, ask_reword, entry, open_rebase, refu
 use super::tag_dialog::TagDialog;
 use super::theme::*;
 use super::time;
-use super::widgets::{MenuEntry as _, clicks, close_button, copy, empty_state, field_toggle, icon, menu_button, ref_icons, ref_label, refresh_button, search_field, toggle_button, toolbar};
+use super::widgets::{MenuEntry as _, clicks, close_button, copy, empty_state, field_toggle, icon, menu_button, ref_icons, ref_label, refresh_button, hinted, search_field, toggle_button, toolbar};
 use gpui::{
     AnyElement, App, AppContext as _, Context, Div, Entity, FocusHandle, Focusable, InteractiveElement as _, IntoElement,
     KeyDownEvent, MouseButton, MouseDownEvent, ParentElement as _, Pixels, Point, Render, ScrollHandle, ScrollStrategy, SharedString,
@@ -27,6 +27,8 @@ use mx_git_viewer::git::diff::DiffSource;
 use mx_git_viewer::git::log::{Commit, Filter, Scope, Snapshot};
 use mx_git_viewer::git::refs::{Head, RefKind, Reference, Refs};
 use mx_git_viewer::git::ObjectId;
+use mx_git_viewer::language::{later, tr};
+use mx_git_viewer::text;
 use mx_git_viewer::logs;
 use mx_git_viewer::settings::Panel;
 use std::ops::Range;
@@ -62,7 +64,7 @@ pub struct LogPanel {
 
 impl LogPanel {
     pub fn new(model: Entity<RepoModel>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let search: Entity<InputState> = cx.new(|cx| InputState::new(window, cx).placeholder("Text or hash"));
+        let search: Entity<InputState> = cx.new(|cx| hinted(later("Text or hash"), window, cx));
         let subscriptions: Vec<Subscription> = vec![
             cx.observe(&model, |_, _, cx| cx.notify()),
             cx.subscribe_in(&model, window, |this, _, event, window, cx| match event {
@@ -269,7 +271,7 @@ impl LogPanel {
     fn branch_filter(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let model: Entity<RepoModel> = self.model.clone();
         let scope: &Scope = &model.read(cx).scope;
-        let label: String = if scope.branches.is_empty() { "Branch".into() } else { scope.branches.join(", ") };
+        let label: String = if scope.branches.is_empty() { tr("Branch").into() } else { scope.branches.join(", ") };
         let is_active: bool = !scope.branches.is_empty();
         let clear = |this: &mut Self, cx: &mut Context<Self>| {
             this.model.update(cx, |model, cx| model.set_scope(Scope::default(), cx));
@@ -287,8 +289,8 @@ impl LogPanel {
             let mut menu: PopupMenu = menu
                 .scrollable(true)
                 .max_h(px(420.))
-                .item(entry("All branches".into(), Vec::new()))
-                .item(entry("HEAD (current branch)".into(), vec!["HEAD".into()]))
+                .item(entry(tr("All branches").into(), Vec::new()))
+                .item(entry(tr("HEAD (current branch)").into(), vec!["HEAD".into()]))
                 .separator();
             for reference in snapshot.refs.all.iter().filter(|reference| matches!(reference.kind, RefKind::Local | RefKind::Remote)) {
                 menu = menu.item(entry(reference.name.clone(), vec![reference.name.clone()]));
@@ -302,7 +304,7 @@ impl LogPanel {
         let author: Option<String> = model.read(cx).filter.author.clone();
         let is_active: bool = author.is_some();
         let clear = |this: &mut Self, cx: &mut Context<Self>| this.update_filter(cx, |filter| filter.author = None);
-        let label: String = author.unwrap_or_else(|| "User".into());
+        let label: String = author.unwrap_or_else(|| tr("User").into());
         self.filter_button("filter-user", label, is_active, clear, cx).dropdown_menu(move |menu, _, cx| {
             let current: Option<String> = model.read(cx).filter.author.clone();
             let entry = |label: String, author: Option<String>| {
@@ -316,7 +318,7 @@ impl LogPanel {
                 })
             };
             let mut menu: PopupMenu =
-                menu.scrollable(true).max_h(px(420.)).item(entry("Everyone".into(), None)).separator();
+                menu.scrollable(true).max_h(px(420.)).item(entry(tr("Everyone").into(), None)).separator();
             for name in authors_by_activity(&model.read(cx).snapshot) {
                 menu = menu.item(entry(name.clone(), Some(name)));
             }
@@ -326,17 +328,17 @@ impl LogPanel {
 
     fn date_filter(&self, cx: &mut Context<Self>) -> impl IntoElement {
         const CHOICES: [(&str, i64); 4] =
-            [("Last 24 hours", DAY), ("Last 7 days", 7 * DAY), ("Last 30 days", 30 * DAY), ("Last year", 365 * DAY)];
+            [(later("Last 24 hours"), DAY), (later("Last 7 days"), 7 * DAY), (later("Last 30 days"), 30 * DAY), (later("Last year"), 365 * DAY)];
         let panel: Entity<Self> = cx.entity();
         let label: Option<&'static str> = self.since_label;
         let clear = |this: &mut Self, cx: &mut Context<Self>| {
             this.since_label = None;
             this.update_filter(cx, |filter| filter.since = None);
         };
-        self.filter_button("filter-date", label.unwrap_or("Date"), label.is_some(), clear, cx).dropdown_menu(move |menu, _, _| {
+        self.filter_button("filter-date", tr(label.unwrap_or(later("Date"))), label.is_some(), clear, cx).dropdown_menu(move |menu, _, _| {
             let entry = |text: &'static str, choice: Option<(&'static str, i64)>| {
                 let panel: Entity<Self> = panel.clone();
-                PopupMenuItem::new(text).checked(label == choice.map(|(label, _)| label)).on_choose(move |_, _, cx| {
+                PopupMenuItem::new(tr(text)).checked(label == choice.map(|(label, _)| label)).on_choose(move |_, _, cx| {
                     panel.update(cx, |panel, cx| {
                         panel.since_label = choice.map(|(label, _)| label);
                         let since: Option<i64> =
@@ -345,7 +347,7 @@ impl LogPanel {
                     });
                 })
             };
-            let menu: PopupMenu = menu.item(entry("Any time", None)).separator();
+            let menu: PopupMenu = menu.item(entry(later("Any time"), None)).separator();
             CHOICES.into_iter().fold(menu, |menu, choice| menu.item(entry(choice.0, Some(choice))))
         })
     }
@@ -353,16 +355,16 @@ impl LogPanel {
     fn path_filter(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let paths: Vec<String> = self.model.read(cx).filter.paths.clone();
         let label: String = match paths.as_slice() {
-            [] => "Paths".into(),
+            [] => tr("Paths").into(),
             [path] => path.trim_end_matches('/').rsplit('/').next().unwrap_or_default().to_owned(),
-            paths => format!("{} paths", paths.len()),
+            paths => text!("{value} paths", value = paths.len()),
         };
         let model: Entity<RepoModel> = self.model.clone();
         let clear = |this: &mut Self, cx: &mut Context<Self>| filter_paths(&this.model, Vec::new(), cx);
         self.filter_button("filter-path", label, !paths.is_empty(), clear, cx).dropdown_menu(move |menu, _, _| {
             let everything: PopupMenuItem = {
                 let model: Entity<RepoModel> = model.clone();
-                PopupMenuItem::new("All paths")
+                PopupMenuItem::new(tr("All paths"))
                     .checked(paths.is_empty())
                     .on_choose(move |_, _, cx| filter_paths(&model, Vec::new(), cx))
             };
@@ -372,10 +374,10 @@ impl LogPanel {
             let menu: PopupMenu = menu
                 .item(everything)
                 .separator()
-                .item(PopupMenuItem::new("Select files").on_choose(move |_, window, cx| {
+                .item(PopupMenuItem::new(tr("Select files")).on_choose(move |_, window, cx| {
                     select_paths(&selecting, window, cx);
                 }))
-                .item(PopupMenuItem::new("Enter a path").on_choose(move |_, window, cx| {
+                .item(PopupMenuItem::new(tr("Enter a path")).on_choose(move |_, window, cx| {
                     enter_path(&typing, window, cx);
                 }));
             if paths.is_empty() { return menu; }
@@ -383,7 +385,7 @@ impl LogPanel {
                 menu.item(PopupMenuItem::new(path.clone()).checked(true).disabled(true))
             });
             let hidden: usize = paths.len().saturating_sub(SHOWN);
-            menu.when(hidden > 0, |menu| menu.label(format!("and {hidden} more")))
+            menu.when(hidden > 0, |menu| menu.label(text!("and {hidden} more", hidden)))
         })
     }
 
@@ -413,7 +415,7 @@ impl LogPanel {
             .when(!is_simple, |bar| {
                 let glyph: &str = if is_narrow { "panel-top" } else { "panel-left" };
                 bar.child(
-                    toggle_button("toggle-branches", glyph, "Branches", layout(cx).has_branches)
+                    toggle_button("toggle-branches", glyph, tr("Branches"), layout(cx).has_branches)
                         .on_click(|_, _, cx| update_layout(cx, |layout| layout.has_branches = !layout.has_branches)),
                 )
             })
@@ -427,12 +429,12 @@ impl LogPanel {
                                 // as far from the side as from the top and bottom of the field
                                 .mr(px(-10.))
                                 .children(is_shown(filter.regex).then(|| {
-                                    field_toggle("regex", "regex", "Regular expression", filter.regex).on_click(cx.listener(
+                                    field_toggle("regex", "regex", tr("Regular expression"), filter.regex).on_click(cx.listener(
                                         |this, _, _, cx| this.update_filter(cx, |filter| filter.regex = !filter.regex),
                                     ))
                                 }))
                                 .children(is_shown(filter.match_case).then(|| {
-                                    field_toggle("case", "case-sensitive", "Match case", filter.match_case).on_click(
+                                    field_toggle("case", "case-sensitive", tr("Match case"), filter.match_case).on_click(
                                         cx.listener(|this, _, _, cx| {
                                             this.update_filter(cx, |filter| filter.match_case = !filter.match_case);
                                         }),
@@ -570,7 +572,7 @@ impl LogPanel {
             .gap(px(8.))
             .bg(rgb(if is_selected { selection } else { IN_HEAD }))
             .when(!is_selected, |row| row.hover(|style| style.bg(rgb(IN_HEAD_HOVER))))
-            .child(div().flex_1().min_w_0().truncate().italic().child("Uncommitted changes"))
+            .child(div().flex_1().min_w_0().truncate().italic().child(tr("Uncommitted changes")))
             .child(div().flex_none().text_color(rgb(TEXT_DIM)).child(count_label(model.status.changes.len())))
             .on_mouse_down(MouseButton::Left, cx.listener(move |this, event: &MouseDownEvent, window, cx| {
                 select(this, window, cx);
@@ -597,9 +599,9 @@ fn filter_paths(model: &Entity<RepoModel>, paths: Vec<String>, cx: &mut App) {
 fn select_paths(model: &Entity<RepoModel>, window: &mut Window, cx: &mut App) {
     let state: &RepoModel = model.read(cx);
     let files: Files = Files::Worktree { workdir: state.workdir.clone(), changes: state.status.changes.clone() };
-    let picker: FilePicker = FilePicker::new(files, "Show history").selected(state.filter.paths.clone()).allow_none();
+    let picker: FilePicker = FilePicker::new(files, tr("Show history")).selected(state.filter.paths.clone()).allow_none();
     let model: Entity<RepoModel> = model.clone();
-    picker.open("Select files", window, cx, move |selection, _, cx| filter_paths(&model, selection.paths, cx));
+    picker.open(tr("Select files"), window, cx, move |selection, _, cx| filter_paths(&model, selection.paths, cx));
 }
 
 fn enter_path(model: &Entity<RepoModel>, window: &mut Window, cx: &mut App) {
@@ -607,8 +609,8 @@ fn enter_path(model: &Entity<RepoModel>, window: &mut Window, cx: &mut App) {
         [path] => path.clone(),
         _ => String::new(),
     };
-    let prompt: Prompt = Prompt::new("Filter by path", "Filter")
-        .message("File or folder, relative to the repository root. Deleted ones work too. Leave empty to show everything.")
+    let prompt: Prompt = Prompt::new(tr("Filter by path"), tr("Filter"))
+        .message(tr("File or folder, relative to the repository root. Deleted ones work too. Leave empty to show everything."))
         .input("src/app", current)
         .allow_empty();
     let model: Entity<RepoModel> = model.clone();
@@ -729,10 +731,10 @@ fn commit_menu(
             PopupMenuItem::new(label).on_choose(move |_, window, cx| ask(&model, window, cx)).unless(refusal)
         };
         return menu
-            .item(PopupMenuItem::new("Open changes").on_choose(|_, _, cx| open_changes(cx)))
+            .item(PopupMenuItem::new(tr("Open changes")).on_choose(|_, _, cx| open_changes(cx)))
             .separator()
-            .item(entry("Rollback", (!has_tracked).then_some(NOTHING_TO_ROLL_BACK), ask_roll_back_all))
-            .item(entry("Delete new files", (!has_new).then_some(NO_NEW_FILE), ask_delete_new));
+            .item(entry(tr("Rollback"), (!has_tracked).then_some(NOTHING_TO_ROLL_BACK), ask_roll_back_all))
+            .item(entry(tr("Delete new files"), (!has_new).then_some(NO_NEW_FILE), ask_delete_new));
     }
     let Some(id) = state.selected else { return menu };
     let hash: String = id.to_string();
@@ -759,18 +761,18 @@ fn commit_menu(
     let new_branch: PopupMenuItem = {
         let model: Entity<RepoModel> = model.clone();
         let hash: String = hash.clone();
-        PopupMenuItem::new("New branch")
+        PopupMenuItem::new(tr("New branch"))
             .on_choose(move |_, window, cx| ask_new_branch(&model, hash.clone(), window, cx))
     };
     let new_tag: PopupMenuItem = {
         let model: Entity<RepoModel> = model.clone();
-        PopupMenuItem::new("New tag").on_choose(move |_, window, cx| TagDialog::open(model.clone(), id, window, cx))
+        PopupMenuItem::new(tr("New tag")).on_choose(move |_, window, cx| TagDialog::open(model.clone(), id, window, cx))
     };
     let reset: PopupMenuItem = {
         let (model, target): (Entity<RepoModel>, String) = (model.clone(), target.clone());
-        PopupMenuItem::new(format!("Reset {target} to here"))
+        PopupMenuItem::new(text!("Reset {target} to here", target))
             .on_choose(move |_, window, cx| ask_reset(&model, id, &target, window, cx))
-            .unless(in_progress.or(is_head.then_some("Your branch is already there")))
+            .unless(in_progress.or(is_head.then_some(tr("Your branch is already there"))))
     };
     let rewriting = |label: &'static str, refusal: Option<&'static str>, ask: Rewriting| {
         let model: Entity<RepoModel> = model.clone();
@@ -778,21 +780,21 @@ fn commit_menu(
         Some(item.on_choose(move |_, window, cx| ask(&model, id, window, cx)).unless(refusal))
     };
     let undo: Option<PopupMenuItem> =
-        rewriting("Undo commit", in_progress, undo_commit).filter(|_| is_head && has_parent);
+        rewriting(tr("Undo commit"), in_progress, undo_commit).filter(|_| is_head && has_parent);
     let is_alone: bool = is_head && !has_parent;
     let rewrites: [Option<PopupMenuItem>; 3] = [
-        rewriting("Reword commit", refused, ask_reword),
-        rewriting("Drop commit", refused.or(is_alone.then_some("A branch needs one commit at least")), ask_drop),
-        rewriting("Interactive rebase from here", refused, open_rebase),
+        rewriting(tr("Reword commit"), refused, ask_reword),
+        rewriting(tr("Drop commit"), refused.or(is_alone.then_some(tr("A branch needs one commit at least"))), ask_drop),
+        rewriting(tr("Interactive rebase from here"), refused, open_rebase),
     ];
     let back: Option<PopupMenuItem> = state.backup().filter(|_| is_head).and_then(|_| {
         let model: Entity<RepoModel> = model.clone();
-        let item: PopupMenuItem = entry("Undo last rewrite", state.back_loses_pushed(), cx)?;
+        let item: PopupMenuItem = entry(tr("Undo last rewrite"), state.back_loses_pushed(), cx)?;
         Some(item.on_choose(move |_, window, cx| restore(&model, window, cx)))
     });
-    let hashes: [(&'static str, String); 2] = [("Full hash", hash.clone()), ("Short hash", hash[..8].to_owned())];
+    let hashes: [(&'static str, String); 2] = [(tr("Full hash"), hash.clone()), (tr("Short hash"), hash[..8].to_owned())];
     let is_simple: bool = is_simple(cx);
-    menu.submenu("Copy…", window, cx, move |menu, _, _| {
+    menu.submenu(tr("Copy…"), window, cx, move |menu, _, _| {
         hashes.iter().cloned().fold(menu, |menu, (label, text)| {
             menu.item(PopupMenuItem::new(label).on_choose(move |_, window, cx| copy(text.clone(), label, window, cx)))
         })
@@ -801,19 +803,19 @@ fn commit_menu(
     .item(new_branch)
     .when(!is_simple, |menu| {
         menu.item(new_tag)
-            .item(git("Checkout", CHECKING_OUT, &["checkout", "--detach", &hash])
-                .unless(in_progress.or(is_head.then_some("You are already on this commit"))))
+            .item(git(tr("Checkout"), CHECKING_OUT, &["checkout", "--detach", &hash])
+                .unless(in_progress.or(is_head.then_some(tr("You are already on this commit")))))
     })
     .separator()
     .when(!is_simple, |menu| {
         let refusal: Option<&'static str> = match (in_head, is_merge) {
-            (true, _) => Some("Your branch already has this commit"),
-            (_, true) => Some("A merge has two sides, and Git does not know which one to copy"),
+            (true, _) => Some(tr("Your branch already has this commit")),
+            (_, true) => Some(tr("A merge has two sides, and Git does not know which one to copy")),
             _ => None,
         };
-        menu.item(git("Cherry-pick", "Cherry-picking…", &["cherry-pick", &hash]).unless(in_progress.or(refusal)))
+        menu.item(git(tr("Cherry-pick"), later("Cherry-picking…"), &["cherry-pick", &hash]).unless(in_progress.or(refusal)))
     })
-    .item(git("Revert this commit", "Reverting…", &revert_args(&hash, is_merge))
+    .item(git(tr("Revert this commit"), later("Reverting…"), &revert_args(&hash, is_merge))
         .unless(in_progress.or((!in_head).then_some(NOT_IN_BRANCH))))
     .when(!is_simple, |menu| menu.separator())
     .when_some(undo, |menu, undo| menu.item(undo))
@@ -856,7 +858,7 @@ impl Render for LogPanel {
                     .on_key_down(cx.listener(Self::on_key))
                     .map(|list| {
                         if count == 0 {
-                            return list.when(!is_loading, |list| list.child(empty_state("No commits to show")));
+                            return list.when(!is_loading, |list| list.child(empty_state(tr("No commits to show"))));
                         }
                         list.child(
                             uniform_list("commits", count, cx.processor(Self::render_rows))

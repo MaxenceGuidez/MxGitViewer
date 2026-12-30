@@ -19,10 +19,15 @@ use gpui_component::scroll::Scrollbar;
 use gpui_component::tooltip::Tooltip;
 use mx_git_viewer::git::line_changes::LineChangeKind;
 use mx_git_viewer::git::status::ChangeKind;
+use mx_git_viewer::language::{later, tr};
 use std::ops::Range;
 
 /// What the search finds the logs by, in lowercase.
-const LOGS_WORDS: &str = "logs log errors warnings crashes actions debug history of the application files folder day";
+const LOGS_WORDS: &str = later("logs log errors warnings crashes actions debug history of the application files folder day");
+fn is_about_logs(word: &str) -> bool {
+    LOGS_WORDS.contains(word) || tr(LOGS_WORDS).contains(word)
+}
+
 /// File types side by side.
 const COLUMNS: usize = 2;
 
@@ -482,13 +487,13 @@ impl Page {
 
     fn name(self) -> &'static str {
         match self {
-            Self::Git => "Words of Git",
-            Self::Branches => "Branches and history",
-            Self::Colors => "Colors",
-            Self::Files => "File types",
-            Self::Editor => "Editor and diffs",
-            Self::Shortcuts => "Shortcuts",
-            Self::Logs => "Logs",
+            Self::Git => tr("Words of Git"),
+            Self::Branches => tr("Branches and history"),
+            Self::Colors => tr("Colors"),
+            Self::Files => tr("File types"),
+            Self::Editor => tr("Editor and diffs"),
+            Self::Shortcuts => tr("Shortcuts"),
+            Self::Logs => tr("Logs"),
         }
     }
 
@@ -527,7 +532,7 @@ impl Page {
 impl Section {
     /// Topics that a search in lowercase finds. The title counts for all of them.
     fn matching(&self, query: &str) -> Vec<&'static Topic> {
-        let title: String = self.title.to_lowercase();
+        let title: String = tr(self.title).to_lowercase();
         self.topics.iter().filter(|topic| topic.matches(&title, query)).collect()
     }
 }
@@ -539,7 +544,7 @@ impl Topic {
             Sample::Command(command) => std::slice::from_ref(command),
             _ => &[],
         };
-        let words: String = format!("{title} {} {} {}", self.name, self.text, keys.join(" ")).to_lowercase();
+        let words: String = format!("{title} {} {} {}", tr(self.name), tr(self.text), keys.join(" ")).to_lowercase();
         query.split_whitespace().all(|word| words.contains(word))
     }
 }
@@ -570,7 +575,7 @@ impl HelpDialog {
     fn open_at(page: Page, window: &mut Window, cx: &mut App) {
         if window.has_active_dialog(cx) { return; }
         let dialog: Entity<Self> = cx.new(|cx| {
-            let search: Entity<InputState> = cx.new(|cx| InputState::new(window, cx).placeholder("Search help"));
+            let search: Entity<InputState> = cx.new(|cx| InputState::new(window, cx).placeholder(tr("Search help")));
             let subscription: Subscription = cx.observe(&search, |this: &mut Self, search, cx| {
                 let query: String = search.read(cx).value().to_lowercase();
                 // the blinking cursor of the field notifies too
@@ -597,18 +602,18 @@ impl HelpDialog {
             dialog.show(page, window, cx);
             dialog
         });
-        paged_dialog::open("Help", dialog, window, cx);
+        paged_dialog::open(later("Help"), dialog, window, cx);
     }
 
     fn show(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
-        let hint: &str = if page == Page::Logs { "Search logs" } else { "Search help" };
+        let hint: &str = if page == Page::Logs { tr("Search logs") } else { tr("Search help") };
         self.search.update(cx, |search, cx| search.set_placeholder(hint, window, cx));
         self.page = page;
         self.page_scroll.set_offset(Point::default());
         self.logs = match page {
             // words that lead to the page are not in its lines
             Page::Logs => {
-                let query: &str = if LOGS_WORDS.contains(self.query.trim()) { "" } else { &self.query };
+                let query: &str = if is_about_logs(self.query.trim()) { "" } else { &self.query };
                 LogsPage::read_new(query, cx)
             }
             _ => None,
@@ -726,8 +731,8 @@ fn render_page(page: Page, query: &str, scroll: &ScrollHandle) -> AnyElement {
                 .min_h(px(26.))
                 .gap(px(12.))
                 .child(div().flex().flex_none().items_center().w(page.sample_width()).child(render_sample(topic.sample, index)))
-                .child(div().flex_none().w(px(160.)).child(topic.name))
-                .child(div().flex_1().min_w_0().text_color(rgb(TEXT_DIM)).child(topic.text))
+                .child(div().flex_none().w(px(160.)).child(tr(topic.name)))
+                .child(div().flex_1().min_w_0().text_color(rgb(TEXT_DIM)).child(tr(topic.text)))
         });
         Some(
             div()
@@ -735,7 +740,7 @@ fn render_page(page: Page, query: &str, scroll: &ScrollHandle) -> AnyElement {
                 .flex_col()
                 // texts of several lines need some air
                 .gap(px(if page == Page::Git { 9. } else { 3. }))
-                .child(div().pb(px(5.)).font_weight(gpui::FontWeight::SEMIBOLD).child(section.title))
+                .child(div().pb(px(5.)).font_weight(gpui::FontWeight::SEMIBOLD).child(tr(section.title)))
                 .children(rows),
         )
     });
@@ -758,7 +763,7 @@ impl Render for HelpDialog {
         let has_results = |page: &Page| match page {
             Page::Files => !self.kinds.is_empty(),
             // the search goes on in the lines, once they are on screen
-            Page::Logs => self.page == Page::Logs || query.split_whitespace().all(|word| LOGS_WORDS.contains(word)),
+            Page::Logs => self.page == Page::Logs || query.split_whitespace().all(is_about_logs),
             page => page.sections().iter().any(|section| !section.matching(query).is_empty()),
         };
         let found: Vec<Page> = Page::ALL.into_iter().filter(has_results).collect();
@@ -767,11 +772,11 @@ impl Render for HelpDialog {
             self.show(*first, window, cx);
         }
         let content: AnyElement = match self.page {
-            _ if found.is_empty() => empty_state("Nothing found").into_any_element(),
+            _ if found.is_empty() => empty_state(tr("Nothing found")).into_any_element(),
             Page::Files => self.render_kinds(cx),
             Page::Logs => match &self.logs {
                 Some(logs) => logs.clone().into_any_element(),
-                None => empty_state("There is no folder for the logs").into_any_element(),
+                None => empty_state(tr("There is no folder for the logs")).into_any_element(),
             },
             page => render_page(page, query, &self.page_scroll),
         };
@@ -794,6 +799,17 @@ impl Render for HelpDialog {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use mx_git_viewer::language::is_translated;
+
+    #[test]
+    fn topics_are_translated() {
+        for section in Page::ALL.into_iter().flat_map(Page::sections) {
+            let texts = section.topics.iter().flat_map(|topic| [topic.name, topic.text]).filter(|text| !text.is_empty());
+            for text in texts.chain([section.title]) {
+                assert!(is_translated(text), "{text}");
+            }
+        }
+    }
 
     #[test]
     fn topics_are_found_by_their_section_and_words() {
