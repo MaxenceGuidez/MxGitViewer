@@ -97,6 +97,7 @@ const BRANCHES: &[Section] = &[
             topic(Sample::Icon("star", YELLOW), "Main branch", "The one named main or master, when you are on another"),
             topic(Sample::Icon("git-branch", TEXT_DIM), "Other branch", ""),
             topic(Sample::Icon("tag", TAG_GREY), "Tag", ""),
+            topic(Sample::Icon("server", TEXT_DIM), "Remotes", "Servers of the repository: add, change or remove them"),
             topic(Sample::Icon("folder", FOLDER), "Folder", "Branches whose names start the same, such as feature/"),
         ],
     },
@@ -148,6 +149,11 @@ const GIT: &[Section] = &[
             ),
             topic(Sample::Command("git tag"), "Tag", "A name that stays on its commit, such as a version"),
             topic(
+                Sample::Command("git tag --annotate"),
+                "Annotated tag",
+                "A tag with a message, who made it and when. The details of its commit show them",
+            ),
+            topic(
                 Sample::Command("git blame"),
                 "Blame",
                 "Who last changed each line of a file, and in which commit. JetBrains calls it Annotate",
@@ -179,13 +185,13 @@ const GIT: &[Section] = &[
             topic(
                 Sample::Command("git remote"),
                 "Remote",
-                "Copy of the repository on a server. The first one is named origin",
+                "Copy of the repository on a server. The first one is named origin, and there can be others",
             ),
             topic(Sample::Command("git clone"), "Clone", "Copies a whole repository from a server"),
             topic(
                 Sample::Command("git fetch"),
                 "Fetch",
-                "Reads what is new on the server, without touching your files",
+                "Reads what is new on the server, without touching your files. It also runs by itself, about once a minute",
             ),
             topic(Sample::Command("git pull"), "Pull", "Fetches, then brings what is new into your branch"),
             topic(Sample::Command("git push"), "Push", "Sends your commits to the server"),
@@ -396,7 +402,7 @@ const EDITOR: &[Section] = &[
             topic(
                 Sample::Icon("user-round-pen", TEXT_DIM),
                 "Show or hide the blame",
-                "Beside the text of a file: when each line last changed, and by whom",
+                "Beside the text of a file, or both sides of a diff: when each line last changed, and by whom",
             ),
             topic(Sample::Background(BLAME_LATEST), "Strong blue", "Lines of the latest commits. The older a commit, the fainter"),
             topic(solid(SELECTION), "Bright blue", "Lines of the commit under the mouse. Click to see it in the history"),
@@ -439,7 +445,7 @@ const SHORTCUTS: &[Section] = &[
             topic(Sample::Keys(&["Alt+0"]), "Changes", "Show or hide them"),
             topic(Sample::Keys(&["Alt+9"]), "History", "Show or hide it"),
             topic(Sample::Keys(&["Ctrl+P"]), "Find files", ""),
-            topic(Sample::Keys(&["F5"]), "Refresh", ""),
+            topic(Sample::Keys(&["F5"]), "Refresh", "Reads the files, the changes and the history on this computer again, as every Refresh button does. It runs by itself when something changes there. Only Fetch asks the server"),
             topic(Sample::Keys(&["Ctrl+Shift+M"]), "Switch interface", "Between the simple and the complete one. The expert one is in the settings"),
         ],
     },

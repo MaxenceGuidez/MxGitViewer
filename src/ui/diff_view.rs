@@ -1,7 +1,7 @@
 //! Both versions of a file side by side, in two editors kept level by blank rows. The file of the working tree is edited
 //! there, committed versions are only displayed. Between them, boxes pick what goes into the commit.
 
-use super::file_editor::{FileEditor, FileEditorEvent, Role, SMALL_TEXT};
+use super::file_editor::{FileEditor, FileEditorEvent, NOT_COMMITTED, Role, SMALL_TEXT};
 use super::inclusion::Inclusion;
 use super::layout::is_simple;
 use super::model::RepoModel;
@@ -20,8 +20,10 @@ use gpui_component::input::{
     RangeDecorationStyle, Rope, RopeExt as _, Spacer, SpacerProvider,
 };
 use mx_git_viewer::filesystem::text::{self, NotEditable, TextFile};
+use mx_git_viewer::git::blame::Target;
 use mx_git_viewer::git::contents::{self, Version};
 use mx_git_viewer::git::diff::{self, DiffRow, DiffSource, FileDiff, RowKey, RowKind};
+use mx_git_viewer::git::line_changes::LineChange;
 use mx_git_viewer::git::status::{ChangeKind, FileChange};
 use std::cell::{Cell, RefCell};
 use std::ops::Range;
@@ -324,6 +326,8 @@ impl BoxKind {
 pub enum DiffViewEvent {
     /// The content of the disk is needed.
     Reload,
+    /// The blame came, went, or was read.
+    Blame,
 }
 
 /// Editor of a side, with what the diff adds to it.
@@ -354,6 +358,8 @@ pub struct DiffView {
     anchor: Option<usize>,
     /// Middle column on screen.
     column: Rc<Cell<Bounds<Pixels>>>,
+    /// Both sides tell who wrote their lines.
+    is_blamed: bool,
     /// The choice of the view covers the end of the bar.
     pub has_selector: bool,
     _release: Subscription,
@@ -385,6 +391,7 @@ impl DiffView {
             line: 0,
             anchor: None,
             column: Rc::default(),
+            is_blamed: false,
             has_selector: false,
             _release: release,
         };
@@ -436,6 +443,7 @@ impl DiffView {
         self.change = change;
         let Versions { diff, sides } = versions;
         let mut is_taken: bool = true;
+        let old: Option<Rope> = self.panes[0].as_ref().map(|pane| pane.state.read(cx).text().clone());
         for (side, version) in sides.into_iter().enumerate() {
             let Some((file, role)) = version else {
                 self.panes[side] = None;
@@ -461,6 +469,7 @@ impl DiffView {
         if self.panes[self.leader.get()].is_none() {
             self.leader.set(1 - self.leader.get());
         }
+        self.follow_committed(old.as_ref(), cx);
         // the text can be ahead of the disk
         let is_ahead: bool = self.editor(1).is_some_and(|editor| !is_taken || editor.read(cx).is_edited(cx));
         if is_ahead {
@@ -494,6 +503,7 @@ impl DiffView {
         };
         let model: Entity<RepoModel> = self.model.clone();
         let editor: Entity<FileEditor> = cx.new(|cx| FileEditor::new(model, path, file, None, role, window, cx));
+        editor.update(cx, |editor, _| editor.is_blame_after = side == 1);
         let state: Entity<EditorState> = editor.read(cx).state.clone();
         let provider: Rc<Side> = Rc::new(Side {
             shown: self.shown.clone(),
@@ -509,7 +519,12 @@ impl DiffView {
             cx.subscribe(&editor, |this, _, event, cx| match event {
                 FileEditorEvent::Edited => this.compare(cx),
                 FileEditorEvent::Reload => cx.emit(DiffViewEvent::Reload),
-                FileEditorEvent::Arranged | FileEditorEvent::Scrolled => cx.notify(),
+                FileEditorEvent::Blame(is_blamed) => this.set_blamed(*is_blamed, cx),
+                FileEditorEvent::Arranged => {
+                    cx.emit(DiffViewEvent::Blame);
+                    cx.notify();
+                }
+                FileEditorEvent::Scrolled => cx.notify(),
             }),
             cx.subscribe_in(&state, window, move |this, _, event, window, cx| {
                 if matches!(event, InputEvent::Focus) {
@@ -600,7 +615,83 @@ impl DiffView {
             pane.words.set(words, cx);
             pane.state.update(cx, |state, cx| state.refresh_spacers(cx));
         }
+        drop(shown);
+        self.arrange_blame(cx);
         cx.notify();
+    }
+
+    /// Version whose commits are named beside a side. None when no commit has it.
+    fn target(&self, side: usize) -> Option<Target> {
+        let FileChange { path, old_path, .. } = &self.change;
+        let old: Option<String> = old_path.clone();
+        match self.source {
+            DiffSource::Commit { id, .. } if side == 1 => Some(Target { commit: Some(id), names: vec![path.clone()] }),
+            DiffSource::Commit { parent, .. } => {
+                Some(Target { commit: Some(parent?), names: vec![old.unwrap_or_else(|| path.clone())] })
+            }
+            // the edited side comes from the committed one
+            DiffSource::Worktree => {
+                self.panes[0].as_ref()?;
+                Some(Target { commit: None, names: old.into_iter().chain([path.clone()]).collect() })
+            }
+        }
+        .filter(|_| self.panes[side].is_some())
+    }
+
+    /// Why nobody can be named beside this diff.
+    pub fn blame_refusal(&self) -> Option<&'static str> {
+        let has_target: bool = [0, 1].into_iter().any(|side| self.target(side).is_some());
+        (!has_target).then_some(NOT_COMMITTED)
+    }
+
+    pub fn is_blamed(&self) -> bool {
+        self.is_blamed
+    }
+
+    pub fn is_blaming(&self, cx: &App) -> bool {
+        self.panes.iter().flatten().any(|pane| pane.editor.read(cx).is_blaming(cx))
+    }
+
+    pub fn set_blamed(&mut self, is_blamed: bool, cx: &mut Context<Self>) {
+        self.is_blamed = is_blamed;
+        self.arrange_blame(cx);
+        cx.emit(DiffViewEvent::Blame);
+        cx.notify();
+    }
+
+    /// Gives its blame to each side, or takes it back.
+    fn arrange_blame(&self, cx: &mut Context<Self>) {
+        let refusal: Result<(), &'static str> = self.blame_refusal().map_or(Ok(()), Err);
+        for (side, pane) in self.panes.iter().enumerate() {
+            let Some(pane) = pane else { continue };
+            let target: Option<Target> = self.target(side).filter(|_| self.is_blamed);
+            // the version of a commit is the one on screen
+            let is_edited: bool = target.is_some() && side == 1 && self.source == DiffSource::Worktree;
+            let changes: Vec<LineChange> = if is_edited { self.shown.borrow().diff.changes() } else { Vec::new() };
+            pane.editor.update(cx, |editor, cx| {
+                editor.diff_blame = Some(refusal);
+                editor.show_blame(target, changes, cx);
+            });
+        }
+    }
+
+    /// Reads who wrote the lines again when the committed text is not the `old` one anymore.
+    fn follow_committed(&self, old: Option<&Rope>, cx: &mut Context<Self>) {
+        let Some((old, pane)) = old.zip(self.panes[0].as_ref()).filter(|_| self.is_blamed) else { return };
+        let is_new: bool = pane.state.read(cx).text() != old;
+        self.follow_blame_of(is_new, cx);
+    }
+
+    /// Reads who wrote the lines again, if there are other commits.
+    pub fn follow_blame(&self, cx: &mut Context<Self>) {
+        self.follow_blame_of(false, cx);
+    }
+
+    fn follow_blame_of(&self, is_new: bool, cx: &mut Context<Self>) {
+        for (side, pane) in self.panes.iter().enumerate() {
+            let Some((pane, target)) = pane.as_ref().zip(self.target(side)) else { continue };
+            pane.editor.update(cx, |editor, cx| editor.follow_blame_of(target, is_new, cx));
+        }
     }
 
     /// Changed file whose rows can be picked for the next commit.
@@ -892,12 +983,13 @@ impl DiffView {
         let (area, top): (Bounds<Pixels>, Pixels) = rows_area(state);
         let (first, count): (usize, usize) = rows_on_screen(area, top);
         let inclusion: Option<&Inclusion> = self.pickable(cx).map(|path| self.model.read(cx).inclusion(path));
+        let right: Pixels = pane.right() - self.editor(side).map_or(px(0.), |editor| editor.read(cx).room_after());
         for (index, row) in self.shown.borrow().diff.rows.iter().enumerate().skip(first).take(count) {
             let color: Option<Hsla> =
                 if row.side(side).is_some() { color_of(row, inclusion) } else { Some(rgb(DIFF_EMPTY).into()) };
             let Some(color) = color else { continue };
             let place: Point<Pixels> = point(area.right(), top + LINE_HEIGHT * index as f32);
-            let edge: Bounds<Pixels> = Bounds::new(place, size(pane.right() - area.right(), LINE_HEIGHT));
+            let edge: Bounds<Pixels> = Bounds::new(place, size(right - area.right(), LINE_HEIGHT));
             window.paint_quad(fill(edge.intersect(&Bounds::from_corners(area.origin, pane.bottom_right())), color));
         }
     }

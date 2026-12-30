@@ -12,14 +12,14 @@ use super::settings_dialog::{SettingsDialog, notice_dot};
 use super::tab_strip::{Behavior, TabStrip, move_item};
 use super::theme::*;
 use super::updates::{Product, Updates};
-use super::widgets::{button, close_button, dragged_label, icon, icon_button, menu_button, notify};
+use super::widgets::{Turn, button, close_button, dragged_label, icon, icon_button, menu_button, notify};
 use anyhow::Result;
 use futures::StreamExt as _;
 use futures::channel::mpsc::UnboundedReceiver;
 use gpui::{
     AnyElement, App, AppContext as _, ClickEvent, Context, DismissEvent, Div, DragMoveEvent, Entity, ExternalPaths,
     Focusable as _, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
-    PathPromptOptions, Render, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Subscription, Task,
+    PathPromptOptions, Render, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Subscription, Svg, Task,
     Window, WindowBounds, div, prelude::FluentBuilder as _, px, rgb,
 };
 use gpui_component::button::ButtonVariants as _;
@@ -69,6 +69,8 @@ pub struct Workspace {
     /// Open while it exists.
     branch_picker: Option<(Entity<BranchPicker>, Subscription)>,
     is_repository_menu_open: bool,
+    /// Of the button that fetches.
+    turn: Turn,
     strip: TabStrip<Self>,
     save_task: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
@@ -120,6 +122,7 @@ impl Workspace {
             updates,
             branch_picker: None,
             is_repository_menu_open: false,
+            turn: Turn::default(),
             strip: TabStrip::new(Behavior {
                 id: "repository-tabs",
                 background: WINDOW,
@@ -220,10 +223,10 @@ impl Workspace {
                     tab.path = model.read(cx).workdir.clone();
                     tab.observers = vec![
                         cx.observe(&model, |_, _, cx| cx.notify()),
-                        cx.subscribe_in(&model, window, |this, model, event, window, cx| {
-                            if matches!(event, ModelEvent::RepositoryChanged) {
-                                this.reopen(model, window, cx);
-                            }
+                        cx.subscribe_in(&model, window, |this, model, event, window, cx| match event {
+                            ModelEvent::RepositoryChanged => this.reopen(model, window, cx),
+                            ModelEvent::Activity => this.follow_turn(cx),
+                            _ => {}
                         }),
                     ];
                     let is_repository: bool = model.read(cx).is_repository();
@@ -249,12 +252,18 @@ impl Workspace {
         }
         self.set_active_visible(true, cx);
         self.set_active_focused(window.is_window_active(), cx);
+        self.follow_turn(cx);
         if let Some(view) = self.active_view() {
             view.focus_handle(cx).focus(window, cx);
         }
         self.strip.show(self.active);
         self.remember_tabs();
         cx.notify();
+    }
+
+    fn follow_turn(&mut self, cx: &mut Context<Self>) {
+        let is_on: bool = self.active_view().is_some_and(|view| view.read(cx).model.read(cx).is_asking_remotes());
+        self.turn.follow(is_on, |this| &mut this.turn, cx);
     }
 
     /// Shows a folder again once it became a repository, or stopped being one.
@@ -507,7 +516,7 @@ impl Workspace {
         let state: &RepoModel = model.read(cx);
         if !state.is_repository() {
             let is_idle: bool = state.busy.is_none();
-            let create: Stateful<Div> = title_button("Create repository", "folder-git-2", 0, TEXT, is_idle)
+            let create: Stateful<Div> = title_button("Create repository", title_icon("folder-git-2"), 0, TEXT, is_idle)
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .when(is_idle, |button| button.on_click(move |_, window, cx| InitDialog::open(model.clone(), window, cx)));
             return Some(create.flex_none().into_any_element());
@@ -528,7 +537,7 @@ impl Workspace {
             .head_target()
             .filter(|_| is_forced)
             .and_then(|head| state.force_push_over(Some(&head)));
-        let action = |name: &'static str, glyph: &str, count: u32, tooltip: &'static str, refusal: Option<&'static str>, run: fn(&mut RepoModel, &mut Context<RepoModel>)| {
+        let action = |name: &'static str, glyph: Svg, count: u32, tooltip: &'static str, refusal: Option<&'static str>, run: fn(&mut RepoModel, &mut Context<RepoModel>)| {
             let is_enabled: bool = is_idle && refusal.is_none();
             let (model, asked): (Entity<RepoModel>, Entity<RepoModel>) = (model.clone(), model.clone());
             title_button(name, glyph, count, TEXT, is_enabled)
@@ -549,11 +558,11 @@ impl Workspace {
                 .children(render_ways_out(&model, operation, conflicts, is_idle))
                 // remotes are checked in the background anyway
                 .when(!is_simple(cx), |bar| {
-                    bar.child(action("Fetch", "refresh-cw", 0, "Fetch every remote", None, RepoModel::fetch))
+                    bar.child(action("Fetch", self.turn.icon(px(14.), rgb(TEXT)), 0, "Fetch every remote", None, RepoModel::fetch))
                 })
-                .child(action("Pull", "arrow-down-left", behind, "Pull the current branch", in_progress, RepoModel::pull))
+                .child(action("Pull", title_icon("arrow-down-left"), behind, "Pull the current branch", in_progress, RepoModel::pull))
                 .child(match forced {
-                    Some(push) => title_button("Force push", "arrow-up-right", ahead, EXPERT, is_idle)
+                    Some(push) => title_button("Force push", title_icon("arrow-up-right"), ahead, EXPERT, is_idle)
                         .tooltip(|window, cx| {
                             Tooltip::new("The server has commits that this branch does not. Pull to bring them, or replace them")
                                 .build(window, cx)
@@ -563,7 +572,7 @@ impl Workspace {
                             button.on_click(move |_, window, cx| ask_force_push(&model, push.clone(), window, cx))
                         })
                         .into_any_element(),
-                    None => action("Push", "arrow-up-right", ahead, "Push the current branch", rebasing, RepoModel::push)
+                    None => action("Push", title_icon("arrow-up-right"), ahead, "Push the current branch", rebasing, RepoModel::push)
                         .into_any_element(),
                 })
                 .into_any_element(),
@@ -750,7 +759,7 @@ fn render_ways_out(
     if operation.is_none() && conflicts == 0 { return None; }
     let way = |name: &'static str, glyph: &str, count: u32, color: u32, tooltip: String, run: fn(&Entity<RepoModel>, Option<Operation>, &mut Window, &mut App)| {
         let model: Entity<RepoModel> = model.clone();
-        title_button(name, glyph, count, color, is_idle)
+        title_button(name, title_icon(glyph), count, color, is_idle)
             .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
             .when(is_idle, |button| button.on_click(move |_, window, cx| run(&model, operation, window, cx)))
     };
@@ -776,7 +785,12 @@ fn render_ways_out(
 }
 
 /// Button of a Git action, with the number of commits or of files it is about.
-fn title_button(name: &'static str, glyph: &str, count: u32, color: u32, is_enabled: bool) -> Stateful<Div> {
+fn title_icon(name: &str) -> Svg {
+    icon(name, px(14.), rgb(TEXT))
+}
+
+/// The icon takes the color of the text.
+fn title_button(name: &'static str, glyph: Svg, count: u32, color: u32, is_enabled: bool) -> Stateful<Div> {
     let color: u32 = if is_enabled { color } else { 0x5a5d63 };
     div()
         .id(name)
@@ -788,7 +802,7 @@ fn title_button(name: &'static str, glyph: &str, count: u32, color: u32, is_enab
         .rounded(CONTROL_RADIUS)
         .text_color(rgb(color))
         .when(is_enabled, |button| button.hover(|style| style.bg(rgb(CONTROL_HOVER))))
-        .child(icon(glyph, px(14.), rgb(color)))
+        .child(glyph.text_color(rgb(color)))
         .child(name)
         .when(count > 0, |button| {
             button.child(

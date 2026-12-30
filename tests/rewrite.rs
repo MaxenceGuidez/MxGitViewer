@@ -274,10 +274,10 @@ fn pushed_commits_need_to_be_asked_for() {
     command::run(other.path(), &[&identity[..], &["commit", "-q", "--allow-empty", "-m", "theirs"]].concat()).unwrap();
     command::run(other.path(), &["push", "-q", "origin", "HEAD:main"]).unwrap();
     repository.git(&["fetch", "-q"]);
-    let error: anyhow::Error = rewrite::force_push(repository.path(), "origin/main", pushed).unwrap_err();
+    let error: anyhow::Error = rewrite::force_push(repository.path(), "origin", "main", pushed).unwrap_err();
     assert!(error.to_string().starts_with("Someone pushed"), "{error:#}");
     let theirs: ObjectId = rewrite::head(other.path()).unwrap();
-    rewrite::force_push(repository.path(), "origin/main", theirs).unwrap();
+    rewrite::force_push(repository.path(), "origin", "main", theirs).unwrap();
     assert_eq!(rewrite::head(repository.path()).unwrap().to_string(), repository.git(&["rev-parse", "origin/main"]));
 }
 

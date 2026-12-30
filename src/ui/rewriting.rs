@@ -6,7 +6,7 @@ use super::prompt::{self, Prompt};
 use super::rebase_dialog::RebaseDialog;
 use super::theme::*;
 use super::widgets::notify;
-use gpui::{App, Entity, ParentElement as _, Styled as _, Task, Window, div, rgb};
+use gpui::{App, Entity, ParentElement as _, SharedString, Styled as _, Task, Window, div, rgb};
 use gpui_component::menu::PopupMenuItem;
 use mx_git_viewer::git::ObjectId;
 use mx_git_viewer::git::log::Commit;
@@ -22,8 +22,10 @@ pub fn entry(label: &'static str, is_pushed: bool, cx: &App) -> Option<PopupMenu
 }
 
 /// Entry that changes what others may already have.
-pub fn expert_entry(label: &'static str) -> PopupMenuItem {
-    PopupMenuItem::element(move |_, _| div().flex_1().text_color(rgb(EXPERT)).child(label)).accessibility_label(label)
+pub fn expert_entry(label: impl Into<SharedString>) -> PopupMenuItem {
+    let label: SharedString = label.into();
+    let name: SharedString = label.clone();
+    PopupMenuItem::element(move |_, _| div().flex_1().text_color(rgb(EXPERT)).child(label.clone())).accessibility_label(name)
 }
 
 /// Why a rebase cannot reach a commit.
@@ -213,7 +215,8 @@ fn offer_force_push(
 pub fn ask_force_push(model: &Entity<RepoModel>, push: ForcePush, window: &mut Window, cx: &mut App) {
     let model: Entity<RepoModel> = model.clone();
     let ForcePush { upstream, lost, count, .. } = &push;
-    let is_shared: bool = upstream.split_once('/').is_some_and(|(_, branch)| matches!(branch, "main" | "master"));
+    let place: Option<(&str, &str)> = model.read(cx).snapshot.refs.split_remote(upstream);
+    let is_shared: bool = place.is_some_and(|(_, branch)| matches!(branch, "main" | "master"));
     let leaving: String = match count {
         1 => "1 commit leaves".to_owned(),
         _ => format!("{count} commits leave"),

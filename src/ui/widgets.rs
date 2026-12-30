@@ -5,7 +5,7 @@ use super::theme::*;
 use gpui::{
     AnyElement, App, ClickEvent, ClipboardItem, Context, DispatchPhase, Div, ElementId, Entity, Hsla, InteractiveElement as _, IntoElement,
     MouseDownEvent, MouseExitEvent, MouseMoveEvent, ParentElement as _, Pixels, Render, SharedString, Stateful,
-    StatefulInteractiveElement as _, Styled, Svg, WeakEntity, Window, canvas, div, prelude::FluentBuilder as _, px, rgb,
+    StatefulInteractiveElement as _, Styled, Svg, Task, TimedTransformation, Transformation, WeakEntity, Window, canvas, div, percentage, prelude::FluentBuilder as _, px, rgb,
     rgba, svg,
 };
 use gpui_base::SelectableText;
@@ -17,6 +17,7 @@ use gpui_component::tooltip::Tooltip;
 use gpui_component::{IconName, WindowExt as _};
 use mx_git_viewer::git::status::{ChangeKind, FileChange, split_path};
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
 /// Why nothing can be done with a file.
@@ -24,13 +25,31 @@ pub const NOT_ON_DISK: &str = "It is not on the disk anymore";
 
 const FADE: Duration = Duration::from_millis(220);
 
+/// Close to the start of the clock that every animation shares, which GPUI keeps for itself.
+pub static CLOCK: LazyLock<Instant> = LazyLock::new(Instant::now);
+
 pub fn icon(name: &str, size: impl Into<Pixels>, color: impl Into<Hsla>) -> Svg {
     svg().path(format!("icons/{name}.svg")).size(size.into()).flex_none().text_color(color.into())
 }
 
 pub fn icon_button(id: impl Into<ElementId>, name: &str, tooltip: impl Into<SharedString>, is_enabled: bool) -> Stateful<Div> {
-    let tooltip: SharedString = tooltip.into();
     let color: u32 = if is_enabled { TEXT } else { 0x55585e };
+    drawn_button(id, icon(name, px(15.), rgb(color)), tooltip, is_enabled)
+}
+
+/// Reads the files, the changes and the history again. The same button in every panel.
+pub fn refresh_button(id: &'static str, turn: &Turn, model: &Entity<RepoModel>) -> Stateful<Div> {
+    let model: Entity<RepoModel> = model.clone();
+    turning_button(id, turn, "Refresh files, changes and history (F5)")
+        .on_click(move |_, _, cx| model.update(cx, RepoModel::refresh))
+}
+
+pub fn turning_button(id: &'static str, turn: &Turn, tooltip: &'static str) -> Stateful<Div> {
+    drawn_button(id, turn.icon(px(15.), rgb(TEXT)), tooltip, true)
+}
+
+fn drawn_button(id: impl Into<ElementId>, drawing: Svg, tooltip: impl Into<SharedString>, is_enabled: bool) -> Stateful<Div> {
+    let tooltip: SharedString = tooltip.into();
     div()
         .id(id)
         .flex()
@@ -43,7 +62,52 @@ pub fn icon_button(id: impl Into<ElementId>, name: &str, tooltip: impl Into<Shar
             button.hover(|style| style.bg(rgb(CONTROL_HOVER))).active(|style| style.bg(rgb(CONTROL_ACTIVE)))
         })
         .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
-        .child(icon(name, px(15.), rgb(color)))
+        .child(drawing)
+}
+
+/// Turns by itself, without the view that holds it being drawn again.
+pub fn spinner(size: impl Into<Pixels>, color: impl Into<Hsla>) -> Svg {
+    icon("loader", size, color).with_timed_transformation(TimedTransformation::rotation(TURN, Transformation::default()))
+}
+
+/// Arrows that turn while something is read again. They always finish their turn, however short the reading is.
+#[derive(Default)]
+pub struct Turn {
+    since: Option<Instant>,
+    end: Option<Task<()>>,
+}
+
+impl Turn {
+    /// `own` finds this turn in the view that holds it.
+    pub fn follow<V: 'static>(&mut self, is_on: bool, own: fn(&mut V) -> &mut Self, cx: &mut Context<V>) {
+        if is_on {
+            self.end = None;
+            if self.since.is_none() {
+                self.since = Some(Instant::now());
+                cx.notify();
+            }
+            return;
+        }
+        let Some(since) = self.since.filter(|_| self.end.is_none()) else { return };
+        let left: f32 = 1. - (since.elapsed().as_secs_f32() / TURN.as_secs_f32()).fract();
+        self.end = Some(cx.spawn(async move |view, cx| {
+            cx.background_executor().timer(TURN.mul_f32(left)).await;
+            let _ = view.update(cx, |view, cx| {
+                *own(view) = Self::default();
+                cx.notify();
+            });
+        }));
+    }
+
+    /// The window turns the drawing by itself: the view is not drawn again meanwhile.
+    pub fn icon(&self, size: impl Into<Pixels>, color: impl Into<Hsla>) -> Svg {
+        let drawing: Svg = icon("refresh-cw", size, color);
+        let Some(since) = self.since else { return drawing };
+        // the shared clock is somewhere in its turn: start from where the arrows are at rest
+        let phase: f32 = (since.duration_since(*CLOCK).as_secs_f32() / TURN.as_secs_f32()).fract();
+        let start: Transformation = Transformation::rotate(percentage(1. - phase));
+        drawing.with_timed_transformation(TimedTransformation::rotation(TURN, start))
+    }
 }
 
 /// Entries that cannot always be chosen.

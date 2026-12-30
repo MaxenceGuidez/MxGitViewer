@@ -1,26 +1,22 @@
-use super::files_panel::FilesPanel;
 use super::layout::{GAP, is_simple};
 use super::model::{ModelEvent, RepoModel};
 use super::theme::*;
 use super::viewer_panel::ViewerPanel;
-use super::widgets::icon;
+use super::widgets::{icon, spinner};
 use gpui::{
     AnyElement, App, Context, Div, Entity, IntoElement, ParentElement as _, Render, SharedString, Styled as _, Subscription, Task, Window,
     div, prelude::FluentBuilder as _, px, rgb,
 };
-use gpui_component::Sizable as _;
-use gpui_component::spinner::Spinner;
 use std::path::Path;
 use std::time::Duration;
 
-/// What ends before this is not worth telling.
+/// What ends before this is not worth telling. A refresh and what the user runs are told at once.
 const PATIENCE: Duration = Duration::from_millis(250);
 
 /// Bottom of a repository: the file on screen, and whatever is loading. The simple interface only has the latter,
 /// over the corner of the panels.
 pub struct StatusBar {
     model: Entity<RepoModel>,
-    files: Entity<FilesPanel>,
     viewer: Entity<ViewerPanel>,
     is_loading: bool,
     patience: Option<Task<()>>,
@@ -30,7 +26,6 @@ pub struct StatusBar {
 impl StatusBar {
     pub fn new(
         model: Entity<RepoModel>,
-        files: Entity<FilesPanel>,
         viewer: Entity<ViewerPanel>,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -40,13 +35,12 @@ impl StatusBar {
                     this.follow(cx);
                 }
             }),
-            cx.observe(&files, |this, _, cx| this.follow(cx)),
             cx.observe(&viewer, |this, _, cx| {
                 this.follow(cx);
                 cx.notify();
             }),
         ];
-        let mut bar: Self = Self { model, files, viewer, is_loading: false, patience: None, _subscriptions: subscriptions };
+        let mut bar: Self = Self { model, viewer, is_loading: false, patience: None, _subscriptions: subscriptions };
         bar.follow(cx);
         bar
     }
@@ -55,14 +49,13 @@ impl StatusBar {
         let model: &RepoModel = self.model.read(cx);
         let is_opening: bool = self.viewer.read(cx).is_loading(cx);
         let is_blaming: bool = self.viewer.read(cx).is_blaming(cx);
-        let is_listing: bool = self.files.read(cx).is_loading();
         model
             .busy
             .clone()
+            .or_else(|| model.is_refreshing().then(|| model.activity()).flatten())
             .or_else(|| is_opening.then(|| "Opening the file…".into()))
             .or_else(|| is_blaming.then(|| "Reading the blame…".into()))
             .or_else(|| model.activity())
-            .or_else(|| is_listing.then(|| "Reading files…".into()))
     }
 
     fn follow(&mut self, cx: &mut Context<Self>) {
@@ -72,7 +65,7 @@ impl StatusBar {
                 self.is_loading = false;
                 cx.notify();
             }
-        } else if self.is_loading || self.model.read(cx).busy.is_some() {
+        } else if self.is_loading || self.model.read(cx).busy.is_some() || self.model.read(cx).is_refreshing() {
             self.is_loading = true;
             cx.notify();
         } else if self.patience.is_none() {
@@ -127,7 +120,7 @@ impl Render for StatusBar {
                 .gap(px(6.))
                 .text_size(SMALL_FONT_SIZE)
                 .text_color(rgb(LINK))
-                .child(Spinner::new().with_size(px(12.)).color(rgb(LINK).into()))
+                .child(spinner(px(12.), rgb(LINK)))
                 .child(label)
         });
         if is_simple(cx) {

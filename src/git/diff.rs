@@ -151,6 +151,27 @@ impl FileDiff {
         Some(text)
     }
 
+    /// Changes that lead from the version before to the one after, in order.
+    pub fn changes(&self) -> Vec<LineChange> {
+        let mut changes: Vec<LineChange> = Vec::new();
+        let (mut before, mut after): (usize, usize) = (0, 0);
+        let mut is_open: bool = false;
+        for row in &self.rows {
+            let is_changed: bool = row.kind != RowKind::Context;
+            if is_changed && !is_open {
+                changes.push(LineChange { before: before..before, after: after..after });
+            }
+            is_open = is_changed;
+            before += usize::from(row.left.is_some());
+            after += usize::from(row.right.is_some());
+            if let Some(change) = changes.last_mut().filter(|_| is_changed) {
+                change.before.end = before;
+                change.after.end = after;
+            }
+        }
+        changes
+    }
+
     /// Lines of a side, in order.
     pub fn lines(&self, side: usize) -> impl Iterator<Item = &Line> {
         self.rows.iter().filter_map(move |row| row.side(side))
@@ -502,6 +523,16 @@ mod tests {
         assert_eq!(diff.blocks, [1..3, 4..5]);
         assert_eq!(diff.rows[1].left.as_ref().unwrap().emphasis(), Some(8..9));
         assert_eq!(diff.rows[4].right.as_ref().unwrap().number, 4);
+    }
+
+    #[test]
+    fn changes_follow_the_lines_of_both_sides() {
+        let change = |before: Range<usize>, after: Range<usize>| LineChange { before, after };
+        let changes: Vec<LineChange> = between("a\nb\nc\nd\ne\n", "new\na\nC\nC2\nd\n").changes();
+        assert_eq!(changes, [change(0..0, 0..1), change(1..3, 2..4), change(4..5, 5..5)]);
+        let origins: Vec<Option<usize>> = (0..5).map(|line| line_changes::line_before(&changes, line)).collect();
+        assert_eq!(origins, [None, Some(0), None, None, Some(3)]);
+        assert!(between("a\n", "a\n").changes().is_empty());
     }
 
     #[test]

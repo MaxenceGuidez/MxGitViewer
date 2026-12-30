@@ -288,7 +288,7 @@ impl MergeView {
             cx.subscribe(&editor, |this, _, event, cx| match event {
                 FileEditorEvent::Edited => this.align(cx),
                 FileEditorEvent::Reload => cx.emit(MergeViewEvent::Reload),
-                FileEditorEvent::Arranged | FileEditorEvent::Scrolled => cx.notify(),
+                FileEditorEvent::Arranged | FileEditorEvent::Scrolled | FileEditorEvent::Blame(_) => cx.notify(),
             }),
             cx.observe(&state, |this, _, cx| this.keep_level(cx)),
         ];

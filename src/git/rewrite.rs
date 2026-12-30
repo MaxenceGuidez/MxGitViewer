@@ -384,12 +384,11 @@ fn rebase(workdir: &Path, git_dir: &Path, directory: &Path, plan: &Plan) -> Resu
 }
 
 /// Replaces a branch of a remote with the current one, unless it moved since the user looked at it.
-pub fn force_push(workdir: &Path, upstream: &str, expected: ObjectId) -> Result<()> {
-    let (remote, branch) = upstream.split_once('/').context("This branch has no upstream")?;
+pub fn force_push(workdir: &Path, remote: &str, branch: &str, expected: ObjectId) -> Result<()> {
     let lease: String = format!("--force-with-lease=refs/heads/{branch}:{expected}");
     match command::run(workdir, &["push", &lease, remote, &format!("HEAD:refs/heads/{branch}")]) {
         Err(error) if format!("{error:#}").contains("stale info") => {
-            bail!("Someone pushed to {upstream} meanwhile, nothing was sent. Fetch to see what is new.")
+            bail!("Someone pushed to {remote}/{branch} meanwhile, nothing was sent. Fetch to see what is new.")
         }
         result => result.map(drop),
     }

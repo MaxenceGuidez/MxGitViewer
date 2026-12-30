@@ -1,7 +1,7 @@
 //! Text of a file. The one of the working tree is edited, and saved by itself: bars beside the line numbers show what
 //! changed since the last commit. Each side of a diff, and each text of a merge, is one of these too.
 
-use super::blame_column::{BlameColumn, BlameEvent};
+use super::blame_column::{self, BlameColumn, BlameEvent};
 use super::highlight::{Highlighter, Spans, Syntax};
 use super::layout::is_simple;
 use super::model::{Document, ModelEvent, RepoModel};
@@ -27,6 +27,7 @@ use gpui_component::input::{
 };
 use gpui_component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
 use mx_git_viewer::filesystem::text::{self, Fingerprint, Format, NotEditable, Saved, TextFile};
+use mx_git_viewer::git::blame::Target;
 use mx_git_viewer::git::diff::DiffSource;
 use mx_git_viewer::git::line_changes::{Committed, LineChange, LineChangeKind};
 use mx_git_viewer::git::merge::{Answer, Merge};
@@ -57,6 +58,7 @@ const SIDE_GAP: Pixels = px(14.);
 const MARK_WIDTH: Pixels = px(4.);
 const WIDE_MARK_WIDTH: Pixels = px(8.);
 /// Half of the height of the triangle that stands for deleted lines.
+pub const NOT_COMMITTED: &str = "No commit has this file yet";
 const TRIANGLE_SIDE: Pixels = px(5.);
 const GUIDE: u32 = 0x313438;
 /// Guide of the brackets at the cursor.
@@ -73,6 +75,8 @@ pub enum FileEditorEvent {
     Arranged,
     /// The content of the disk is needed.
     Reload,
+    /// The user wants the blame of both sides of a diff, or to hide it.
+    Blame(bool),
 }
 
 /// What a text is there for. One that comes with a reason cannot be edited.
@@ -127,6 +131,10 @@ pub struct FileEditor {
     changes_task: Option<Task<()>>,
     /// Who wrote each line, once asked for.
     blame: Option<Entity<BlameColumn>>,
+    /// The blame goes on the right of the text.
+    pub is_blame_after: bool,
+    /// Whether the diff that this side belongs to can have a blame. None out of a diff.
+    pub diff_blame: Option<Result<(), &'static str>>,
     ruler: OverviewRulerDecorationCollection,
     /// Shared with the colors of the editor.
     lexer: Rc<RefCell<Lexer>>,
@@ -277,6 +285,8 @@ impl FileEditor {
             changes: Vec::new(),
             changes_task: None,
             blame: None,
+            is_blame_after: false,
+            diff_blame: None,
             ruler,
             lexer,
             outline_task: None,
@@ -599,10 +609,10 @@ impl FileEditor {
         if !is_same_version {
             self.committed = committed;
             self.compare(cx);
-            let names: Vec<String> = self.committed_names(cx);
+            let target: Target = self.committed_target(cx);
             match &self.blame {
                 Some(_) if self.committed.is_none() => self.blame = None,
-                Some(blame) => blame.update(cx, |blame, cx| blame.start_over(names, cx)),
+                Some(blame) => blame.update(cx, |blame, cx| blame.start_over(target, cx)),
                 None => {}
             }
         }
@@ -730,7 +740,7 @@ impl FileEditor {
     fn set_changes(&mut self, changes: Vec<LineChange>, cx: &mut Context<Self>) {
         if self.changes == changes { return; }
         self.changes = changes;
-        if let Some(blame) = &self.blame {
+        if let Some(blame) = self.blame.as_ref().filter(|_| self.role.is_file()) {
             blame.update(cx, |blame, cx| blame.set_changes(self.changes.clone(), cx));
         }
         self.hovered = None;
@@ -750,17 +760,18 @@ impl FileEditor {
         cx.notify();
     }
 
-    /// Names that the file can have in the last commit: the one before a rename that is not committed yet, then its own.
-    fn committed_names(&self, cx: &App) -> Vec<String> {
+    /// The file in the last commit.
+    fn committed_target(&self, cx: &App) -> Target {
         let old: Option<String> = self.model.read(cx).change_of(&self.path).and_then(|change| change.old_path.clone());
-        old.into_iter().chain([self.path.clone()]).collect()
+        Target { commit: None, names: old.into_iter().chain([self.path.clone()]).collect() }
     }
 
     /// Why nobody can be named beside this text.
     pub fn blame_refusal(&self) -> Option<&'static str> {
         match self.role {
             Role::File(Some(_)) => Some("Only texts that can be edited have it"),
-            _ => self.committed.is_none().then_some("No commit has this file yet"),
+            Role::File(None) => self.committed.is_none().then_some(NOT_COMMITTED),
+            Role::Side(_) => self.diff_blame.and_then(Result::err),
         }
     }
 
@@ -774,26 +785,56 @@ impl FileEditor {
 
     pub fn set_blamed(&mut self, is_blamed: bool, cx: &mut Context<Self>) {
         if self.is_blamed() == is_blamed || (is_blamed && self.blame_refusal().is_some()) { return; }
-        self.blame = is_blamed.then(|| {
-            let (model, state): (Entity<RepoModel>, Entity<EditorState>) = (self.model.clone(), self.state.clone());
-            let (names, changes): (Vec<String>, Vec<LineChange>) = (self.committed_names(cx), self.changes.clone());
-            let blame: Entity<BlameColumn> = cx.new(|cx| BlameColumn::new(model, state, names, changes, cx));
-            cx.subscribe(&blame, |this, _, event, cx| match event {
-                BlameEvent::Activity => cx.emit(FileEditorEvent::Arranged),
-                BlameEvent::Closed => this.set_blamed(false, cx),
-            })
-            .detach();
-            blame
-        });
+        let target: Option<Target> = is_blamed.then(|| self.committed_target(cx));
+        self.show_blame(target, self.changes.clone(), cx);
+    }
+
+    /// Shows who wrote the lines of a version, or nobody. `changes` lead from it to the text.
+    pub fn show_blame(&mut self, target: Option<Target>, changes: Vec<LineChange>, cx: &mut Context<Self>) {
+        let Some(target) = target else {
+            if self.blame.take().is_some() {
+                cx.emit(FileEditorEvent::Arranged);
+                cx.notify();
+            }
+            return;
+        };
+        if let Some(blame) = &self.blame {
+            return blame.update(cx, |blame, cx| blame.set_changes(changes, cx));
+        }
+        let (model, state): (Entity<RepoModel>, Entity<EditorState>) = (self.model.clone(), self.state.clone());
+        let is_after: bool = self.is_blame_after;
+        let blame: Entity<BlameColumn> = cx.new(|cx| BlameColumn::new(model, state, target, changes, is_after, cx));
+        cx.subscribe(&blame, |this, _, event, cx| match event {
+            BlameEvent::Activity => cx.emit(FileEditorEvent::Arranged),
+            BlameEvent::Closed => this.ask_blame(false, cx),
+        })
+        .detach();
+        self.blame = Some(blame);
         cx.emit(FileEditorEvent::Arranged);
         cx.notify();
     }
 
+    fn ask_blame(&mut self, is_blamed: bool, cx: &mut Context<Self>) {
+        match self.role {
+            Role::File(_) => self.set_blamed(is_blamed, cx),
+            Role::Side(_) => cx.emit(FileEditorEvent::Blame(is_blamed)),
+        }
+    }
+
     /// Reads who wrote the lines again, if there are other commits.
     pub fn follow_blame(&self, cx: &mut Context<Self>) {
+        self.follow_blame_of(self.committed_target(cx), false, cx);
+    }
+
+    /// Same for another version. `is_new` when its text is not the one that was looked at.
+    pub fn follow_blame_of(&self, target: Target, is_new: bool, cx: &mut Context<Self>) {
         let Some(blame) = &self.blame else { return };
-        let names: Vec<String> = self.committed_names(cx);
-        blame.update(cx, |blame, cx| blame.follow(names, cx));
+        blame.update(cx, |blame, cx| if is_new { blame.start_over(target, cx) } else { blame.follow(target, cx) });
+    }
+
+    /// Room of the blame on the right of the text.
+    pub fn room_after(&self) -> Pixels {
+        if self.is_blamed() && self.is_blame_after { blame_column::WIDTH } else { px(0.) }
     }
 
     /// Change whose mark is at a place of the window.
@@ -1303,7 +1344,7 @@ impl Render for FileEditor {
         let hint: Option<AnyElement> = self.hint.zip(self.role.refusal()).map(|(place, refusal)| render_hint(place, refusal));
         let state: Entity<EditorState> = self.state.clone();
         // an option already on stays there to be turned off
-        let has_blame: bool = self.role.is_file()
+        let has_blame: bool = (self.role.is_file() || self.diff_blame.is_some())
             && self.model.read(cx).is_repository()
             && (self.is_blamed() || !is_simple(cx));
         let blamed: Entity<Self> = cx.entity();
@@ -1334,7 +1375,7 @@ impl Render for FileEditor {
             .when(self.room > bars, |view| view.child(div().flex_none().h(self.room - bars)))
             // the column goes last, drawn once the lines have their place
             .child(
-                div().flex().flex_row_reverse().flex_1().min_h_0().child(
+                div().flex().when(!self.is_blame_after, |row| row.flex_row_reverse()).flex_1().min_h_0().child(
                 div()
                     .id("file-editor")
                     .relative()
@@ -1395,7 +1436,7 @@ impl Render for FileEditor {
                                     (blamed.read(cx).is_blamed(), blamed.read(cx).blame_refusal());
                                 let blamed: Entity<Self> = blamed.clone();
                                 let entry: PopupMenuItem = PopupMenuItem::new(if is_on { "Hide blame" } else { "Show blame" })
-                                    .on_click(move |_, _, cx| blamed.update(cx, |this, cx| this.set_blamed(!is_on, cx)));
+                                    .on_click(move |_, _, cx| blamed.update(cx, |this, cx| this.ask_blame(!is_on, cx)));
                                 menu.separator().item(entry.unless(refusal))
                             })
                     }),

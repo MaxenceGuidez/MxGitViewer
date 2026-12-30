@@ -17,17 +17,17 @@ use gpui::{
 use gpui_component::input::EditorState;
 use gpui_component::menu::{ContextMenuExt as _, PopupMenuItem};
 use mx_git_viewer::git::ObjectId;
-use mx_git_viewer::git::blame::{self, Blame, Findings, Origin};
+use mx_git_viewer::git::blame::{self, Blame, Findings, Origin, Target};
 use mx_git_viewer::git::line_changes::{LineChange, line_before};
 use rustc_hash::FxHashMap;
 use std::ops::Range;
 use std::path::PathBuf;
 use std::time::Duration;
 
-const WIDTH: Pixels = px(200.);
+pub const WIDTH: Pixels = px(200.);
 const DATE_LEFT: Pixels = px(10.);
 const NAME_LEFT: Pixels = px(86.);
-/// Between the column and the line numbers.
+/// Between the column and the text.
 const GAP: Pixels = px(4.);
 /// Time on a commit after which it is described.
 const CARD_DELAY: Duration = Duration::from_millis(350);
@@ -53,10 +53,12 @@ pub struct BlameColumn {
     /// Where the text was when it last told something.
     place: Place,
     blame: Blame,
-    /// From the committed version to the text.
+    /// From the version that is looked at to the text.
     changes: Vec<LineChange>,
-    /// Current commit when it was read.
-    head: Option<ObjectId>,
+    /// Commit of that version, when it was read.
+    commit: Option<ObjectId>,
+    /// On the right of the text.
+    is_after: bool,
     task: Option<Task<()>>,
     /// Rank of the commit under the mouse.
     hovered: Option<u32>,
@@ -71,12 +73,12 @@ pub struct BlameColumn {
 impl EventEmitter<BlameEvent> for BlameColumn {}
 
 impl BlameColumn {
-    /// `names` are the ones that the file can have in the last commit, the most likely first.
     pub fn new(
         model: Entity<RepoModel>,
         state: Entity<EditorState>,
-        names: Vec<String>,
+        target: Target,
         changes: Vec<LineChange>,
+        is_after: bool,
         cx: &mut Context<Self>,
     ) -> Self {
         // the lines move along with the text
@@ -95,7 +97,8 @@ impl BlameColumn {
             state,
             blame: Blame::default(),
             changes,
-            head: None,
+            commit: None,
+            is_after,
             task: None,
             hovered: None,
             card: None,
@@ -103,7 +106,7 @@ impl BlameColumn {
             names: FxHashMap::default(),
             _subscription: subscription,
         };
-        column.read(names, cx);
+        column.read(target, cx);
         column
     }
 
@@ -112,23 +115,28 @@ impl BlameColumn {
     }
 
     pub fn set_changes(&mut self, changes: Vec<LineChange>, cx: &mut Context<Self>) {
+        if self.changes == changes { return; }
         self.changes = changes;
         self.close_card();
         cx.notify();
     }
 
+    fn commit_of(&self, target: &Target, cx: &App) -> Option<ObjectId> {
+        target.commit.or_else(|| self.model.read(cx).snapshot.refs.head_target())
+    }
+
     /// Reads again after a commit, or once the commits were rewritten.
-    pub fn follow(&mut self, names: Vec<String>, cx: &mut Context<Self>) {
-        let head: Option<ObjectId> = self.model.read(cx).snapshot.refs.head_target();
-        if head.is_some() && head != self.head {
-            self.read(names, cx);
+    pub fn follow(&mut self, target: Target, cx: &mut Context<Self>) {
+        let commit: Option<ObjectId> = self.commit_of(&target, cx);
+        if commit.is_some() && commit != self.commit {
+            self.read(target, cx);
         }
     }
 
     /// The committed version is another one: the lines known so far are not its own.
-    pub fn start_over(&mut self, names: Vec<String>, cx: &mut Context<Self>) {
+    pub fn start_over(&mut self, target: Target, cx: &mut Context<Self>) {
         self.set_blame(Blame::default(), cx);
-        self.read(names, cx);
+        self.read(target, cx);
     }
 
     fn set_blame(&mut self, blame: Blame, cx: &mut Context<Self>) {
@@ -139,14 +147,13 @@ impl BlameColumn {
         cx.notify();
     }
 
-    fn read(&mut self, names: Vec<String>, cx: &mut Context<Self>) {
-        let model: &RepoModel = self.model.read(cx);
-        self.head = model.snapshot.refs.head_target();
-        let workdir: PathBuf = model.workdir.clone();
+    fn read(&mut self, target: Target, cx: &mut Context<Self>) {
+        self.commit = self.commit_of(&target, cx);
+        let workdir: PathBuf = self.model.read(cx).workdir.clone();
         let (sender, mut receiver) = mpsc::unbounded::<Findings>();
         // nobody receives once the column is closed, which ends git
         let read: Task<Result<()>> = cx.background_executor().spawn(async move {
-            blame::read(&workdir, &names, |findings| sender.unbounded_send(findings).is_ok())
+            blame::read(&workdir, &target, |findings| sender.unbounded_send(findings).is_ok())
         });
         // the old one stays until the new one is complete
         let is_shown_early: bool = self.blame.is_empty();
@@ -251,6 +258,7 @@ impl BlameColumn {
     }
 
     fn paint(&mut self, area: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let start: Pixels = area.left() + if self.is_after { GAP } else { px(0.) };
         let write = |text: SharedString, left: Pixels, row: Bounds<Pixels>, color: u32, window: &mut Window, cx: &mut App| {
             if text.is_empty() { return; }
             let run: TextRun = TextRun {
@@ -262,7 +270,7 @@ impl BlameColumn {
                 strikethrough: None,
             };
             let line = window.text_system().shape_line(text, SMALL_FONT_SIZE, &[run], None);
-            let _ = line.paint(point(area.left() + left, row.top()), row.size.height, TextAlign::Left, None, window, cx);
+            let _ = line.paint(point(start + left, row.top()), row.size.height, TextAlign::Left, None, window, cx);
         };
         let rows: Vec<(Bounds<Pixels>, Option<u32>)> = self.rows(cx);
         // the lines of a commit that follow each other say it once
@@ -277,7 +285,7 @@ impl BlameColumn {
                 }
             };
             let band: Size<Pixels> = size(area.size.width - GAP, last.bottom() - first.top());
-            window.paint_quad(fill(Bounds::new(point(area.left(), first.top()), band), tint));
+            window.paint_quad(fill(Bounds::new(point(start, first.top()), band), tint));
             // stays at the top of the text until the last line pushes it away
             let top: Pixels = first.top().max(area.top()).min(last.top());
             let row: Bounds<Pixels> = Bounds::new(point(first.left(), top), first.size);

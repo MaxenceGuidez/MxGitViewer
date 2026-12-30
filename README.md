@@ -14,8 +14,8 @@ Git for Windows is needed too. Without it, **Settings > Git** offers to install 
 ## Features
 
 - History graph with search (text, regex, hash) and branch, author, date and path filters
-- Blame: who wrote each line of a file, when and in which commit, beside its text. It follows your edits, and a click shows
-  the commit in the history
+- Blame: who wrote each line, when and in which commit, beside the text of a file or both sides of a diff. It follows your
+  edits, and a click shows the commit in the history
 - Complete history of a file, followed through its renames: right-click its tab or its row, then **Show history**
 - Commit details with changed files, as a tree or a flat list
 - Side-by-side diff with syntax highlighting and word-level changes. The current version is edited right there, the old one
@@ -50,6 +50,8 @@ Git for Windows is needed too. Without it, **Settings > Git** offers to install 
 - Branch switcher with search in the title bar
 - Changelists shared with JetBrains IDEs through `.idea/workspace.xml`, or live with a plugin
 - Branches, tags and stashes: checkout, create, rename, delete, merge, rebase
+- Annotated tags: the message of a version, who made it and when, in the details of its commit
+- Several remotes: add, rename, change or remove them, fetch from one of them, and push a branch or a tag to any
 - Interactive rebase: reword, squash, fixup, drop and move commits, with the mouse. **Undo last rewrite** brings the
   old ones back
 - Cherry-pick, revert, undo, reset, fetch, pull and push
@@ -132,6 +134,10 @@ and one for each line; `Shift+click` applies to every line in between. Lines lef
 of the next commit until they are picked. Lines edited after being picked must be picked again.
 
 ## Remotes
+
+The button beside the search of the branches lists the remotes of the repository, to add, rename, change or remove them.
+New branches and tags go to `origin`, or to the one that `remote.pushDefault` names. With several remotes, the menus of
+branches and tags also push to the others.
 
 The remotes of the repository on screen are fetched when it is opened or shown again, when the window comes back to the
 front, then every minute. That becomes every five minutes while another window is in use, and nothing while this one is

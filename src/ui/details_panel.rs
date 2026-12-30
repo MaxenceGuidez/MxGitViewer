@@ -11,7 +11,7 @@ use super::widgets::{
 };
 use gpui::{
     AnyElement, App, AppContext as _, Context, Div, DragMoveEvent, ElementId, Entity, FocusHandle, HighlightStyle, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
-    Render, ScrollHandle, Stateful, StatefulInteractiveElement as _, Styled as _, Subscription, UniformListScrollHandle, Window,
+    Render, ScrollHandle, Stateful, StatefulInteractiveElement as _, Styled as _, Subscription, Task, UniformListScrollHandle, Window,
     div, prelude::FluentBuilder as _, px, relative, rgb, uniform_list,
 };
 use gpui_base::TextSelection;
@@ -21,8 +21,9 @@ use mx_git_viewer::git::ObjectId;
 use mx_git_viewer::settings::Panel;
 use mx_git_viewer::git::details::{CommitDetails, Person};
 use mx_git_viewer::git::diff::DiffSource;
-use mx_git_viewer::git::refs::Refs;
+use mx_git_viewer::git::refs::{RefKind, Refs};
 use mx_git_viewer::git::status::FileChange;
+use mx_git_viewer::git::tags::Annotation;
 use rustc_hash::FxHashSet;
 use std::ops::Range;
 use std::path::PathBuf;
@@ -41,6 +42,10 @@ pub struct DetailsPanel {
     shown: Option<ObjectId>,
     /// File whose history is on screen, under the name it had in this commit.
     followed: Option<String>,
+    /// Tags of the commit that have a message, and what is known of them.
+    tags: Vec<(String, ObjectId)>,
+    annotations: Vec<Annotation>,
+    annotations_task: Option<Task<()>>,
     /// Height of the panel, given by the one that places it.
     pub height: f32,
     resize: Option<Resize>,
@@ -55,6 +60,9 @@ impl DetailsPanel {
     pub fn new(model: Entity<RepoModel>, cx: &mut Context<Self>) -> Self {
         let subscriptions: Vec<Subscription> = vec![
             cx.subscribe(&model, |this, _, event, cx| {
+                if matches!(event, ModelEvent::LogChanged) {
+                    this.follow_tags(cx);
+                }
                 let is_concerned: bool = match event {
                     ModelEvent::DetailsChanged => true,
                     ModelEvent::StatusChanged => this.model.read(cx).is_on_changes,
@@ -78,6 +86,9 @@ impl DetailsPanel {
             selected: None,
             shown: None,
             followed: None,
+            tags: Vec::new(),
+            annotations: Vec::new(),
+            annotations_task: None,
             height: 0.,
             resize: None,
             scroll: UniformListScrollHandle::new(),
@@ -111,7 +122,36 @@ impl DetailsPanel {
             self.scroll.scroll_to_item(row, gpui::ScrollStrategy::Center);
         }
         self.followed = followed;
+        self.follow_tags(cx);
         cx.notify();
+    }
+
+    /// Reads the messages of the tags of this commit, unless they are there.
+    fn follow_tags(&mut self, cx: &mut Context<Self>) {
+        let model: &RepoModel = self.model.read(cx);
+        let of_commit = |id: ObjectId| model.snapshot.refs.of_kind(RefKind::Tag).filter(move |tag| tag.target == id);
+        let tags: Vec<(String, ObjectId)> = self
+            .shown
+            .into_iter()
+            .flat_map(of_commit)
+            .filter_map(|tag| Some((tag.name.clone(), tag.annotation?)))
+            .collect();
+        if self.tags == tags { return; }
+        self.tags = tags.clone();
+        self.annotations.clear();
+        cx.notify();
+        if tags.is_empty() {
+            self.annotations_task = None;
+            return;
+        }
+        let read: Task<Vec<Annotation>> = self.model.read(cx).read_annotations(tags, cx);
+        self.annotations_task = Some(cx.spawn(async move |this, cx| {
+            let annotations: Vec<Annotation> = read.await;
+            let _ = this.update(cx, |this, cx| {
+                this.annotations = annotations;
+                cx.notify();
+            });
+        }));
     }
 
     /// Files of what is selected in the history.
@@ -201,19 +241,32 @@ impl DetailsPanel {
             .collect()
     }
 
-    /// Every branch and tag that points at a commit.
+    /// Every branch that points at a commit. The tags have their cards.
     fn labels(&self, id: &ObjectId, cx: &App) -> Vec<Div> {
         let refs: &Refs = &self.model.read(cx).snapshot.refs;
         let head: Option<Div> = (refs.head_target() == Some(*id)).then(|| ref_label([YELLOW], selectable("head", "HEAD")));
         let others = refs
             .all
             .iter()
-            .filter(|reference| reference.target == *id)
+            .filter(|reference| reference.target == *id && reference.kind != RefKind::Tag)
             .enumerate()
             .map(|(index, reference)| {
                 ref_label([ref_color(reference.kind)], selectable(("reference", index), reference.name.clone()))
             });
         head.into_iter().chain(others).collect()
+    }
+
+    /// Every tag of a commit, with what its annotation tells once it is read.
+    fn tag_cards(&self, id: &ObjectId, cx: &App) -> Vec<Div> {
+        let refs: &Refs = &self.model.read(cx).snapshot.refs;
+        refs.of_kind(RefKind::Tag)
+            .filter(|tag| tag.target == *id)
+            .enumerate()
+            .map(|(index, tag)| {
+                let annotation: Option<&Annotation> = self.annotations.iter().find(|annotation| annotation.tag == tag.name);
+                render_tag(index, &tag.name, annotation)
+            })
+            .collect()
     }
 
     fn render_information(&self, details: &CommitDetails, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -257,6 +310,7 @@ impl DetailsPanel {
             .when(!labels.is_empty(), |panel| {
                 panel.child(div().flex().flex_wrap().gap_x(px(10.)).gap_y(px(4.)).children(labels))
             })
+            .children(self.tag_cards(&details.id, cx))
             .child(
                 div()
                     .flex()
@@ -304,6 +358,48 @@ impl DetailsPanel {
                 )
             })
     }
+}
+
+/// Card of a tag: its name, then who made it and its message when it has them.
+fn render_tag(index: usize, name: &str, annotation: Option<&Annotation>) -> Div {
+    let tagger: Option<&Person> = annotation.and_then(|annotation| annotation.tagger.as_ref());
+    let message: Option<&String> = annotation.map(|annotation| &annotation.message).filter(|message| !message.is_empty());
+    div()
+        .flex()
+        .flex_col()
+        .flex_none()
+        .gap(px(6.))
+        .px(px(12.))
+        .py(px(9.))
+        .rounded(px(8.))
+        .bg(rgb(RAISED))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(7.))
+                .child(icon("tag", px(14.), rgb(TAG_GREY)))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .child(selectable(("tag", index), name.to_owned())),
+                ),
+        )
+        .children(tagger.map(|tagger| {
+            let origin: String = format!("{}, {}", tagger.name, time::full(tagger.time, " at "));
+            div()
+                .text_size(SMALL_FONT_SIZE)
+                .text_color(rgb(TEXT_DIM))
+                .child(selectable(("tagger", index), origin))
+        }))
+        .children(message.map(|message| {
+            div()
+                .font_family(MONO_FONT)
+                .text_size(SMALL_FONT_SIZE)
+                .child(selectable(("annotation", index), message.clone()))
+        }))
 }
 
 /// Stands for the message of a commit that is not there yet.

@@ -1,3 +1,4 @@
+use super::remotes::{self, ORIGIN, Remote};
 use anyhow::Result;
 use gix::ObjectId;
 use rustc_hash::FxHashMap;
@@ -17,6 +18,8 @@ pub struct Reference {
     /// Short name: `main`, `origin/main`, `v1.0`.
     pub name: String,
     pub target: ObjectId,
+    /// The tag itself, when it has a message.
+    pub annotation: Option<ObjectId>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -35,6 +38,8 @@ pub struct Refs {
     pub head: Head,
     /// Local branch name to upstream short name.
     pub upstreams: FxHashMap<String, String>,
+    /// The one that new branches and tags are pushed to first.
+    pub remotes: Vec<Remote>,
 }
 
 impl Refs {
@@ -56,8 +61,11 @@ impl Refs {
             };
             if kind == RefKind::Remote && name.ends_with("/HEAD") { continue; }
             let name: String = name.to_owned();
+            let direct: Option<ObjectId> = reference.target().try_id().map(ToOwned::to_owned);
             let Ok(target) = reference.peel_to_id() else { continue };
-            all.push(Reference { kind, name, target: target.detach() });
+            let target: ObjectId = target.detach();
+            let annotation: Option<ObjectId> = direct.filter(|direct| kind == RefKind::Tag && *direct != target);
+            all.push(Reference { kind, name, target, annotation });
         }
         all.sort_by(|left, right| {
             left.kind.cmp(&right.kind).then_with(|| match left.kind {
@@ -84,7 +92,7 @@ impl Refs {
                 upstreams.insert(branch.to_string(), format!("{remote}/{short}"));
             }
         }
-        Ok(Self { all, head, upstreams })
+        Ok(Self { all, head, upstreams, remotes: remotes::read(config.plumbing()) })
     }
 
     pub fn current_branch(&self) -> Option<&str> {
@@ -109,8 +117,17 @@ impl Refs {
     pub fn main_branch(&self) -> Option<&Reference> {
         ["main", "master"].iter().find_map(|name| {
             self.find(RefKind::Local, name)
-                .or_else(|| self.find(RefKind::Remote, &format!("origin/{name}")))
+                .or_else(|| self.find(RefKind::Remote, &format!("{ORIGIN}/{name}")))
         })
+    }
+
+    /// Remote and name of a remote branch, whose remote can have a slash in its name too.
+    pub fn split_remote<'a>(&self, branch: &'a str) -> Option<(&'a str, &'a str)> {
+        let after = |remote: &Remote| branch.strip_prefix(&remote.name)?.strip_prefix('/');
+        match self.remotes.iter().filter_map(after).min_by_key(|name| name.len()) {
+            Some(name) => Some((&branch[..branch.len() - name.len() - 1], name)),
+            None => branch.split_once('/'),
+        }
     }
 
     pub fn of_kind(&self, kind: RefKind) -> impl Iterator<Item = &Reference> {

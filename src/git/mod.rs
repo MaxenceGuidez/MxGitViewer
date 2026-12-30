@@ -13,9 +13,11 @@ pub mod line_changes;
 pub mod log;
 pub mod merge;
 pub mod refs;
+pub mod remotes;
 pub mod releases;
 pub mod rewrite;
 pub mod status;
+pub mod tags;
 pub mod touched;
 
 pub use gix::ObjectId;

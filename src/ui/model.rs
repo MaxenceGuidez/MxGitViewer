@@ -1,6 +1,7 @@
 use super::operation::{HAS_CONFLICTS, has_conflicts};
 use super::inclusion::Inclusion;
 use super::rewriting;
+use super::theme::TURN;
 use crate::memory;
 use anyhow::{Context as _, Result, ensure};
 use futures::StreamExt as _;
@@ -16,6 +17,7 @@ use mx_git_viewer::git::log::{Commit, Filter, LogLoader, Scope, Snapshot};
 use mx_git_viewer::git::refs::RefKind;
 use mx_git_viewer::git::rewrite::{self, Backup, Backups, Outcome};
 use mx_git_viewer::git::status::{self, ChangeKind, FileChange, Operation, Status, split_path};
+use mx_git_viewer::git::tags::{self, Annotation};
 use mx_git_viewer::git::touched::{self, Touched};
 use mx_git_viewer::git::command::{self, Side};
 use mx_git_viewer::git::{ObjectId, init};
@@ -39,6 +41,8 @@ const FETCH_BACKGROUND_PERIOD: Duration = Duration::from_secs(5 * 60);
 const FETCH_LONGEST_PERIOD: Duration = Duration::from_secs(15 * 60);
 /// Time between two looks when the repository keeps coming back on screen.
 const FETCH_PAUSE: Duration = Duration::from_secs(10);
+const FETCHING: &str = "Fetching…";
+const REFRESHING: &str = "Refreshing…";
 /// Leaves the first moments to what is on screen.
 const FETCH_DELAY: Duration = Duration::from_millis(500);
 
@@ -104,6 +108,8 @@ pub enum ModelEvent {
     Notice { message: SharedString, is_error: bool },
     /// The folder became a repository, or is not one anymore.
     RepositoryChanged,
+    /// The user wants to push, and there is no server.
+    RemoteNeeded,
 }
 
 /// What is only there in a repository.
@@ -220,6 +226,10 @@ pub struct RepoModel {
     dirty: Dirty,
     is_loading_log: bool,
     is_loading_status: bool,
+    /// The files are read by their panel.
+    is_listing: bool,
+    /// Held for a moment by every refresh, which often ends before anyone sees it.
+    refreshing: Option<Task<()>>,
     is_loading_details: bool,
     log_task: Option<Task<()>>,
     status_task: Option<Task<()>>,
@@ -376,6 +386,8 @@ impl RepoModel {
             dirty: Dirty::default(),
             is_loading_log: false,
             is_loading_status: false,
+            is_listing: false,
+            refreshing: None,
             is_loading_details: false,
             log_task: None,
             status_task: None,
@@ -389,7 +401,7 @@ impl RepoModel {
             _watch_task: Self::listen(events, cx),
             _watcher: watcher,
         });
-        model.update(cx, |model, cx| model.refresh(cx));
+        model.update(cx, |model, cx| model.reload(cx));
         Ok(model)
     }
 
@@ -475,12 +487,12 @@ impl RepoModel {
         if self.busy.is_some() { return self.busy.clone(); }
         if self.file_job.is_some() { return self.file_job.clone(); }
         let labels: [(bool, &'static str); 6] = [
+            (self.refreshing.is_some(), REFRESHING),
             (self.is_loading_log && !self.snapshot.complete, "Loading history…"),
             (self.is_reading_paths(), "Looking for commits…"),
             (self.is_loading_details, "Reading the commit…"),
-            (self.is_loading_status, "Refreshing changes…"),
-            (self.is_loading_log, "Refreshing history…"),
-            (self.is_fetching, "Checking remotes…"),
+            (self.is_refreshing(), REFRESHING),
+            (self.is_fetching, FETCHING),
         ];
         labels.into_iter().find(|(is_on, _)| *is_on).map(|(_, label)| label.into())
     }
@@ -533,7 +545,47 @@ impl RepoModel {
         }
     }
 
+    /// Reads everything again at the request of the user.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.refreshing = None;
+        self.announce_refresh(cx);
+        self.reload(cx);
+    }
+
+    /// Shows that something is read again, all of it or only what changed.
+    fn announce_refresh(&mut self, cx: &mut Context<Self>) {
+        cx.emit(ModelEvent::Activity);
+        if self.refreshing.is_some() { return; }
+        self.refreshing = Some(cx.spawn(async move |this, cx| {
+            // before the end of the turn, or the arrows would start another one
+            cx.background_executor().timer(TURN.mul_f32(0.9)).await;
+            let _ = this.update(cx, |this, cx| {
+                this.refreshing = None;
+                cx.emit(ModelEvent::Activity);
+            });
+        }));
+    }
+
+    /// Whether the files, the changes or the history are being read again, whoever asked.
+    pub fn is_refreshing(&self) -> bool {
+        self.refreshing.is_some() || self.is_loading_log || self.is_loading_status || self.is_listing
+    }
+
+    /// The panel of the files reads them again, or is done with it.
+    pub fn set_listing(&mut self, is_listing: bool, cx: &mut Context<Self>) {
+        self.is_listing = is_listing;
+        match is_listing {
+            true => self.announce_refresh(cx),
+            false => cx.emit(ModelEvent::Activity),
+        }
+    }
+
+    /// Whether the remotes are being asked what is new, by the user or in the background.
+    pub fn is_asking_remotes(&self) -> bool {
+        self.is_fetching || self.busy.as_deref() == Some(FETCHING)
+    }
+
+    fn reload(&mut self, cx: &mut Context<Self>) {
         self.load_log(cx);
         self.load_status(cx);
     }
@@ -547,7 +599,7 @@ impl RepoModel {
         let loader: Arc<Mutex<LogLoader>> = repository.loader.clone();
         let git_dir: PathBuf = repository.git_dir.clone();
         self.is_loading_log = true;
-        cx.emit(ModelEvent::Activity);
+        self.announce_refresh(cx);
         let scope: Scope = self.scope.clone();
         let (sender, mut receiver) = mpsc::unbounded();
         let load: Task<Result<()>> = cx.background_executor().spawn(async move {
@@ -745,6 +797,16 @@ impl RepoModel {
         }
     }
 
+    /// Reads the messages of tags, from their names and their objects.
+    pub fn read_annotations(&self, tags: Vec<(String, ObjectId)>, cx: &App) -> Task<Vec<Annotation>> {
+        let Some(repository) = &self.repository else { return Task::ready(Vec::new()) };
+        let git: gix::ThreadSafeRepository = repository.git.clone();
+        cx.background_executor().spawn(async move {
+            let git: gix::Repository = git.to_thread_local();
+            tags.iter().filter_map(|(name, object)| tags::read(&git, name, *object).ok()).collect()
+        })
+    }
+
     fn set_details(&mut self, details: Result<CommitDetails>, cx: &mut Context<Self>) {
         self.is_loading_details = false;
         cx.emit(ModelEvent::Activity);
@@ -805,7 +867,7 @@ impl RepoModel {
         let started: Instant = Instant::now();
         let known: Option<Status> = self.status_read_at.filter(|_| !touched.is_everything()).map(|_| self.status.clone());
         self.is_loading_status = true;
-        cx.emit(ModelEvent::Activity);
+        self.announce_refresh(cx);
         let workdir: PathBuf = self.workdir.clone();
         let read: Task<Result<Option<StatusRead>>> = cx.background_executor().spawn(async move {
             // before anything else: there can be another repository above this folder
@@ -1174,7 +1236,7 @@ impl RepoModel {
                     (Ok(()), Some(success)) => this.notice(success, false, cx),
                     (Ok(()), None) => {}
                 }
-                this.refresh(cx);
+                this.reload(cx);
                 cx.notify();
             });
             is_ok
@@ -1347,7 +1409,13 @@ impl RepoModel {
     }
 
     pub fn fetch(&mut self, cx: &mut Context<Self>) {
-        self.bring("Fetching…", &["fetch", "--all", "--prune"], cx);
+        self.bring(FETCHING, &["fetch", "--all", "--prune"], cx);
+    }
+
+    pub fn fetch_from(&mut self, remote: &str, cx: &mut Context<Self>) {
+        let remote: String = remote.to_owned();
+        let job = move |workdir: &Path| command::run(workdir, &["fetch", "--prune", "--", &remote]).map(drop);
+        self.execute_remotely(FETCHING, None, job, cx).detach();
     }
 
     /// Last commit of the current branch that is on the server, as of the last fetch.
@@ -1366,18 +1434,25 @@ impl RepoModel {
             return;
         };
         let has_upstream: bool = self.status.upstream.is_some();
-        let remote: Option<String> = self
-            .snapshot
-            .refs
-            .of_kind(RefKind::Remote)
-            .find_map(|reference| reference.name.split_once('/').map(|(remote, _)| remote.to_owned()));
-        self.execute_remotely(
-            "Pushing…",
-            Some(format!("Pushed {branch}").into()),
-            move |workdir| push_branch(workdir, &branch, has_upstream, remote.as_deref()),
-            cx,
-        )
-        .detach();
+        if !has_upstream {
+            let Some(remote) = self.snapshot.refs.remotes.first().map(|remote| remote.name.clone()) else {
+                return cx.emit(ModelEvent::RemoteNeeded);
+            };
+            return self.push_to(branch, remote, true, cx);
+        }
+        let success: SharedString = format!("Pushed {branch}").into();
+        let job = |workdir: &Path| command::run(workdir, &["push"]).map(drop);
+        self.execute_remotely("Pushing…", Some(success), job, cx).detach();
+    }
+
+    /// Pushes a branch, which goes on with the one of this remote when `is_followed`.
+    pub fn push_to(&mut self, branch: String, remote: String, is_followed: bool, cx: &mut Context<Self>) {
+        let success: SharedString = format!("Pushed {branch} to {remote}").into();
+        let job = move |workdir: &Path| {
+            let args: &[&str] = if is_followed { &["push", "--set-upstream"] } else { &["push"] };
+            command::run(workdir, &[args, &[&remote, &branch]].concat()).map(drop)
+        };
+        self.execute_remotely("Pushing…", Some(success), job, cx).detach();
     }
 
     /// Whether a remote has the commit, as of the last fetch.
@@ -1427,8 +1502,10 @@ impl RepoModel {
 
     pub fn force_push(&mut self, push: ForcePush, cx: &mut Context<Self>) {
         let ForcePush { upstream, expected, .. } = push;
+        let Some((remote, branch)) = self.snapshot.refs.split_remote(&upstream) else { return };
+        let (remote, branch): (String, String) = (remote.to_owned(), branch.to_owned());
         let success: SharedString = format!("Force pushed to {upstream}").into();
-        let job = move |workdir: &Path| rewrite::force_push(workdir, &upstream, expected);
+        let job = move |workdir: &Path| rewrite::force_push(workdir, &remote, &branch, expected);
         self.execute_remotely("Force pushing…", Some(success), job, cx).detach();
     }
 
@@ -1549,13 +1626,6 @@ fn except(workdir: &Path, change: &FileChange, selection: &RowSelection, has_hea
     Some(PickedLines::Except { text, removed, added })
 }
 
-pub fn push_branch(workdir: &Path, branch: &str, has_upstream: bool, remote: Option<&str>) -> Result<()> {
-    if has_upstream { return command::run(workdir, &["push"]).map(drop); }
-    let remotes: String = command::run(workdir, &["remote"])?;
-    let remote: &str = remote.or(remotes.lines().next()).context("This repository has no remote to push to")?;
-    command::run(workdir, &["push", "--set-upstream", remote, branch]).map(drop)
-}
-
 fn read_path_history(workdir: &Path, paths: &[String]) -> Result<PathHistory> {
     if let [path] = paths && !path.ends_with('/') && !workdir.join(path).is_dir() {
         return read_file_history(workdir, path);
@@ -1654,7 +1724,10 @@ fn watch(
                         "mx-git-viewer" => dirty.ide |= is_link_event(inside, event.kind),
                         // the directory itself, which can be deleted
                         "" if !is_edit => dirty.status = Touched::everything(),
-                        "refs" | "packed-refs" | "HEAD" | "config" => dirty.log = true,
+                        "refs" | "packed-refs" | "HEAD" | "config" => {
+                            // a fetch without anything new only locks the refs, which edits their directories
+                            dirty.log |= !(is_edit && path.is_dir());
+                        }
                         "index" | "MERGE_HEAD" | "CHERRY_PICK_HEAD" | "REVERT_HEAD" | "rebase-merge" | "rebase-apply"
                         | "info" => dirty.status = Touched::everything(),
                         _ => {}

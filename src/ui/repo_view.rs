@@ -5,6 +5,7 @@ use super::files_panel::{FilesPanel, find_files};
 use super::layout::{self, Divider, DraggedDivider, GAP, Resize, SharedLayout, is_simple, layout, update_layout};
 use super::log_panel::LogPanel;
 use super::model::{Document, ModelEvent, RepoModel};
+use super::remotes_dialog::RemotesDialog;
 use super::status_bar::StatusBar;
 use super::theme::*;
 use super::viewer_panel::ViewerPanel;
@@ -63,6 +64,7 @@ impl RepoView {
                     this.viewer.update(cx, |viewer, cx| viewer.follow(from, to.as_deref(), cx));
                 }
                 ModelEvent::Reveal | ModelEvent::FileHistory => update_layout(cx, |layout| layout.set_open(Panel::History, true)),
+                ModelEvent::RemoteNeeded => RemotesDialog::open(this.model.clone(), true, window, cx),
                 ModelEvent::Notice { message, is_error } => notify(message.clone(), *is_error, window, cx),
                 _ => {}
             }),
@@ -76,7 +78,7 @@ impl RepoView {
             branches: cx.new(|cx| BranchesPanel::new(model.clone(), window, cx)),
             details: cx.new(|cx| DetailsPanel::new(model.clone(), cx)),
             commit: cx.new(|cx| CommitPanel::new(model.clone(), window, cx)),
-            status: cx.new(|cx| StatusBar::new(model.clone(), files.clone(), viewer.clone(), cx)),
+            status: cx.new(|cx| StatusBar::new(model.clone(), viewer.clone(), cx)),
             files,
             viewer,
             presences: Default::default(),

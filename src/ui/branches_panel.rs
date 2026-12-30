@@ -1,6 +1,7 @@
-use super::layout::is_expert;
-use super::model::{ForcePush, RepoModel, push_branch};
+use super::layout::{is_expert, is_simple};
+use super::model::{ForcePush, RepoModel};
 use super::prompt::{self, Prompt};
+use super::remotes_dialog::RemotesDialog;
 use super::rewriting::{ask_force_push, expert_entry};
 use super::theme::*;
 use super::widgets::{Refusable as _, chevron, copy, icon, icon_button, search_field, toolbar};
@@ -15,8 +16,13 @@ use gpui_component::scroll::Scrollbar;
 use mx_git_viewer::git::ObjectId;
 use mx_git_viewer::git::log::{Scope, Snapshot};
 use mx_git_viewer::git::refs::{RefKind, Refs};
+use mx_git_viewer::git::remotes::Remote;
 use rustc_hash::FxHashSet;
 use std::ops::Range;
+use std::rc::Rc;
+
+const REMOTE_SECTION: &str = "Remote";
+const NOTHING_SELECTED: &str = "Select a branch, a tag or a stash";
 
 #[derive(Clone, Debug, PartialEq)]
 enum Target {
@@ -77,7 +83,7 @@ impl BranchesPanel {
         let snapshot: &Snapshot = &model.snapshot;
         let mut rows: Vec<Row> =
             vec![Row { depth: 0, label: "HEAD (current branch)".into(), target: Target::Head, glyph: None }];
-        for (title, kind) in [("Local", RefKind::Local), ("Remote", RefKind::Remote), ("Tags", RefKind::Tag)] {
+        for (title, kind) in [("Local", RefKind::Local), (REMOTE_SECTION, RefKind::Remote), ("Tags", RefKind::Tag)] {
             let references: Vec<Entry<'_>> = snapshot
                 .refs
                 .of_kind(kind)
@@ -236,8 +242,15 @@ impl BranchesPanel {
     }
 }
 
-/// Asks for a name, then creates a branch with or without checking it out.
-pub fn ask_new_branch(model: &Entity<RepoModel>, title: String, start: String, window: &mut Window, cx: &mut App) {
+/// Asks for a name, then creates a branch with or without checking it out. The dialog tells where it starts.
+pub fn ask_new_branch(model: &Entity<RepoModel>, start: String, window: &mut Window, cx: &mut App) {
+    const TITLE: &str = "New branch";
+    let place: String = match ObjectId::from_hex(start.as_bytes()) {
+        Ok(id) => format!("commit {}", id.to_hex_with_len(8)),
+        Err(_) if start == "HEAD" => model.read(cx).snapshot.refs.current_branch().unwrap_or("HEAD").to_owned(),
+        Err(_) => start.clone(),
+    };
+    let place: String = format!("Starts from {place}.");
     let creating = |command: &'static [&'static str]| {
         let model: Entity<RepoModel> = model.clone();
         let start: String = start.clone();
@@ -247,12 +260,13 @@ pub fn ask_new_branch(model: &Entity<RepoModel>, title: String, start: String, w
         }
     };
     if model.read(cx).in_progress().is_some() {
-        let prompt: Prompt = Prompt::new(title, "Create")
-            .message("You stay on your branch: only the end of what is in progress lets you leave it.")
+        let prompt: Prompt = Prompt::new(TITLE, "Create")
+            .message(format!("{place} You stay on your branch: only the end of what is in progress lets you leave it."))
             .input("Name", "");
         return prompt::open(prompt, window, cx, creating(&["branch", "--no-track"]));
     }
-    let prompt: Prompt = Prompt::new(title, "Create and checkout")
+    let prompt: Prompt = Prompt::new(TITLE, "Create and checkout")
+        .message(place)
         .input("Name", "")
         .alternative("Create", creating(&["branch", "--no-track"]));
     prompt::open(prompt, window, cx, creating(&["checkout", "--no-track", "-b"]));
@@ -260,7 +274,7 @@ pub fn ask_new_branch(model: &Entity<RepoModel>, title: String, start: String, w
 
 /// Git arguments that switch to a reference. A remote branch goes through its local one.
 pub fn checkout_args(refs: &Refs, kind: RefKind, name: &str) -> Vec<String> {
-    let args: &[&str] = match (kind, name.split_once('/')) {
+    let args: &[&str] = match (kind, refs.split_remote(name)) {
         (RefKind::Remote, Some((_, local))) if refs.find(RefKind::Local, local).is_some() => &["checkout", local],
         (RefKind::Remote, _) => &["checkout", "--track", name],
         (RefKind::Tag, _) => &["checkout", "--detach", name],
@@ -284,18 +298,9 @@ fn reference_menu(menu: PopupMenu, model: &Entity<RepoModel>, kind: RefKind, nam
     };
     let words = |args: &[&str]| -> Vec<String> { args.iter().map(|arg| (*arg).to_owned()).collect() };
     let asking = |item: PopupMenuItem, prompt: fn(&str) -> Prompt, args: fn(&str, &str) -> Vec<String>| {
-        let model: Entity<RepoModel> = model.clone();
-        let name: String = name.to_owned();
-        item.on_click(move |_, window, cx| {
-            let model: Entity<RepoModel> = model.clone();
-            let name: String = name.clone();
-            prompt::open(prompt(&name), window, cx, move |answer, _, cx| {
-                let args: Vec<String> = args(&name, &answer);
-                let args: Vec<&str> = args.iter().map(String::as_str).collect();
-                model.update(cx, |model, cx| model.git("Working…", &args, cx));
-            });
-        })
+        ask(item, model, name, prompt, args)
     };
+    let remotes: &[Remote] = &state.snapshot.refs.remotes;
 
     let checkout: Vec<String> = checkout_args(&state.snapshot.refs, kind, name);
     let in_progress: Option<&'static str> = state.in_progress();
@@ -306,9 +311,8 @@ fn reference_menu(menu: PopupMenu, model: &Entity<RepoModel>, kind: RefKind, nam
     menu = menu.item({
         let model: Entity<RepoModel> = model.clone();
         let name: String = name.to_owned();
-        PopupMenuItem::new(format!("New branch from '{name}'")).on_click(move |_, window, cx| {
-            ask_new_branch(&model, format!("New branch from {name}"), name.clone(), window, cx);
-        })
+        PopupMenuItem::new("New branch")
+            .on_click(move |_, window, cx| ask_new_branch(&model, name.clone(), window, cx))
     });
     if !is_current {
         menu = menu
@@ -318,22 +322,29 @@ fn reference_menu(menu: PopupMenu, model: &Entity<RepoModel>, kind: RefKind, nam
     }
     menu = menu.separator();
     if kind == RefKind::Local {
-        let push: PopupMenuItem = {
-            let model: Entity<RepoModel> = model.clone();
-            let name: String = name.to_owned();
-            let remote: Option<String> =
-                upstream.as_ref().and_then(|upstream| upstream.split_once('/').map(|(remote, _)| remote.to_owned()));
-            PopupMenuItem::new("Push").on_click(move |_, _, cx| {
-                let name: String = name.clone();
-                let remote: Option<String> = remote.clone();
-                let success: SharedString = format!("Pushed {name}").into();
-                model.update(cx, |model, cx| {
-                    let job = move |workdir: &std::path::Path| push_branch(workdir, &name, false, remote.as_deref());
-                    model.execute("Pushing…", Some(success), job, cx).detach();
-                });
+        let followed: Option<&str> =
+            upstream.as_ref().and_then(|upstream| state.snapshot.refs.split_remote(upstream)).map(|(remote, _)| remote);
+        // a branch can also follow another one of this repository
+        let followed: Option<&str> = followed.filter(|name| remotes.iter().any(|remote| remote.name == *name));
+        let usual: Option<&str> = followed.or(remotes.first().map(|remote| remote.name.as_str()));
+        let push = |label: String, remote: &str| {
+            let (model, name, remote): (Entity<RepoModel>, String, String) = (model.clone(), name.to_owned(), remote.to_owned());
+            // the other remotes get a copy
+            let is_followed: bool = followed.is_none_or(|followed| followed == remote);
+            PopupMenuItem::new(label).on_click(move |_, _, cx| {
+                model.update(cx, |model, cx| model.push_to(name.clone(), remote.clone(), is_followed, cx));
             })
         };
-        menu = menu.item(push);
+        menu = menu.item(match usual {
+            Some(remote) => push("Push".into(), remote),
+            None => {
+                let model: Entity<RepoModel> = model.clone();
+                PopupMenuItem::new("Push").on_click(move |_, window, cx| RemotesDialog::open(model.clone(), true, window, cx))
+            }
+        });
+        for remote in remotes.iter().filter(|remote| Some(remote.name.as_str()) != usual) {
+            menu = menu.item(push(format!("Push to {}", remote.name), &remote.name));
+        }
         // what the server has and this branch does not
         let force_push: Option<ForcePush> =
             state.snapshot.refs.head_target().filter(|_| is_current).and_then(|head| state.force_push_over(Some(&head)));
@@ -360,53 +371,126 @@ fn reference_menu(menu: PopupMenu, model: &Entity<RepoModel>, kind: RefKind, nam
                 },
                 |name, _| ["branch", "-D", name].map(str::to_owned).into(),
             )),
-            RefKind::Remote => menu.item(asking(
-                PopupMenuItem::new("Delete on remote"),
-                |name| {
-                    Prompt::new(format!("Delete {name} on the remote?"), "Delete")
-                        .message("The branch is removed from the server for everyone.")
-                        .danger()
-                },
-                |name, _| {
-                    let (remote, branch) = name.split_once('/').unwrap_or(("origin", name));
-                    ["push", remote, "--delete", branch].map(str::to_owned).into()
-                },
-            )),
-            _ => menu
-                .item(git("Push tag".into(), "Pushing…", words(&["push", "origin", &format!("refs/tags/{name}")])))
-                .item(asking(
-                    PopupMenuItem::new("Delete"),
-                    |name| Prompt::new(format!("Delete tag {name}?"), "Delete").message("Only the local tag is deleted.").danger(),
-                    |name, _| ["tag", "-d", name].map(str::to_owned).into(),
-                ))
-                .when(is_expert(cx), |menu| {
-                    menu.item(asking(
-                        expert_entry("Force push tag"),
-                        |name| {
-                            Prompt::new(format!("Force push tag {name}?"), "Force push")
-                                .message(
-                                    "The tag of the server moves to the commit of yours. Others keep the old one until they \
-                                     delete it.",
-                                )
-                                .danger()
-                        },
-                        |name, _| ["push", "--force", "origin", &format!("refs/tags/{name}")].map(str::to_owned).into(),
-                    ))
-                    .item(asking(
-                        expert_entry("Delete tag on remote"),
-                        |name| {
-                            Prompt::new(format!("Delete tag {name} on the remote?"), "Delete")
-                                .message("The tag is removed from the server for everyone. Yours stays.")
-                                .danger()
-                        },
-                        |name, _| ["push", "origin", "--delete", &format!("refs/tags/{name}")].map(str::to_owned).into(),
-                    ))
-                }),
+            RefKind::Remote => {
+                let place: Option<(&str, &str)> = state.snapshot.refs.split_remote(name);
+                let delete: Option<Vec<String>> =
+                    place.map(|(remote, branch)| words(&["push", remote, "--delete", &format!("refs/heads/{branch}")]));
+                menu.when_some(delete, |menu, delete| {
+                    let prompt = |name: &str| {
+                        Prompt::new(format!("Delete {name} on the remote?"), "Delete")
+                            .message("The branch is removed from the server for everyone.")
+                            .danger()
+                    };
+                    menu.item(ask(PopupMenuItem::new("Delete on remote"), model, name, prompt, move |_, _| delete.clone()))
+                })
+            }
+            _ => tag_entries(menu, model, name, remotes, cx),
         };
     }
     let copied: String = name.to_owned();
     menu.separator().item(PopupMenuItem::new("Copy name").on_click(move |_, window, cx| {
         copy(copied.clone(), "Name", window, cx);
+    }))
+}
+
+/// Arguments of git, from a name and the answer of the user.
+type Command = dyn Fn(&str, &str) -> Vec<String>;
+
+/// Entry that asks a question, then runs the git command that its answer makes.
+fn ask(
+    item: PopupMenuItem,
+    model: &Entity<RepoModel>,
+    name: &str,
+    prompt: impl Fn(&str) -> Prompt + 'static,
+    args: impl Fn(&str, &str) -> Vec<String> + 'static,
+) -> PopupMenuItem {
+    let model: Entity<RepoModel> = model.clone();
+    let name: String = name.to_owned();
+    let args: Rc<Command> = Rc::new(args);
+    item.on_click(move |_, window, cx| {
+        let model: Entity<RepoModel> = model.clone();
+        let name: String = name.clone();
+        let args: Rc<Command> = args.clone();
+        prompt::open(prompt(&name), window, cx, move |answer, _, cx| {
+            let args: Vec<String> = args(&name, &answer);
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            model.update(cx, |model, cx| model.git("Working…", &args, cx));
+        });
+    })
+}
+
+/// What pushes or deletes a tag. The remotes are only named when there are several.
+fn tag_entries(menu: PopupMenu, model: &Entity<RepoModel>, name: &str, remotes: &[Remote], cx: &App) -> PopupMenu {
+    let reference: String = format!("refs/tags/{name}");
+    let label = |alone: &str, start: &str, remote: &str| if remotes.len() == 1 { alone.to_owned() } else { format!("{start} {remote}") };
+    let mut menu: PopupMenu = menu;
+    for Remote { name: remote, .. } in remotes {
+        let (model, args): (Entity<RepoModel>, [String; 3]) = (model.clone(), ["push".into(), remote.clone(), reference.clone()]);
+        menu = menu.item(PopupMenuItem::new(label("Push tag", "Push tag to", remote)).on_click(move |_, _, cx| {
+            model.update(cx, |model, cx| model.git("Pushing…", &args.each_ref().map(String::as_str), cx));
+        }));
+    }
+    if remotes.is_empty() {
+        menu = menu.item(PopupMenuItem::new("Push tag").unless(Some("This repository has no remote to push to")));
+    }
+    menu = menu.item(ask(
+        PopupMenuItem::new("Delete"),
+        model,
+        name,
+        |name| Prompt::new(format!("Delete tag {name}?"), "Delete").message("Only the local tag is deleted.").danger(),
+        |name, _| ["tag", "-d", name].map(str::to_owned).into(),
+    ));
+    for Remote { name: remote, .. } in remotes.iter().filter(|_| is_expert(cx)) {
+        let (forced, deleted): (Vec<String>, Vec<String>) = (
+            ["push", "--force", remote, &reference].map(str::to_owned).into(),
+            ["push", remote, "--delete", &reference].map(str::to_owned).into(),
+        );
+        let places: [String; 2] = [remote.clone(), remote.clone()];
+        let [force_place, delete_place]: [String; 2] = places;
+        menu = menu
+            .item(ask(
+                expert_entry(label("Force push tag", "Force push tag to", remote)),
+                model,
+                name,
+                move |name| {
+                    Prompt::new(format!("Force push tag {name} to {force_place}?"), "Force push")
+                        .message("The tag of the server moves to the commit of yours. Others keep the old one until they delete it.")
+                        .danger()
+                },
+                move |_, _| forced.clone(),
+            ))
+            .item(ask(
+                expert_entry(label("Delete tag on remote", "Delete tag on", remote)),
+                model,
+                name,
+                move |name| {
+                    Prompt::new(format!("Delete tag {name} on {delete_place}?"), "Delete")
+                        .message("The tag is removed from the server for everyone. Yours stays.")
+                        .danger()
+                },
+                move |_, _| deleted.clone(),
+            ));
+    }
+    menu
+}
+
+/// Menu of the remote branches, or of the ones of a remote.
+fn group_menu(menu: PopupMenu, model: &Entity<RepoModel>, key: &str, cx: &App) -> PopupMenu {
+    if !key.starts_with(REMOTE_SECTION) { return menu.label(NOTHING_SELECTED); }
+    let remotes: &[Remote] = &model.read(cx).snapshot.refs.remotes;
+    let remote: Option<String> = remotes
+        .iter()
+        .find(|remote| key.strip_prefix(REMOTE_SECTION).and_then(|key| key.strip_prefix('/')) == Some(&format!("{}/", remote.name)))
+        .map(|remote| remote.name.clone());
+    let managed: Entity<RepoModel> = model.clone();
+    menu.when_some(remote, |menu, remote| {
+        let model: Entity<RepoModel> = model.clone();
+        menu.item(PopupMenuItem::new(format!("Fetch from {remote}")).on_click(move |_, _, cx| {
+            model.update(cx, |model, cx| model.fetch_from(&remote, cx));
+        }))
+    })
+    .item(PopupMenuItem::new("Manage remotes").on_click(move |_, window, cx| {
+        RemotesDialog::open(managed.clone(), false, window, cx);
     }))
 }
 
@@ -450,11 +534,14 @@ impl Render for BranchesPanel {
             .child(
                 toolbar()
                     .child(div().flex_1().child(search_field(&self.search)))
-                    .child(icon_button("new-branch", "plus", "New branch from HEAD", true).on_click(cx.listener(
-                        |this, _, window, cx| {
-                            ask_new_branch(&this.model, "New branch from HEAD".into(), "HEAD".into(), window, cx);
-                        },
-                    ))),
+                    .child(icon_button("new-branch", "plus", "New branch", true).on_click(cx.listener(
+                        |this, _, window, cx| ask_new_branch(&this.model, "HEAD".into(), window, cx),
+                    )))
+                    .when(!is_simple(cx), |bar| {
+                        bar.child(icon_button("remotes", "server", "Manage remotes", true).on_click(cx.listener(
+                            |this, _, window, cx| RemotesDialog::open(this.model.clone(), false, window, cx),
+                        )))
+                    }),
             )
             .child(
                 div()
@@ -472,7 +559,8 @@ impl Render for BranchesPanel {
                     .context_menu(move |menu, _, cx| match panel.read(cx).selected.clone() {
                         Some(Target::Reference { kind, name, .. }) => reference_menu(menu, &model, kind, &name, cx),
                         Some(Target::Stash { reference, message }) => stash_menu(menu, &model, &reference, &message, cx),
-                        _ => menu.label("Select a branch, a tag or a stash"),
+                        Some(Target::Group(key)) if !is_simple(cx) => group_menu(menu, &model, &key, cx),
+                        _ => menu.label(NOTHING_SELECTED),
                     }),
             )
     }

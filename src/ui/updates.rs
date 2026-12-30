@@ -1,11 +1,11 @@
 use super::theme::*;
-use super::widgets::{button, empty_state, icon};
+use super::widgets::{Turn, button, empty_state, icon, turning_button};
 use anyhow::{Context as _, Result};
 use gpui::{
     AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement as _, Render, ScrollHandle,
     SharedString, StatefulInteractiveElement as _, Styled as _, Task, Window, div, prelude::FluentBuilder as _, px, rgb,
 };
-use gpui_component::button::{Button, ButtonVariants as _};
+use gpui_component::button::ButtonVariants as _;
 use gpui_component::scroll::Scrollbar;
 use gpui_component::text::TextView;
 use gpui_component::Disableable as _;
@@ -62,6 +62,7 @@ pub struct Updates {
     releases: Vec<Release>,
     error: Option<SharedString>,
     is_checking: bool,
+    turn: Turn,
     selected: Option<Version>,
     /// Bytes received so far.
     download: Option<(Version, u64)>,
@@ -88,6 +89,7 @@ impl Updates {
             releases: Vec::new(),
             error: None,
             is_checking: false,
+            turn: Turn::default(),
             selected: None,
             download: None,
             is_installing: false,
@@ -101,6 +103,7 @@ impl Updates {
     fn check(&mut self, is_forced: bool, cx: &mut Context<Self>) {
         if self.is_checking { return; }
         self.is_checking = true;
+        self.turn.follow(true, |this| &mut this.turn, cx);
         cx.notify();
         let product: Product = self.product;
         let read = cx.background_executor().spawn(async move {
@@ -114,6 +117,7 @@ impl Updates {
             let (installed, releases) = read.await;
             let _ = this.update(cx, |this, cx| {
                 this.is_checking = false;
+                this.turn.follow(false, |this| &mut this.turn, cx);
                 this.has_checked = true;
                 this.installed = installed;
                 match releases {
@@ -294,20 +298,7 @@ impl Updates {
             .items_center()
             .gap(px(8.))
             .child(
-                Button::new("refresh-versions")
-                    .outline()
-                    .h(CONTROL_HEIGHT)
-                    .px(px(12.))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(6.))
-                            .text_size(FONT_SIZE)
-                            .child(icon("refresh-cw", px(14.), rgb(TEXT)))
-                            .child(if self.is_checking { "Refreshing…" } else { "Refresh" }),
-                    )
-                    .disabled(self.is_checking)
+                turning_button("check-updates", &self.turn, "Check for updates")
                     .on_click(cx.listener(|this, _, _, cx| this.check(true, cx))),
             )
             .child(div().flex_1())

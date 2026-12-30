@@ -3,7 +3,7 @@ use anyhow::{Context as _, Result};
 use gix::ObjectId;
 use gix::object::tree::diff::ChangeDetached;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Person {
     pub name: String,
     pub email: String,

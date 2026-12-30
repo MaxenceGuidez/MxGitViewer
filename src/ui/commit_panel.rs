@@ -9,8 +9,8 @@ use super::prompt::{self, Prompt};
 use super::theme::*;
 use super::tree::{Node, TreeRow, flat_rows, tree_rows};
 use super::widgets::{
-    DraggedLabel, Refusable as _, button, checkbox, chevron, dragged_label, empty_state, file_label, icon, icon_button, panel_header,
-    path_icon, path_menus, selected_row, separator, toggle_button, toolbar,
+    DraggedLabel, Refusable as _, Turn, button, checkbox, chevron, dragged_label, empty_state, file_label, icon, icon_button, panel_header,
+    path_icon, path_menus, refresh_button, selected_row, separator, toggle_button, toolbar,
 };
 use anyhow::Result;
 use gpui::{
@@ -72,6 +72,7 @@ pub struct CommitPanel {
     selected: FxHashSet<String>,
     anchor: Option<usize>,
     context: Option<MenuTarget>,
+    turn: Turn,
     /// Grouping the rows were made with.
     was_flat: bool,
     /// Size of the panel, given by the one that places it.
@@ -86,8 +87,13 @@ impl CommitPanel {
         let message: Entity<TextareaState> = cx.new(|cx| TextareaState::new(window, cx).placeholder("Commit message"));
         let subscriptions: Vec<Subscription> = vec![
             cx.subscribe(&model, |this, _, event, cx| {
-                if matches!(event, ModelEvent::StatusChanged) {
-                    this.rebuild(cx);
+                match event {
+                    ModelEvent::StatusChanged => this.rebuild(cx),
+                    ModelEvent::Activity => {
+                        let is_on: bool = this.model.read(cx).is_refreshing();
+                        this.turn.follow(is_on, |this| &mut this.turn, cx);
+                    }
+                    _ => {}
                 }
             }),
             cx.observe(&model, |_, _, cx| cx.notify()),
@@ -110,6 +116,7 @@ impl CommitPanel {
             selected: FxHashSet::default(),
             anchor: None,
             context: None,
+            turn: Turn::default(),
             was_flat: false,
             size: Size::default(),
             resize: None,
@@ -642,9 +649,7 @@ impl CommitPanel {
         let stash_refusal: Option<&'static str> =
             model.in_progress().or(is_clean.then_some("There is nothing to stash"));
         let bar: Div = toolbar()
-            .child(icon_button("refresh-changes", "refresh-cw", "Refresh", true).on_click(cx.listener(
-                |this, _, _, cx| this.model.update(cx, |model, cx| model.refresh(cx)),
-            )))
+            .child(refresh_button("refresh-changes", &self.turn, &self.model))
             .child(icon_button("rollback", "undo-2", if has_tracked { "Rollback" } else { NOTHING_TO_ROLL_BACK }, has_tracked).on_click(cx.listener(
                 |this, _, window, cx| this.rollback(this.selected_changes(cx), window, cx),
             )));

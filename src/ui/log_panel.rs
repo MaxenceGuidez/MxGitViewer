@@ -7,9 +7,10 @@ use super::file_picker::{FilePicker, Files};
 use super::model::{Document, ModelEvent, RepoModel};
 use super::prompt::{self, Prompt};
 use super::rewriting::{ask_drop, ask_reset, ask_reword, entry, open_rebase, refusal, restore, revert_args, undo_commit, NOT_IN_BRANCH};
+use super::tag_dialog::TagDialog;
 use super::theme::*;
 use super::time;
-use super::widgets::{Refusable as _, close_button, copy, empty_state, field_toggle, icon, icon_button, menu_button, ref_icons, ref_label, search_field, separator, toggle_button, toolbar};
+use super::widgets::{Refusable as _, Turn, close_button, copy, empty_state, field_toggle, icon, menu_button, ref_icons, ref_label, refresh_button, search_field, toggle_button, toolbar};
 use gpui::{
     AnyElement, App, AppContext as _, Context, Div, Entity, FocusHandle, Focusable, InteractiveElement as _, IntoElement,
     KeyDownEvent, MouseButton, MouseDownEvent, ParentElement as _, Pixels, Point, Render, ScrollHandle, ScrollStrategy, SharedString,
@@ -23,14 +24,16 @@ use gpui_component::scroll::Scrollbar;
 use gpui_component::tooltip::Tooltip;
 use mx_git_viewer::git::diff::DiffSource;
 use mx_git_viewer::git::log::{Commit, Filter, Scope, Snapshot};
-use mx_git_viewer::git::refs::{Head, RefKind, Reference};
+use mx_git_viewer::git::refs::{Head, RefKind, Reference, Refs};
 use mx_git_viewer::git::ObjectId;
 use mx_git_viewer::settings::Panel;
 use std::ops::Range;
 
 const AUTHOR_WIDTH: f32 = 140.;
 const DATE_WIDTH: f32 = 128.;
+const HASH_WIDTH: f32 = 62.;
 /// Narrower lists drop the author, then the names of the refs, then the date, to keep the subjects readable.
+const HASH_MIN_LIST_WIDTH: f32 = 700.;
 const AUTHOR_MIN_LIST_WIDTH: f32 = 560.;
 const REFS_MIN_LIST_WIDTH: f32 = 480.;
 const DATE_MIN_LIST_WIDTH: f32 = 400.;
@@ -46,6 +49,7 @@ pub struct LogPanel {
     scroll: UniformListScrollHandle,
     focus: FocusHandle,
     since_label: Option<&'static str>,
+    turn: Turn,
     /// First row, above the commits.
     uncommitted: Option<Uncommitted>,
     /// Shown in a column, where the filters need a row of their own.
@@ -60,6 +64,10 @@ impl LogPanel {
             cx.observe(&model, |_, _, cx| cx.notify()),
             cx.subscribe_in(&model, window, |this, _, event, window, cx| match event {
                 ModelEvent::LogChanged | ModelEvent::StatusChanged => this.place_changes(cx),
+                ModelEvent::Activity => {
+                    let is_on: bool = this.model.read(cx).is_refreshing();
+                    this.turn.follow(is_on, |this| &mut this.turn, cx);
+                }
                 ModelEvent::Reveal => this.scroll_to_selection(ScrollStrategy::Center, cx),
                 ModelEvent::FilterReplaced => {
                     this.since_label = None;
@@ -91,6 +99,7 @@ impl LogPanel {
             scroll: UniformListScrollHandle::new(),
             focus: cx.focus_handle(),
             since_label: None,
+            turn: Turn::default(),
             uncommitted: None,
             is_narrow: false,
             _subscriptions: subscriptions,
@@ -370,8 +379,6 @@ impl LogPanel {
 
     fn render_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let filter: Filter = self.model.read(cx).filter.clone();
-        let has_selection: bool = self.model.read(cx).selected.is_some();
-        let refusal: Option<&'static str> = self.model.read(cx).in_progress();
         let (is_narrow, is_simple): (bool, bool) = (self.is_narrow, is_simple(cx));
         let has_branch: bool = !self.model.read(cx).scope.branches.is_empty();
         // an option that is on stays there to be turned off
@@ -426,28 +433,7 @@ impl LogPanel {
             )
             .children(beside)
             .when(!is_narrow, |bar| bar.child(div().flex_1()))
-            .child(icon_button("refresh", "refresh-cw", "Refresh", true).on_click(cx.listener(|this, _, _, cx| {
-                this.model.update(cx, |model, cx| model.refresh(cx));
-            })))
-            .when(!is_simple, |bar| {
-                let tooltip: &str = refusal.unwrap_or("Cherry-pick the selected commit");
-                bar.child(icon_button("cherry-pick", "cherry", tooltip, has_selection && refusal.is_none()).on_click(
-                    cx.listener(|this, _, _, cx| {
-                        this.model.update(cx, |model, cx| {
-                            let Some(id) = model.selected.filter(|_| model.in_progress().is_none()) else { return };
-                            model.git("Cherry-picking…", &["cherry-pick", &id.to_string()], cx);
-                        });
-                    }),
-                ))
-                .child(separator())
-                .child(icon_button("go-to-head", "crosshair", "Go to HEAD", true).on_click(cx.listener(|this, _, _, cx| {
-                    this.model.update(cx, |model, cx| {
-                        if let Some(id) = model.snapshot.refs.head_target() {
-                            model.reveal(id, cx);
-                        }
-                    });
-                })))
-            });
+            .child(refresh_button("refresh", &self.turn, &self.model));
         let has_below: bool = !below.is_empty();
         div().flex().flex_col().flex_none().child(bar).when(has_below, |bars| {
             bars.child(toolbar().when(!is_simple, |bar| bar.justify_between()).overflow_hidden().children(below))
@@ -469,6 +455,7 @@ impl LogPanel {
         let (graph_start, graph) = if is_filtered { (0, Vec::new()) } else { rows_around(snapshot, &range) };
         let today: jiff::civil::Date = time::today();
         let list_width: f32 = self.scroll.0.borrow().base_handle.bounds().size.width.into();
+        let has_hash: bool = list_width >= HASH_MIN_LIST_WIDTH && !is_simple(cx);
         let commits = range
             .map(|visible| {
                 let row: usize = model.log_row(visible);
@@ -514,6 +501,17 @@ impl LogPanel {
                     .when(list_width >= DATE_MIN_LIST_WIDTH, |row| {
                         let date: String = time::short(commit.author_time, today);
                         row.child(div().flex_none().w(px(DATE_WIDTH)).truncate().child(date))
+                    })
+                    .when(has_hash, |row| {
+                        row.child(
+                            div()
+                                .flex_none()
+                                .w(px(HASH_WIDTH))
+                                .font_family(MONO_FONT)
+                                .text_size(SMALL_FONT_SIZE)
+                                .text_color(rgb(TEXT_DIM))
+                                .child(id.to_hex_with_len(8).to_string()),
+                        )
                     })
                     .on_mouse_down(MouseButton::Left, cx.listener(move |this, event: &MouseDownEvent, window, cx| {
                         this.focus.focus(window, cx);
@@ -609,6 +607,11 @@ fn authors_by_activity(snapshot: &Snapshot) -> Vec<String> {
     names.into_iter().take(60).map(|(name, _)| name.to_owned()).collect()
 }
 
+/// Remote and name of a remote branch.
+fn place_of<'a>(refs: &Refs, branch: &'a Reference) -> (&'a str, &'a str) {
+    refs.split_remote(&branch.name).unwrap_or_default()
+}
+
 /// Labels of the refs pointing at a commit, `origin & main` when in sync. Whole names show under the mouse.
 fn decorations(snapshot: &Snapshot, commit: u32, is_head: bool, list_width: f32) -> Option<Stateful<Div>> {
     let refs: Option<&Vec<u32>> = snapshot.decorations.get(&commit);
@@ -629,13 +632,17 @@ fn decorations(snapshot: &Snapshot, commit: u32, is_head: bool, list_width: f32)
     for reference in locals {
         let mut colors: Vec<u32> = vec![REF_GREEN];
         colors.extend(is_current(reference).then_some(YELLOW));
-        let upstream: Option<&&Reference> = refs.iter().find(|other| {
-            other.kind == RefKind::Remote && other.name.split_once('/').is_some_and(|(_, name)| name == reference.name)
-        });
+        let mut remotes = refs.iter().filter(|other| other.kind == RefKind::Remote);
+        // the one that the branch follows, before another of the same name
+        let followed: Option<&String> = snapshot.refs.upstreams.get(&reference.name);
+        let upstream: Option<&&Reference> = remotes
+            .clone()
+            .find(|other| Some(&other.name) == followed && place_of(&snapshot.refs, other).1 == reference.name)
+            .or_else(|| remotes.find(|other| place_of(&snapshot.refs, other).1 == reference.name));
         match upstream {
             Some(upstream) => {
                 paired.push(&upstream.name);
-                let remote: &str = upstream.name.split('/').next().unwrap_or_default();
+                let (remote, _): (&str, &str) = place_of(&snapshot.refs, upstream);
                 colors.insert(0, PURPLE);
                 labels.push((colors, format!("{remote} & {}", reference.name)));
             }
@@ -731,21 +738,12 @@ fn commit_menu(
     let new_branch: PopupMenuItem = {
         let model: Entity<RepoModel> = model.clone();
         let hash: String = hash.clone();
-        PopupMenuItem::new("New branch").on_click(move |_, window, cx| {
-            ask_new_branch(&model, format!("New branch from {}", &hash[..8]), hash.clone(), window, cx);
-        })
+        PopupMenuItem::new("New branch")
+            .on_click(move |_, window, cx| ask_new_branch(&model, hash.clone(), window, cx))
     };
     let new_tag: PopupMenuItem = {
         let model: Entity<RepoModel> = model.clone();
-        let hash: String = hash.clone();
-        PopupMenuItem::new("New tag").on_click(move |_, window, cx| {
-            let model: Entity<RepoModel> = model.clone();
-            let hash: String = hash.clone();
-            let prompt: Prompt = Prompt::new(format!("New tag on {}", &hash[..8]), "Create").input("Name", "");
-            prompt::open(prompt, window, cx, move |name, _, cx| {
-                model.update(cx, |model, cx| model.git("Creating…", &["tag", &name, &hash], cx));
-            });
-        })
+        PopupMenuItem::new("New tag").on_click(move |_, window, cx| TagDialog::open(model.clone(), id, window, cx))
     };
     let reset: PopupMenuItem = {
         let (model, target): (Entity<RepoModel>, String) = (model.clone(), target.clone());

@@ -233,8 +233,10 @@ impl DiffPanel {
     }
 
     fn follow_blame(&self, cx: &mut Context<Self>) {
-        if let Some(Sheet::File(editor)) = &self.sheet {
-            editor.update(cx, |editor, cx| editor.follow_blame(cx));
+        match &self.sheet {
+            Some(Sheet::File(editor)) => editor.update(cx, |editor, cx| editor.follow_blame(cx)),
+            Some(Sheet::Diff(diff)) => diff.update(cx, |diff, cx| diff.follow_blame(cx)),
+            _ => {}
         }
     }
 
@@ -254,7 +256,11 @@ impl DiffPanel {
     }
 
     pub fn is_blaming(&self, cx: &App) -> bool {
-        matches!(&self.sheet, Some(Sheet::File(editor)) if editor.read(cx).is_blaming(cx))
+        match &self.sheet {
+            Some(Sheet::File(editor)) => editor.read(cx).is_blaming(cx),
+            Some(Sheet::Diff(diff)) => diff.read(cx).is_blaming(cx),
+            _ => false,
+        }
     }
 
     /// Saves the edits of a tab about to be closed. Returns whether nothing would be lost.
@@ -460,7 +466,7 @@ impl DiffPanel {
         cx.subscribe(&editor, |this, _, event, cx| match event {
             FileEditorEvent::Edited => this.draw_page_later(cx),
             FileEditorEvent::Scrolled => this.follow_editor(cx),
-            FileEditorEvent::Arranged => cx.notify(),
+            FileEditorEvent::Arranged | FileEditorEvent::Blame(_) => cx.notify(),
             FileEditorEvent::Reload => this.load(cx),
         })
         .detach();
@@ -481,6 +487,7 @@ impl DiffPanel {
         let diff: Entity<DiffView> = cx.new(|cx| DiffView::new(model, source, change, versions, window, cx));
         cx.subscribe(&diff, |this, _, event, cx| match event {
             DiffViewEvent::Reload => this.load(cx),
+            DiffViewEvent::Blame => cx.notify(),
         })
         .detach();
         self.sheet = Some(Sheet::Diff(diff));
@@ -622,19 +629,21 @@ impl DiffPanel {
             }
             _ => None,
         };
-        let editor: Option<&Entity<FileEditor>> = match &self.sheet {
-            Some(Sheet::File(editor)) if self.drawn != View::Preview => Some(editor),
+        let blamed: Option<(bool, Option<&str>)> = match &self.sheet {
+            _ if self.drawn == View::Preview || !model.is_repository() || self.document.is_outside() => None,
+            Some(Sheet::File(editor)) => Some((editor.read(cx).is_blamed(), editor.read(cx).blame_refusal())),
+            Some(Sheet::Diff(diff)) => Some((diff.read(cx).is_blamed(), diff.read(cx).blame_refusal())),
             _ => None,
         };
-        let blame: Option<Stateful<Div>> = editor.filter(|_| model.is_repository() && !self.document.is_outside()).and_then(|editor| {
-            let (is_on, refusal): (bool, Option<&str>) = (editor.read(cx).is_blamed(), editor.read(cx).blame_refusal());
-            if is_simple(cx) && !is_on { return None; }
-            let editor: Entity<FileEditor> = editor.clone();
-            Some(match refusal {
-                Some(refusal) => icon_button("blame", "user-round-pen", format!("Blame: {}", refusal.to_lowercase()), false),
-                None => toggle_button("blame", "user-round-pen", "Blame: who wrote each line", is_on)
-                    .on_click(move |_, _, cx| editor.update(cx, |editor, cx| editor.set_blamed(!is_on, cx))),
-            })
+        // an option already on stays there to be turned off
+        let blame: Option<Stateful<Div>> = blamed.filter(|(is_on, _)| *is_on || !is_simple(cx)).map(|(is_on, refusal)| match refusal {
+            Some(refusal) => icon_button("blame", "user-round-pen", format!("Blame: {}", refusal.to_lowercase()), false),
+            None => toggle_button("blame", "user-round-pen", "Blame: who wrote each line", is_on)
+                .on_click(cx.listener(move |this, _, _, cx| match &this.sheet {
+                    Some(Sheet::File(editor)) => editor.update(cx, |editor, cx| editor.set_blamed(!is_on, cx)),
+                    Some(Sheet::Diff(diff)) => diff.update(cx, |diff, cx| diff.set_blamed(!is_on, cx)),
+                    _ => {}
+                })),
         });
         div()
             .flex()

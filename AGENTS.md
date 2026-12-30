@@ -31,6 +31,8 @@ Speed is the main feature: judge every change by its cost at startup, on refresh
   - `line_changes.rs`: lines of a file that changed since the last commit, for the marks beside its text
   - `rewrite.rs`: interactive rebase, reset and force push, with the place where the branch was before in
     `.git/mx-git-viewer/rewrites.json`
+  - `remotes.rs`: servers of the repository, read from its configuration along with the refs. The first one is the default
+  - `tags.rs`: annotated tags
   - `releases.rs`: versions of Git for Windows and of the application on GitHub, one `Feed` each, read with `curl` and
     cached for a day
 - `src/filesystem/`: files of the user, no interface code: create, rename, paste
@@ -56,7 +58,7 @@ Speed is the main feature: judge every change by its cost at startup, on refresh
   - `merge_view.rs`: a file in conflict in three `FileEditor`s: yours, the result, theirs
   - `file_editor.rs`: one text, with its marks, its saves and its conflicts. Its `Role` tells whether it is a file or a side
     of a diff, and why it cannot be edited
-  - `blame_column.rs`: the blame beside the text of a `FileEditor`
+  - `blame_column.rs`: the blame beside the text of a `FileEditor`, for a file or a side of a diff
   - `file_icons.rs`: icon of every type of file, from its name; drawings are masks of one color in `assets/icons/files`
   - `search_bar.rs`: the only search and replace bar. Each text and each page has its own, through `Searchable`
   - `drops.rs`: files dragged from other applications and to them, between Windows and GPUI
@@ -76,6 +78,8 @@ Speed is the main feature: judge every change by its cost at startup, on refresh
     ways out of them
   - `rewriting.rs`: questions that come before commits are rewritten, and the pink entries of the expert interface.
     `rebase_dialog.rs`: window of the interactive rebase
+  - `remotes_dialog.rs`: window of the remotes. `ModelEvent::RemoteNeeded` opens it when there is nowhere to push to
+  - `tag_dialog.rs`: name and message of a new tag
   - `inclusion.rs`: part of a file that goes into the next commit
 - `examples/bench_log.rs`: engine benchmark
 
@@ -96,7 +100,18 @@ Speed is the main feature: judge every change by its cost at startup, on refresh
   and one per repository when the user asks for it
 - Anything that takes time shows in the status bar, through `RepoModel::activity`, and nowhere else. The simple
   interface has no bar: `StatusBar` draws the activity over the corner of the panels
+- Arrows that go around belong to a `Turn` of `widgets.rs`, which turns them while what they stand for is read, whoever
+  asked
+- Three actions read what is new, agreed with the user, and each keeps its own name everywhere:
+  - Refresh reads the repository on this computer again, and never fetches. A click, `F5`, and by itself when something
+    changes on the disk, so also after a file edited here is saved. Whatever starts it and however little it reads, every
+    `refresh_button` turns and the status bar tells "Refreshing…": `RepoModel::is_refreshing`
+  - Fetch asks the servers what is new. A click, and by itself about once a minute. Only its button turns
+  - Check for updates looks for a new version of Git or of the application, in the settings. It is never named a refresh
 - Copy to the clipboard with `widgets::copy`, which tells the user
+- Never write "origin" where something is pushed or fetched: `Refs::remotes` has the names, and `Refs::split_remote` takes a
+  remote branch apart, since both names can have slashes
+- An address can hold a password: display it through `remotes::shown`
 - Text to read or to copy is drawn with `widgets::selectable`. What holds it needs a focus of its own, or the shortcut to
   copy goes to the panel that had it before
 - Icons that `gpui-component` does not have are in `assets/icons`, listed in `assets.rs`
@@ -176,6 +191,8 @@ Speed is the main feature: judge every change by its cost at startup, on refresh
   language. Texts over 128 KB are read in the background
 - The blame is the one of the last commit, brought to the text on screen through `FileEditor::changes`: edits never run
   `git blame` again, only another commit does. Lines that are not committed have nothing
+- `DiffView` owns the blame of its sides, always both together: each one is about the version it shows, and the edited one
+  goes through `FileDiff::changes`. The columns go on the outside, so that both texts stay side by side
 - The cursor of an editor notifies each time it blinks: what observes its state compares before it closes or reads anything
 - A folded block never hides what the user goes to: the search and the marks of changes open it
 - `Ctrl+F` searches the history when it has the focus or when nothing else can be searched, the open file otherwise

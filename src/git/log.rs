@@ -217,9 +217,16 @@ pub struct Scope {
     pub branches: Vec<String>,
 }
 
+/// Tells whether the configuration changed: when it was written, and its length.
+type ConfigStamp = (std::time::SystemTime, u64);
+
+const OBJECT_CACHE: usize = 16 * 1024 * 1024;
+
 /// Owns every commit decoded so far, so a refresh only reads new ones.
 pub struct LogLoader {
     repo: gix::Repository,
+    /// Its configuration when it was opened.
+    config: Option<ConfigStamp>,
     commits: Vec<Commit>,
     extra_parents: ExtraParents,
     index: FxHashMap<ObjectId, u32>,
@@ -235,8 +242,9 @@ impl LogLoader {
     pub fn open(path: &Path) -> Result<Self> {
         let mut repo: gix::Repository =
             gix::open(path).with_context(|| format!("Cannot open {}", path.display()))?;
-        repo.object_cache_size_if_unset(16 * 1024 * 1024);
+        repo.object_cache_size_if_unset(OBJECT_CACHE);
         let mut loader: Self = Self {
+            config: config_stamp(&repo),
             repo,
             commits: Vec::new(),
             extra_parents: ExtraParents::default(),
@@ -257,6 +265,7 @@ impl LogLoader {
         let started: Instant = Instant::now();
         let mut next_delay: Duration = FIRST_DELAY;
         let mut is_first: bool = true;
+        self.follow_config()?;
         let refs: Arc<Refs> = Arc::new(Refs::read(&self.repo)?);
         let tips: Vec<ObjectId> = refs.tips(&scope.branches);
 
@@ -300,6 +309,16 @@ impl LogLoader {
             // a missing cache only costs time, so its failure is not an error
             let _ = self.save_cache();
         }
+        Ok(())
+    }
+
+    /// The remotes and what branches follow are there, but only read when a repository is opened.
+    fn follow_config(&mut self) -> Result<()> {
+        let config: Option<ConfigStamp> = config_stamp(&self.repo);
+        if self.config == config { return Ok(()); }
+        self.repo.reload()?;
+        self.repo.object_cache_size_if_unset(OBJECT_CACHE);
+        self.config = config;
         Ok(())
     }
 
@@ -612,6 +631,11 @@ impl Filter {
         };
         Ok((0..snapshot.len() as u32).filter(matches).collect())
     }
+}
+
+fn config_stamp(repo: &gix::Repository) -> Option<ConfigStamp> {
+    let config: std::fs::Metadata = std::fs::metadata(repo.common_dir().join("config")).ok()?;
+    Some((config.modified().ok()?, config.len()))
 }
 
 impl Refs {

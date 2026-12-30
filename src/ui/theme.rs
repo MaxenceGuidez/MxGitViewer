@@ -1,5 +1,6 @@
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Duration;
 use gpui::{App, Hsla, Pixels, Rgba, SharedString, hsla, px, rgb};
 use gpui_component::highlighter::HighlightTheme;
 use gpui_component::{Theme, ThemeConfig, ThemeRegistry, ThemeMode};
@@ -59,6 +60,9 @@ pub const RESOLVED: u32 = 0x1f3427;
 /// Behind what a search finds, the same as in the editor of the library.
 pub const FOUND: u32 = 0x525865;
 pub const FOUND_CURRENT: u32 = 0x2e4d89;
+
+/// Time that the arrows of a refresh take to go around.
+pub const TURN: Duration = Duration::from_millis(600);
 
 pub const UI_FONT: &str = "Inter";
 pub const MONO_FONT: &str = "JetBrains Mono";

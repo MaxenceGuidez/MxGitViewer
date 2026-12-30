@@ -30,12 +30,14 @@ mod prompt;
 mod paged_dialog;
 mod properties_dialog;
 mod rebase_dialog;
+mod remotes_dialog;
 mod repo_view;
 mod rewriting;
 mod search_bar;
 mod settings_dialog;
 mod status_bar;
 mod tab_strip;
+mod tag_dialog;
 mod theme;
 mod time;
 mod tree;
@@ -50,6 +52,7 @@ use gpui_component::{Root, TitleBar};
 use model::Early;
 use mx_git_viewer::settings::Settings;
 use std::path::PathBuf;
+use std::sync::LazyLock;
 use workspace::Workspace;
 
 /// `folders` comes from the applications that start while this one is open.
@@ -57,6 +60,7 @@ pub fn run(requested: Option<PathBuf>, folders: Option<UnboundedReceiver<Option<
     let settings: Settings = Settings::load();
     let first: Option<PathBuf> = requested.clone().or_else(|| settings.first_open().cloned());
     let early: Option<Early> = first.map(Early::open);
+    LazyLock::force(&widgets::CLOCK);
     gpui_platform::application().with_assets(assets::Assets).run(move |cx: &mut App| {
         if let Err(error) = theme::install(cx) {
             eprintln!("Cannot load fonts: {error:#}");

@@ -76,17 +76,25 @@ impl Blame {
     }
 }
 
-/// Reads the version of the last commit, under the first of the names that it has there. Stops as soon as `report`
-/// returns false.
-///
-/// A renamed file has two names: its status can be late, and tell about a rename that is committed since.
-pub fn read(workdir: &Path, names: &[String], mut report: impl FnMut(Findings) -> bool) -> Result<()> {
-    let Some((last, others)) = names.split_last() else { return Ok(()) };
-    let is_committed = |name: &&String| command::read(workdir, &["cat-file", "-e", &format!("HEAD:{name}")]).is_ok();
+/// Version of a file whose lines are looked at.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Target {
+    /// The current one when there is none.
+    pub commit: Option<ObjectId>,
+    /// Names that the file can have there, the most likely first. A renamed file has two: its status can be late, and
+    /// tell about a rename that is committed since.
+    pub names: Vec<String>,
+}
+
+/// Reads a version, under the first of its names that exists there. Stops as soon as `report` returns false.
+pub fn read(workdir: &Path, target: &Target, mut report: impl FnMut(Findings) -> bool) -> Result<()> {
+    let Some((last, others)) = target.names.split_last() else { return Ok(()) };
+    let commit: String = target.commit.map_or_else(|| "HEAD".to_owned(), |id| id.to_string());
+    let is_committed = |name: &&String| command::read(workdir, &["cat-file", "-e", &format!("{commit}:{name}")]).is_ok();
     let path: &str = others.iter().find(is_committed).unwrap_or(last);
     let mut reader: Reader = Reader::default();
     let mut reported: Instant = Instant::now();
-    let args: [&str; 5] = ["blame", "--incremental", "HEAD", "--", path];
+    let args: [&str; 5] = ["blame", "--incremental", &commit, "--", path];
     let is_done: bool = command::read_lines(workdir, &args, |line| {
         reader.push(line);
         // only whole records: the details of a commit come after its lines

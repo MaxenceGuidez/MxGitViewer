@@ -6,7 +6,7 @@ use super::layout::{SharedLayout, is_simple, layout, update_layout};
 use super::model::{Document, ModelEvent, RepoModel, native_path};
 use super::theme::*;
 use super::widgets::{
-    chevron, dragged_label, icon, icon_button, menu_button, panel_header, selected_row, separator, toggle_button, toolbar,
+    Turn, chevron, dragged_label, icon, icon_button, menu_button, panel_header, refresh_button, selected_row, separator, toggle_button, toolbar,
 };
 use gpui::{
     AnyElement, App, AppContext as _, ClickEvent, Context, DragMoveEvent, Entity, ExternalPaths, FocusHandle, InteractiveElement as _, IntoElement,
@@ -70,6 +70,7 @@ pub struct FilesPanel {
     is_visible: bool,
     is_stale: bool,
     refresh_task: Option<Task<()>>,
+    turn: Turn,
     scroll: UniformListScrollHandle,
     _subscriptions: Vec<Subscription>,
 }
@@ -79,6 +80,10 @@ impl FilesPanel {
         let subscriptions: Vec<Subscription> = vec![
             cx.subscribe(&model, |this, _, event, cx| match event {
                 ModelEvent::StatusChanged => this.refresh(cx),
+                ModelEvent::Activity => {
+                    let is_on: bool = this.model.read(cx).is_refreshing();
+                    this.turn.follow(is_on, |this| &mut this.turn, cx);
+                }
                 ModelEvent::Created(paths) => this.reveal(paths, cx),
                 ModelEvent::Moved { from, to } => this.follow(from, to.as_deref()),
                 _ => {}
@@ -116,6 +121,7 @@ impl FilesPanel {
             is_visible: false,
             is_stale: true,
             refresh_task: None,
+            turn: Turn::default(),
             scroll: UniformListScrollHandle::new(),
             _subscriptions: subscriptions,
         }
@@ -126,10 +132,6 @@ impl FilesPanel {
         if is_visible && self.is_stale {
             self.refresh(cx);
         }
-    }
-
-    pub fn is_loading(&self) -> bool {
-        self.refresh_task.is_some()
     }
 
     fn refresh(&mut self, cx: &mut Context<Self>) {
@@ -165,8 +167,12 @@ impl FilesPanel {
                 if this.is_stale {
                     this.refresh(cx);
                 }
+                if this.refresh_task.is_none() {
+                    this.model.update(cx, |model, cx| model.set_listing(false, cx));
+                }
             });
         }));
+        self.model.update(cx, |model, cx| model.set_listing(true, cx));
     }
 
     fn rebuild(&mut self, cx: &mut Context<Self>) {
@@ -528,9 +534,7 @@ impl Render for FilesPanel {
             .child(panel_header("Files"))
             .child(
                 toolbar()
-                    .child(icon_button("refresh-files", "refresh-cw", "Refresh", true).on_click(cx.listener(
-                        |this, _, _, cx| this.model.update(cx, |model, cx| model.refresh(cx)),
-                    )))
+                    .child(refresh_button("refresh-files", &self.turn, &self.model))
                     .child(
                         menu_button("new-entry", icon("plus", px(16.), rgb(TEXT)))
                             .tooltip("New")

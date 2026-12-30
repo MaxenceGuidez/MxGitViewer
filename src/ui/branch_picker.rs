@@ -1,5 +1,7 @@
 use super::branches_panel::{ask_new_branch, checkout_args};
+use super::layout::is_simple;
 use super::model::RepoModel;
+use super::remotes_dialog::RemotesDialog;
 use super::theme::*;
 use super::widgets::{empty_state, icon, search_field};
 use gpui::{
@@ -19,6 +21,7 @@ const MAX_VISIBLE_ROWS: usize = 16;
 #[derive(Clone, Debug, PartialEq)]
 enum Row {
     NewBranch,
+    Remotes,
     Title(&'static str),
     Branch { kind: RefKind, name: SharedString, upstream: Option<SharedString>, is_current: bool },
 }
@@ -66,7 +69,7 @@ impl BranchPicker {
 
     fn rebuild(&mut self, cx: &mut Context<Self>) {
         let query: String = self.search.read(cx).value().trim().to_lowercase();
-        let rows: Vec<Row> = rows(&self.model.read(cx).snapshot.refs, &query);
+        let rows: Vec<Row> = rows(&self.model.read(cx).snapshot.refs, &query, !is_simple(cx));
         if rows == self.rows { return; }
         self.rows = rows;
         // enter goes to the first match, but creates nothing by surprise
@@ -93,7 +96,8 @@ impl BranchPicker {
         let Some(row) = self.rows.get(index) else { return };
         match row {
             Row::Title(_) => return,
-            Row::NewBranch => ask_new_branch(&self.model, "New branch".into(), "HEAD".into(), window, cx),
+            Row::NewBranch => ask_new_branch(&self.model, "HEAD".into(), window, cx),
+            Row::Remotes => RemotesDialog::open(self.model.clone(), false, window, cx),
             Row::Branch { is_current: true, .. } => {}
             Row::Branch { .. } if self.model.read(cx).in_progress().is_some() => return,
             Row::Branch { kind, name, .. } => {
@@ -119,6 +123,7 @@ impl BranchPicker {
                 return line().text_size(SMALL_FONT_SIZE).text_color(rgb(TEXT_FAINT)).child(title).into_any_element();
             }
             Row::NewBranch => ("plus", TEXT_DIM, "New branch".into(), None),
+            Row::Remotes => ("server", TEXT_DIM, "Manage remotes".into(), None),
             Row::Branch { name, is_current: true, upstream, .. } => ("tag", YELLOW, name, upstream),
             Row::Branch { name, upstream, .. } => ("git-branch", TEXT_DIM, name, upstream),
         };
@@ -140,8 +145,12 @@ impl BranchPicker {
     }
 }
 
-fn rows(refs: &Refs, query: &str) -> Vec<Row> {
-    let mut rows: Vec<Row> = if query.is_empty() { vec![Row::NewBranch] } else { Vec::new() };
+fn rows(refs: &Refs, query: &str, has_remotes: bool) -> Vec<Row> {
+    let mut rows: Vec<Row> = Vec::new();
+    if query.is_empty() {
+        rows.push(Row::NewBranch);
+        rows.extend(has_remotes.then_some(Row::Remotes));
+    }
     let current: Option<&str> = refs.current_branch();
     for (title, kind) in [("Local", RefKind::Local), ("Remote", RefKind::Remote)] {
         let mut branches: Vec<Row> = refs
@@ -212,6 +221,7 @@ mod tests {
             kind,
             name: name.to_owned(),
             target: ObjectId::null(gix::hash::Kind::Sha1),
+            annotation: None,
         };
         let refs: Refs = Refs {
             all: vec![
@@ -224,16 +234,18 @@ mod tests {
             ..Refs::default()
         };
         let names = |query: &str| -> Vec<String> {
-            rows(&refs, query)
+            rows(&refs, query, true)
                 .iter()
                 .map(|row| match row {
                     Row::NewBranch => "+".to_owned(),
+                    Row::Remotes => "remotes".to_owned(),
                     Row::Title(title) => (*title).to_owned(),
                     Row::Branch { name, .. } => name.to_string(),
                 })
                 .collect()
         };
-        assert_eq!(names(""), ["+", "Local", "main", "feature/Gear", "Remote", "origin/main"]);
+        assert_eq!(names(""), ["+", "remotes", "Local", "main", "feature/Gear", "Remote", "origin/main"]);
+        assert_eq!(rows(&refs, "", false)[..2], [Row::NewBranch, Row::Title("Local")]);
         assert_eq!(names("gear"), ["Local", "feature/Gear"]);
         assert!(names("v1").is_empty());
     }
