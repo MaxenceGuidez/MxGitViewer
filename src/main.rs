@@ -1,10 +1,12 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-mod memory;
 mod ui;
 
 use futures::channel::mpsc::UnboundedReceiver;
+use futures::channel::oneshot::Receiver;
 use mx_git_viewer::instance::{self, Instance};
+use mx_git_viewer::{logs, memory};
+use mx_git_viewer::settings::Settings;
 use std::path::PathBuf;
 
 #[global_allocator]
@@ -19,5 +21,11 @@ fn main() {
         Instance::First(folders) => Some(folders),
         Instance::Unknown => None,
     };
-    ui::run(requested, folders);
+    // nothing is stored for the user without a folder for it
+    let has_crashed: Option<Receiver<bool>> = Settings::logs().map(logs::start);
+    if let Some(folder) = &requested {
+        logs::info(format_args!("Asked to open {}", folder.display()));
+    }
+    ui::run(requested, folders, has_crashed);
+    logs::end();
 }

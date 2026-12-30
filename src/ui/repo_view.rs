@@ -10,7 +10,7 @@ use super::remotes_dialog::RemotesDialog;
 use super::status_bar::StatusBar;
 use super::theme::*;
 use super::viewer_panel::ViewerPanel;
-use super::widgets::{Presence, dragged_label, icon, icon_button, notify, panel_header};
+use super::widgets::{MenuEntry as _, Presence, dragged_label, icon, icon_button, notify, panel_header};
 use gpui::{
     AnyElement, App, AppContext as _, Context, Div, DragMoveEvent, Entity, FocusHandle, Focusable, InteractiveElement as _,
     IntoElement, KeyDownEvent, MouseButton, ParentElement as _, Pixels, Render, Size, StatefulInteractiveElement as _,
@@ -18,6 +18,7 @@ use gpui::{
 };
 use gpui_component::menu::{ContextMenuExt as _, PopupMenuItem};
 use gpui_component::tooltip::Tooltip;
+use mx_git_viewer::logs;
 use mx_git_viewer::settings::{Layout, Panel, Zone};
 use std::borrow::Cow;
 use std::cell::Cell;
@@ -67,10 +68,15 @@ impl RepoView {
                     this.viewer.update(cx, |viewer, cx| viewer.open_blame(path.clone(), window, cx));
                 }
                 ModelEvent::Moved { from, to } => {
+                    match to {
+                        Some(to) => logs::info(format_args!("Moved {from} to {to}")),
+                        None => logs::info(format_args!("Deleted {from}")),
+                    }
                     this.viewer.update(cx, |viewer, cx| viewer.follow(from, to.as_deref(), cx));
                 }
                 ModelEvent::Reveal | ModelEvent::FileHistory => update_layout(cx, |layout| layout.set_open(Panel::History, true)),
                 ModelEvent::RemoteNeeded => RemotesDialog::open(this.model.clone(), true, window, cx),
+                ModelEvent::Created(paths) => logs::info(format_args!("Created {}", paths.join(", "))),
                 ModelEvent::Notice { message, is_error } => notify(message.clone(), *is_error, window, cx),
                 _ => {}
             }),
@@ -159,6 +165,7 @@ impl RepoView {
     }
 
     fn toggle(&mut self, panel: Panel, cx: &mut Context<Self>) {
+        logs::action(format_args!("Panel {panel:?}"));
         self.set_open(panel, !self.arrangement(cx).is_open(panel), cx);
     }
 
@@ -224,6 +231,7 @@ impl RepoView {
                 }
             }))
             .on_mouse_down(MouseButton::Right, cx.listener(move |this, _, _, cx| {
+                logs::action(format_args!("Right click on the panel {panel:?}"));
                 this.quiet = Some(panel);
                 cx.notify();
             }))
@@ -252,7 +260,7 @@ impl RepoView {
                             Zone::LeftBottom => "Left bottom",
                             Zone::RightTop => "Right top",
                         };
-                        menu.item(PopupMenuItem::new(label).checked(zone == current).on_click(move |_, _, cx| {
+                        menu.item(PopupMenuItem::new(label).checked(zone == current).on_choose(move |_, _, cx| {
                             if zone != current {
                                 update_layout(cx, |layout| layout.move_panel(panel, zone, None));
                             }

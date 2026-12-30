@@ -25,6 +25,15 @@ pub fn short(seconds: i64, today: Date) -> String {
     }
 }
 
+/// `Today`, `Yesterday` or `27/12/2026`.
+pub fn day(date: Date, today: Date) -> String {
+    match today.yesterday() {
+        _ if date == today => "Today".into(),
+        Ok(yesterday) if yesterday == date => "Yesterday".into(),
+        _ => format!("{:02}/{:02}/{}", date.day(), date.month(), date.year()),
+    }
+}
+
 pub fn date(seconds: i64) -> String {
     let time: ZonedDateTime = local(seconds);
     format!("{:02}/{:02}/{}", time.day(), time.month(), time.year())

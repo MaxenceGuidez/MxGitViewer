@@ -18,6 +18,7 @@ use gpui_component::{Disableable as _, WindowExt as _};
 use mx_git_viewer::git::files;
 use mx_git_viewer::git::status::{ChangeKind, FileChange, split_path};
 use rustc_hash::{FxHashMap, FxHashSet};
+use mx_git_viewer::logs;
 use std::ops::Range;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -279,6 +280,7 @@ impl PickerView {
         for file in files {
             if is_selected { self.selected.insert(file); } else { self.selected.remove(&file); }
         }
+        logs::action(format_args!("{} files are selected", self.selected.len()));
         self.count();
         cx.notify();
     }

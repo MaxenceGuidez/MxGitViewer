@@ -1,10 +1,11 @@
 use super::command::{configure, hide_console};
+use crate::logs::{self, Kind};
 use anyhow::{Context as _, Result, bail};
 use std::io::Read as _;
 use std::path::Path;
 use std::process::{Child, ChildStderr, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Folder that `git clone` would create for an address.
 pub fn directory_name(url: &str) -> &str {
@@ -24,6 +25,8 @@ pub fn clone(url: &str, target: &Path, is_cancelled: &AtomicBool, report: impl F
     let mut command: Command = Command::new("git");
     configure(&mut command);
     hide_console(&mut command);
+    let started: Instant = Instant::now();
+    logs::write(Kind::Git, format_args!("git clone --progress -- {url} {}", target.display()));
     let mut child: Child = command
         .args(["clone", "--progress", "--", url])
         .arg(target)
@@ -41,10 +44,16 @@ pub fn clone(url: &str, target: &Path, is_cancelled: &AtomicBool, report: impl F
         if !was_there {
             remove_released(target);
         }
+        logs::info("The clone was cancelled");
         bail!("Cancelled");
     }
-    if child.wait()?.success() { return Ok(()); }
-    bail!("{}", if errors.is_empty() { "git clone failed".to_owned() } else { errors.join("\n") })
+    if child.wait()?.success() {
+        logs::write(Kind::Git, format_args!("The clone is done · {} ms", started.elapsed().as_millis()));
+        return Ok(());
+    }
+    let errors: String = if errors.is_empty() { "git clone failed".to_owned() } else { errors.join("\n") };
+    logs::error(format_args!("The clone failed · {} ms\n{errors}", started.elapsed().as_millis()));
+    bail!("{errors}")
 }
 
 /// Removes a folder that processes about to end may still be holding.

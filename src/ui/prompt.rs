@@ -8,6 +8,7 @@ use gpui::{
 use gpui_component::button::ButtonVariants as _;
 use gpui_component::WindowExt as _;
 use gpui_component::input::{InputState, Textarea, TextareaState};
+use mx_git_viewer::logs;
 use std::ops::Range;
 use std::rc::Rc;
 
@@ -124,6 +125,7 @@ impl Prompt {
 }
 
 pub fn open(prompt: Prompt, window: &mut Window, cx: &mut App, on_confirm: impl Fn(String, &mut Window, &mut App) + 'static) {
+    logs::info(format_args!("Question “{}”", prompt.title));
     let input: Option<Field> = prompt.input.map(|(placeholder, value)| match prompt.is_text {
         true => Field::Text(cx.new(|cx| {
             let mut text: TextareaState = TextareaState::new(window, cx).placeholder(placeholder);

@@ -4,12 +4,14 @@ use super::theme::*;
 use super::widgets::{closes_from_title_bar, icon, search_field};
 use gpui::{
     AnyElement, App, Div, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Render, Stateful,
-    Styled as _, Window, div, prelude::FluentBuilder as _, px, rgb,
+    StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px, rgb,
 };
 use gpui_component::WindowExt as _;
 use gpui_component::input::InputState;
+use mx_git_viewer::logs;
 
 pub fn open<View: Render>(title: &'static str, view: Entity<View>, window: &mut Window, cx: &mut App) {
+    logs::action(format_args!("Open “{title}”"));
     window.open_dialog(cx, move |dialog, _, _| {
         dialog
             .title(div().text_size(px(14.)).font_weight(gpui::FontWeight::SEMIBOLD).child(title))
@@ -26,6 +28,7 @@ pub fn open<View: Render>(title: &'static str, view: Entity<View>, window: &mut 
 pub fn entry(name: &'static str, glyph: &str, is_shown: bool) -> Stateful<Div> {
     div()
         .id(name)
+        .on_click(move |_, _, _| logs::action(format_args!("Page “{name}”")))
         .flex()
         .flex_none()
         .items_center()

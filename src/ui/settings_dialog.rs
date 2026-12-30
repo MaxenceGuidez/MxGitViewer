@@ -1,22 +1,26 @@
+use super::help_dialog::HelpDialog;
 use super::layout::{SharedLayout, appearance, update_appearance, update_layout};
 use super::{motion, paged_dialog};
 use super::theme::*;
 use super::prompt::{self, Prompt};
 use super::updates::Updates;
-use super::widgets::{TextButton, button, empty_state, icon};
+use super::widgets::{TextButton, button, empty_state, icon, open_folder, weight};
 use gpui::{
     AnyElement, App, AppContext as _, Context, Div, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Render, ScrollHandle, Stateful,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, prelude::FluentBuilder as _, px, relative, rgb,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div, prelude::FluentBuilder as _, px, relative, rgb,
 };
 use gpui_component::WindowExt as _;
 use gpui_component::button::ButtonVariants as _;
 use gpui_component::input::InputState;
 use gpui_component::scroll::Scrollbar;
-use mx_git_viewer::settings::{ActionsPlace, Animations, Appearance, ConflictView, Interface, Layout, RepositorySwitcher};
+use mx_git_viewer::logs;
+use mx_git_viewer::settings::{ActionsPlace, Animations, Appearance, ConflictView, Interface, Layout, LogsLife, RepositorySwitcher};
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 const ERASE_WARNING: &str = "These are deleted for good:\n\n\
     • settings, and the list of open repositories\n\
+    • logs\n\
     • history caches\n\
     • changelists of the repositories without a JetBrains project, and edits waiting for your IDE\n\n\
     Repositories, their files, commits and JetBrains changelists are left alone.";
@@ -26,17 +30,19 @@ enum Page {
     Appearance,
     Git,
     Application,
+    Logs,
     Reset,
 }
 
 impl Page {
-    const ALL: [Self; 4] = [Self::Appearance, Self::Git, Self::Application, Self::Reset];
+    const ALL: [Self; 5] = [Self::Appearance, Self::Git, Self::Application, Self::Logs, Self::Reset];
 
     fn name(self) -> &'static str {
         match self {
             Self::Appearance => "Appearance",
             Self::Git => "Git",
             Self::Application => "Updates",
+            Self::Logs => "Logs",
             Self::Reset => "Reset",
         }
     }
@@ -46,6 +52,7 @@ impl Page {
             Self::Appearance => "palette",
             Self::Git => "git-branch",
             Self::Application => "download",
+            Self::Logs => "scroll-text",
             Self::Reset => "rotate-ccw",
         }
     }
@@ -56,6 +63,7 @@ impl Page {
             Self::Appearance => "appearance design interface simple simplified complete mode layout repositories repository tabs menu dropdown git actions center right panels size shared same own conflicts merge three panes markers animations motion on off",
             Self::Git => "git version update release installer download",
             Self::Application => "mxgitviewer application version update release installer download new",
+            Self::Logs => "logs log files keep days week month year errors crashes debug folder size",
             Self::Reset => "reset restore default clear erase delete all data cache settings",
         }
     }
@@ -76,6 +84,8 @@ pub struct SettingsDialog {
     /// Of the appearance.
     scroll: ScrollHandle,
     on_erase: Rc<Erase>,
+    /// Bytes that the logs take, once they are counted.
+    logs_weight: Option<u64>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -103,23 +113,92 @@ impl SettingsDialog {
                 () if application.read(cx).notice().is_some() => Page::Application,
                 () => Page::Appearance,
             };
-            Self { search, page, git, application, scroll: ScrollHandle::new(), on_erase: Rc::new(on_erase), _subscriptions: subscriptions }
+            Self {
+                search,
+                page,
+                git,
+                application,
+                scroll: ScrollHandle::new(),
+                on_erase: Rc::new(on_erase),
+                logs_weight: None,
+                _subscriptions: subscriptions,
+            }
         });
         paged_dialog::open("Settings", dialog, window, cx);
     }
 
     fn render_entry(&self, page: Page, cx: &mut Context<Self>) -> AnyElement {
         let has_notice: bool = match page {
-            Page::Appearance | Page::Reset => false,
+            Page::Appearance | Page::Logs | Page::Reset => false,
             Page::Git => self.git.read(cx).notice().is_some(),
             Page::Application => self.application.read(cx).notice().is_some(),
         };
         paged_dialog::entry(page.name(), page.icon(), page == self.page)
             .when(has_notice, |row| row.child(notice_dot()))
             .on_click(cx.listener(move |this, _, _, cx| {
-                this.page = page;
-                cx.notify();
+                this.show(page, cx);
             }))
+            .into_any_element()
+    }
+
+    fn show(&mut self, page: Page, cx: &mut Context<Self>) {
+        self.page = page;
+        if page == Page::Logs {
+            self.weigh_logs(cx);
+        }
+        cx.notify();
+    }
+
+    fn weigh_logs(&self, cx: &mut Context<Self>) {
+        let Some(directory) = logs::directory() else { return };
+        let weight: Task<u64> = cx.background_executor().spawn(async move { logs::weight(directory) });
+        cx.spawn(async move |this, cx| {
+            let weight: u64 = weight.await;
+            let _ = this.update(cx, |this, cx| {
+                this.logs_weight = Some(weight);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn render_logs(&self, cx: &App) -> AnyElement {
+        let kept: LogsLife = appearance(cx).logs;
+        let card = |label: &'static str, life: LogsLife, pick: fn(&mut App)| choice(label, kept == life, pick).into_any_element();
+        let size: String = match self.logs_weight {
+            Some(bytes) => format!("They take {} on this computer.", weight(bytes)),
+            None => String::new(),
+        };
+        let folder: Option<PathBuf> = logs::directory().map(Path::to_owned);
+        div()
+            .flex()
+            .flex_col()
+            .items_start()
+            .gap(px(14.))
+            .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child("Keep the logs for"))
+            .child(div().flex().w_full().gap(px(14.)).children([
+                card("1 week", LogsLife::Week, |cx| update_appearance(cx, |appearance| appearance.logs = LogsLife::Week)),
+                card("1 month", LogsLife::Month, |cx| update_appearance(cx, |appearance| appearance.logs = LogsLife::Month)),
+                card("3 months", LogsLife::Quarter, |cx| update_appearance(cx, |appearance| appearance.logs = LogsLife::Quarter)),
+                card("1 year", LogsLife::Year, |cx| update_appearance(cx, |appearance| appearance.logs = LogsLife::Year)),
+            ]))
+            .child(div().text_color(rgb(TEXT_DIM)).child(
+                "What you do, commands of Git, warnings, errors and crashes are written in one file per day, to find out what \
+                 went wrong. They are never sent anywhere, and passwords are hidden.",
+            ))
+            .child(div().text_color(rgb(TEXT_DIM)).child(size))
+            .child(
+                div()
+                    .flex()
+                    .gap(px(8.))
+                    .child(button("show-logs", "Show logs").outline().on_click(|_, window, cx| {
+                        window.close_dialog(cx);
+                        window.defer(cx, HelpDialog::open_logs);
+                    }))
+                    .children(folder.map(|folder| {
+                        button("logs-folder", "Open folder").outline().on_click(move |_, _, _| open_folder(&folder))
+                    })),
+            )
             .into_any_element()
     }
 
@@ -380,7 +459,10 @@ fn choice(label: &'static str, is_on: bool, pick: fn(&mut App)) -> Stateful<Div>
                 .child(label)
                 .when(is_on, |row| row.child(icon("check", px(14.), rgb(LINK)))),
         )
-        .on_click(move |_, _, cx| pick(cx))
+        .on_click(move |_, _, cx| {
+            logs::action(format_args!("Choice “{label}”"));
+            pick(cx);
+        })
 }
 
 /// Mark of something new to see.
@@ -394,13 +476,14 @@ impl Render for SettingsDialog {
         let found: Vec<Page> = Page::ALL.into_iter().filter(|page| page.matches(&query)).collect();
         // the search leads to the first page it finds
         if let (false, Some(first)) = (found.contains(&self.page), found.first()) {
-            self.page = *first;
+            self.show(*first, cx);
         }
         let content: AnyElement = match self.page {
             _ if found.is_empty() => empty_state("Nothing found").into_any_element(),
             Page::Appearance => render_appearance(&self.scroll, cx),
             Page::Git => self.git.clone().into_any_element(),
             Page::Application => self.application.clone().into_any_element(),
+            Page::Logs => self.render_logs(cx),
             Page::Reset => self.render_reset(),
         };
         let entries: Vec<AnyElement> = found.iter().map(|&page| self.render_entry(page, cx)).collect();
@@ -420,5 +503,6 @@ mod tests {
         assert!(Page::Appearance.matches("repositories drop"));
         assert!(Page::Appearance.matches("conflict marker"));
         assert!(Page::Appearance.matches("animation"));
+        assert!(Page::Logs.matches("keep log"));
     }
 }

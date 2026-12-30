@@ -8,7 +8,7 @@ use super::layout::is_simple;
 use super::model::{Document, ModelEvent, RepoModel, native_path};
 use super::prompt::{self, Prompt};
 use super::theme::FOLDER;
-use super::widgets::{NOT_ON_DISK, Refusable as _, icon, path_menus};
+use super::widgets::{NOT_ON_DISK, MenuEntry as _, icon, path_menus};
 use gpui::{AnyElement, App, ClickEvent, Context, Entity, IntoElement as _, Window, prelude::FluentBuilder as _, px, rgb};
 use gpui_component::menu::{PopupMenu, PopupMenuItem};
 use mx_git_viewer::filesystem::shell::{self, Copied};
@@ -53,7 +53,7 @@ pub fn file_menu(
         let model: Entity<RepoModel> = model.clone();
         let refusal: Option<&'static str> = document.is_none().then_some(reason);
         PopupMenuItem::new(label)
-            .on_click(move |_, _, cx| {
+            .on_choose(move |_, _, cx| {
                 let Some(document) = document.clone() else { return };
                 model.update(cx, |_, cx| cx.emit(ModelEvent::Open(document)));
             })
@@ -61,7 +61,7 @@ pub fn file_menu(
     };
     let entry = |label: &'static str, refusal: Option<&'static str>, run: fn(&Entity<RepoModel>, &str, &mut Window, &mut App)| {
         let (model, path): (Entity<RepoModel>, String) = (model.clone(), path.to_owned());
-        PopupMenuItem::new(label).on_click(move |_, window, cx| run(&model, &path, window, cx)).unless(refusal)
+        PopupMenuItem::new(label).on_choose(move |_, window, cx| run(&model, &path, window, cx)).unless(refusal)
     };
 
     let blame = tab.and_then(|tab| Some((tab.clone(), tab.read(cx).blame(cx)?)));
@@ -86,7 +86,7 @@ pub fn file_menu(
                         tab.update(cx, |tab, cx| tab.set_blamed(!is_on, cx));
                     };
                     let label: &str = if is_on { "Hide blame" } else { "Show blame" };
-                    menu.item(PopupMenuItem::new(label).on_click(run).unless(refusal))
+                    menu.item(PopupMenuItem::new(label).on_choose(run).unless(refusal))
                 }
                 None if is_folder || is_image(path) || is_simple(cx) => menu,
                 None => menu.item(entry("Show blame", missing.or(no_history), |model, path, _, cx| {
@@ -132,7 +132,7 @@ pub fn entries_menu(
         (!paths.iter().any(|path| workdir.join(path).exists())).then_some(NOT_ON_DISK);
     let entry = |label: &'static str, run: fn(&Entity<RepoModel>, &[String], &mut Window, &mut App)| {
         let (model, paths): (Entity<RepoModel>, Vec<String>) = (model.clone(), paths.clone());
-        PopupMenuItem::new(label).on_click(move |_, window, cx| run(&model, &paths, window, cx)).unless(missing)
+        PopupMenuItem::new(label).on_choose(move |_, window, cx| run(&model, &paths, window, cx)).unless(missing)
     };
     let has_files: bool = paths.iter().any(|path| !path.ends_with('/'));
     let menu: PopupMenu = menu
@@ -157,7 +157,7 @@ fn open_files(model: &Entity<RepoModel>, paths: &[String], cx: &mut App) {
 pub fn new_entries(menu: PopupMenu, model: &Entity<RepoModel>, directory: &str) -> PopupMenu {
     let entry = |label: &'static str, is_folder: bool| {
         let (model, directory): (Entity<RepoModel>, String) = (model.clone(), directory.to_owned());
-        PopupMenuItem::new(label).on_click(move |_, window, cx| ask_new(&model, &directory, is_folder, window, cx))
+        PopupMenuItem::new(label).on_choose(move |_, window, cx| ask_new(&model, &directory, is_folder, window, cx))
     };
     menu.item(entry("File", false)).item(entry("Folder", true))
 }

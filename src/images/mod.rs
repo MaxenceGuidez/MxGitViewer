@@ -5,6 +5,7 @@ mod photoshop;
 #[cfg(windows)]
 mod windows;
 
+use crate::logs;
 use anyhow::{Result, bail};
 use image::codecs::gif::GifDecoder;
 use image::codecs::png::PngDecoder;
@@ -57,7 +58,7 @@ fn is_jpeg_xl(content: &[u8]) -> bool {
 /// Decodes anything but vector pictures.
 pub fn decode(path: &str, content: &[u8]) -> Result<Decoded> {
     // some decoders give up on damaged files with a panic
-    std::panic::catch_unwind(|| decode_any(path, content)).unwrap_or_else(|_| bail!("This image cannot be read"))
+    logs::expect_panics(|| std::panic::catch_unwind(|| decode_any(path, content))).unwrap_or_else(|_| bail!("This image cannot be read"))
 }
 
 /// Size of a picture, read without decoding it. None when it is not one, or not a common one.

@@ -40,6 +40,8 @@ Git for Windows is needed too. Without it, **Settings > Git** offers to install 
 - Files dragged to other applications, from the files, the changes, a commit or a tab. They are copied, `Shift` moves them,
   and the ones of a commit leave as they were in it
 - Help with the words of Git and their commands, the meaning of every icon and color, and the types of files that each icon stands for
+- Logs of everything that happens, one file per day: actions, commands of Git, errors and crashes. **Help > Logs** shows them
+  with a color for each kind, filters and a search. They never leave the computer, and passwords are hidden
 - Properties of any file or folder: size, dates, encoding, last commit
 - Commit of whole files, blocks of changes or single lines
 - Changelists that can be dragged in any order, commit and push, rollback and stash

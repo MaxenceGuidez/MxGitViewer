@@ -1,9 +1,11 @@
 use super::diff::{self, RowSelection};
 use super::status::FileChange;
+use crate::logs::{self, Kind};
 use anyhow::{Context as _, Result, bail};
 use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+use std::time::Instant;
 
 fn command(workdir: &Path) -> Command {
     let mut command: Command = Command::new("git");
@@ -33,6 +35,63 @@ pub(super) fn hide_console(command: &mut Command) {
     let _ = command;
 }
 
+/// Paths that are written with the command that is given them.
+const NOTED_PATHS: usize = 20;
+
+/// Writes what a command answered, and how long it took. `input` is what it read, paths most of the time.
+pub(super) fn note(workdir: &Path, args: &[&str], input: Option<&[u8]>, started: Instant, output: std::io::Result<&Output>) {
+    let mut text: String = noted_command(args);
+    let folder: String = workdir.file_name().unwrap_or(workdir.as_os_str()).to_string_lossy().into_owned();
+    text.push_str(&format!(" · {folder} · {} ms", started.elapsed().as_millis()));
+    let kind: Kind = match output {
+        Ok(output) if output.status.success() => Kind::Git,
+        Ok(output) => {
+            text.push_str(&format!(" · exit code {}", output.status.code().unwrap_or(-1)));
+            let errors: std::borrow::Cow<'_, str> = String::from_utf8_lossy(&output.stderr);
+            if !errors.trim().is_empty() {
+                text.push('\n');
+                text.push_str(errors.trim());
+            }
+            // many commands only answer no this way, and nobody asked for the one that comes back every minute
+            let is_expected: bool = errors.trim().is_empty() || args.contains(&"--no-write-fetch-head");
+            if is_expected { Kind::Git } else { Kind::Warning }
+        }
+        Err(error) => {
+            text.push_str(&format!(" · {error}"));
+            Kind::Error
+        }
+    };
+    if let Some(paths) = input.filter(|input| args.contains(&"--pathspec-file-nul") && !input.is_empty()) {
+        let paths: Vec<&[u8]> = paths.split(|byte| *byte == 0).collect();
+        for path in paths.iter().take(NOTED_PATHS) {
+            text.push('\n');
+            text.push_str(&String::from_utf8_lossy(path));
+        }
+        if paths.len() > NOTED_PATHS {
+            text.push_str(&format!("\n… {} more", paths.len() - NOTED_PATHS));
+        }
+    }
+    logs::write(kind, text);
+}
+
+/// A command as the logs show it. What people write in their messages stays out.
+fn noted_command(args: &[&str]) -> String {
+    let mut text: String = String::from("git");
+    let mut before: &str = "";
+    for arg in args {
+        let is_message: bool = before == "--message" || (before == "-m" && args.contains(&"stash"));
+        text.push(' ');
+        match arg {
+            _ if is_message => text.push('…'),
+            _ if arg.starts_with("--message=") => text.push_str("--message=…"),
+            _ if arg.contains(char::is_whitespace) => text.push_str(&format!("{arg:?}")),
+            _ => text.push_str(arg),
+        }
+        before = arg;
+    }
+    text
+}
+
 /// What a command may write to.
 #[derive(Clone, Copy)]
 enum Target<'a> {
@@ -43,6 +102,13 @@ enum Target<'a> {
 }
 
 fn execute(workdir: &Path, args: &[&str], input: Option<&[u8]>, target: Target<'_>) -> Result<Output> {
+    let started: Instant = Instant::now();
+    let output: std::io::Result<Output> = start(workdir, args, input, target);
+    note(workdir, args, input, started, output.as_ref().map_err(|error| std::io::Error::new(error.kind(), error.to_string())));
+    output.context("Cannot start git. Is it installed and in PATH?")
+}
+
+fn start(workdir: &Path, args: &[&str], input: Option<&[u8]>, target: Target<'_>) -> std::io::Result<Output> {
     let mut command: Command = command(workdir);
     command.args(args).stdout(Stdio::piped()).stderr(Stdio::piped());
     match target {
@@ -55,7 +121,7 @@ fn execute(workdir: &Path, args: &[&str], input: Option<&[u8]>, target: Target<'
         }
     }
     command.stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() });
-    let mut child: std::process::Child = command.spawn().context("Cannot start git. Is it installed and in PATH?")?;
+    let mut child: std::process::Child = command.spawn()?;
     let writer: Option<std::thread::JoinHandle<()>> = input.map(|input| {
         let input: Vec<u8> = input.to_vec();
         let mut stdin: std::process::ChildStdin = child.stdin.take().expect("stdin is piped");
@@ -95,6 +161,7 @@ pub fn read_with(workdir: &Path, args: &[&str], input: &str) -> Result<Vec<u8>> 
 
 /// Same as [`read`], line by line while the command runs. Returns false once `each` does, which ends the command.
 pub(super) fn read_lines(workdir: &Path, args: &[&str], mut each: impl FnMut(&str) -> bool) -> Result<bool> {
+    let started: Instant = Instant::now();
     let mut child: std::process::Child = command(workdir)
         .args(args)
         .env("GIT_OPTIONAL_LOCKS", "0")
@@ -115,12 +182,15 @@ pub(super) fn read_lines(workdir: &Path, args: &[&str], mut each: impl FnMut(&st
         if !each(String::from_utf8_lossy(&line).trim_end_matches('\n')) {
             let _ = child.kill();
             let _ = child.wait();
+            logs::write(Kind::Git, format_args!("git {} · stopped after {} ms", args.join(" "), started.elapsed().as_millis()));
             return Ok(false);
         }
         line.clear();
     }
     let status: std::process::ExitStatus = child.wait()?;
-    check(args, Output { status, stdout: Vec::new(), stderr: errors.join().unwrap_or_default() })?;
+    let output: Output = Output { status, stdout: Vec::new(), stderr: errors.join().unwrap_or_default() };
+    note(workdir, args, None, started, Ok(&output));
+    check(args, output)?;
     Ok(true)
 }
 
@@ -132,9 +202,12 @@ pub fn run(workdir: &Path, args: &[&str]) -> Result<String> {
 
 /// Runs an interactive rebase. `editor` is the shell command that writes the list of its steps.
 pub(super) fn run_with_todo(workdir: &Path, args: &[&str], editor: &str) -> Result<Output> {
+    let started: Instant = Instant::now();
     let mut command: Command = command(workdir);
     command.args(args).stdin(Stdio::null()).env("GIT_SEQUENCE_EDITOR", editor);
-    command.output().context("Cannot start git. Is it installed and in PATH?")
+    let output: Output = command.output().context("Cannot start git. Is it installed and in PATH?")?;
+    note(workdir, args, None, started, Ok(&output));
+    Ok(output)
 }
 
 /// Looks at the remotes without ever asking the user for anything.
@@ -148,8 +221,11 @@ pub fn fetch_quietly(workdir: &Path) -> Result<()> {
         "fetch", "--all", "--quiet", "--no-write-fetch-head", "--no-auto-maintenance", "--no-recurse-submodules",
     ];
     let mut command: Command = command(workdir);
+    let started: Instant = Instant::now();
     command.args(args).stdin(Stdio::null()).env("GCM_INTERACTIVE", "never").env("SSH_ASKPASS_REQUIRE", "never");
     let output: Output = command.output().context("Cannot start git. Is it installed and in PATH?")?;
+    // the options before it are always the same
+    note(workdir, &args[8..], None, started, Ok(&output));
     check(&["fetch"], output).map(drop)
 }
 
@@ -295,4 +371,17 @@ pub fn accept_side(workdir: &Path, side: Side, paths: &[String]) -> Result<()> {
     run_on_paths(workdir, &["checkout", option], &kept)?;
     run_on_paths(workdir, &["add"], &kept)?;
     run_on_paths(workdir, &["rm", "--quiet"], &deleted)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn messages_stay_out_of_the_logs() {
+        assert_eq!(noted_command(&["stash", "push", "-m", "my idea", "--", "a b"]), "git stash push -m … -- \"a b\"");
+        assert_eq!(noted_command(&["commit", "--message", "my idea"]), "git commit --message …");
+        assert_eq!(noted_command(&["tag", "-a", "--message=my idea", "v1"]), "git tag -a --message=… v1");
+        assert_eq!(noted_command(&["branch", "-m", "old", "new"]), "git branch -m old new");
+    }
 }

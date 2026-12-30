@@ -42,6 +42,9 @@ Speed is the main feature: judge every change by its cost at startup, on refresh
 - `src/images/`: decodes pictures, no interface code; `EXTENSIONS` tells which files are some
 - `src/changelists/`: JetBrains changelists; `live.rs` talks to the plugin of a running IDE
 - `jetbrains-plugin/`: that plugin, in Java, built by `build.ps1` against an installed IDE
+- `src/logs/`: everything that happens, in one file per day, no interface code: see "Logs"
+  - `writer.rs`: files, their size and their end; `mask.rs`: hides passwords; `crash.rs`: panics and faults of Windows
+  - `read.rs`: lines of a day, for the page of the help
 - `src/instance.rs`: gives the folder of an application that starts to the one already open, through a named pipe
 - `installer/`: `setup.iss` for Inno Setup, and `build.ps1`, which builds it
 - `.github/workflows/release.yml`: tests, builds and publishes the version of every tag that is pushed. Started by hand,
@@ -74,6 +77,7 @@ Speed is the main feature: judge every change by its cost at startup, on refresh
   - `updates.rs`: page of the versions of a `Product`, Git or the application, and their installation
   - `help_dialog.rs`: words of Git, icons, colors and shortcuts. Every new one goes there too. `paged_dialog.rs`
     is the frame that it shares with the settings
+  - `logs_page.rs`: page of the help with the logs, which follows the file while it is open
   - `file_picker.rs`: dialog to select files, for anything that needs some; `tree.rs` gives rows to every tree
   - `operation.rs`: merge, rebase and the like that are in progress, shown in the title bar and in the changes, with the
     ways out of them
@@ -176,6 +180,23 @@ What they all follow:
 - Ask an answer to the button with `Asker::last`, before the work starts, then `answer`. `RepoModel::execute` already does
   for refusals, and `copy` for its check
 - A new button gets its press from `widgets.rs`. A new icon only gets a gesture of its own when it can act what it does
+
+## Logs
+
+- In the `logs` folder of `Settings`, on this computer only: nothing ever sends them. `Settings::erase` deletes them
+- Everything that the user does is written, however small, along with every command of Git, what it answered when it failed,
+  and how long it took. Buttons and links of `widgets.rs` do it by themselves. An entry of a menu uses `on_choose`, never
+  `on_click`. Anything else that is clicked, dropped or picked calls `logs::action`
+- What people write is never logged: neither keys that type, nor files, nor the messages of commits, tags and stashes. What
+  they search in the history is
+- Passwords are hidden by the writer, in every line: teach `mask.rs` the new kinds, never the callers
+- An error that is not shown to the user goes through `.noted("what failed")`. The ones that are shown are already logged
+- `logs::write` only gives the line to a thread: it never waits, and never fails. Only `flush` and `end` wait for the disk
+- A file belongs to the day of its lines, not to the one of the start: midnight opens another one. Several processes write
+  in the same file, with their number on each line
+- A session leaves a mark, `<process>.running`, locked while it lives. One that is left without its lock is a crash: the
+  next start says so. Every way out of the application calls `logs::end`, or it looks like a crash
+- The watcher of a repository ignores the folder of the logs: opening it would never stop otherwise
 
 ## Rewriting commits
 

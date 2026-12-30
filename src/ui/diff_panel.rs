@@ -29,6 +29,7 @@ use mx_git_viewer::git::line_changes::Committed;
 use mx_git_viewer::git::merge::{self, Merge, Reading};
 use mx_git_viewer::git::status::{ChangeKind, FileChange, Operation};
 use mx_git_viewer::images;
+use mx_git_viewer::logs;
 use mx_git_viewer::settings::ConflictView;
 use std::path::Path;
 use std::sync::Arc;
@@ -309,6 +310,7 @@ impl DiffPanel {
 
     fn set_view(&mut self, view: View, cx: &mut Context<Self>) {
         if self.view == view { return; }
+        logs::action(format_args!("View {view:?} of {}", self.document));
         self.view = view;
         self.load(cx);
         cx.notify();

@@ -22,9 +22,11 @@ use mx_git_viewer::git::tags::{self, Annotation};
 use mx_git_viewer::git::touched::{self, Touched};
 use mx_git_viewer::git::command::{self, Side};
 use mx_git_viewer::git::{ObjectId, init};
+use mx_git_viewer::logs;
 use notify::event::ModifyKind;
 use notify::{EventKind, Watcher as _};
 use rustc_hash::{FxHashMap, FxHashSet};
+use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -57,6 +59,19 @@ pub enum Document {
     Diff { source: DiffSource, change: FileChange },
     /// A file of the working tree, that can be edited.
     File { path: String },
+}
+
+/// What it is about, for people.
+impl fmt::Display for Document {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::File { path } => formatter.write_str(path),
+            Self::Diff { source: DiffSource::Worktree, change } => write!(formatter, "{}, local changes", change.path),
+            Self::Diff { source: DiffSource::Commit { id, .. }, change } => {
+                write!(formatter, "{}, commit {}", change.path, id.to_hex_with_len(10))
+            }
+        }
+    }
 }
 
 impl Document {
@@ -297,6 +312,23 @@ struct Opened {
 impl Opened {
     /// Reads the repository containing `path`, or the folder itself when there is none.
     fn read(path: &Path) -> Result<Self> {
+        let started: Instant = Instant::now();
+        let opened: Result<Self> = Self::read_now(path);
+        let duration: u128 = started.elapsed().as_millis();
+        match &opened {
+            Ok(opened) => {
+                let kind: &str = if opened.repository.is_some() { "repository" } else { "folder" };
+                logs::info(format_args!("Opened the {kind} {} · {duration} ms", opened.workdir.display()));
+                if opened.watcher.is_none() {
+                    logs::warning(format_args!("Windows does not tell what changes in {}", opened.workdir.display()));
+                }
+            }
+            Err(error) => logs::error(format_args!("Cannot open {} · {duration} ms\n{error:?}", path.display())),
+        }
+        opened
+    }
+
+    fn read_now(path: &Path) -> Result<Self> {
         ensure!(path.is_dir(), "{} is not a folder", path.display());
         let git: Option<gix::Repository> = match gix::discover(path) {
             Ok(git) => Some(git),
@@ -556,6 +588,7 @@ impl RepoModel {
 
     /// Reads everything again at the request of the user.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        logs::action("Refresh");
         self.refreshing = None;
         self.announce_refresh(cx);
         self.reload(cx);
@@ -621,6 +654,7 @@ impl RepoModel {
         let loader: Arc<Mutex<LogLoader>> = repository.loader.clone();
         let git_dir: PathBuf = repository.git_dir.clone();
         self.is_loading_log = true;
+        let started: Instant = Instant::now();
         self.announce_refresh(cx);
         let scope: Scope = self.scope.clone();
         let (sender, mut receiver) = mpsc::unbounded();
@@ -638,6 +672,8 @@ impl RepoModel {
             let result: Result<()> = load.await;
             let _ = this.update(cx, |this, cx| {
                 this.is_loading_log = false;
+                let (count, duration): (usize, u128) = (this.snapshot.len(), started.elapsed().as_millis());
+                logs::info(format_args!("History read · {} · {count} commits · {duration} ms", this.name));
                 cx.emit(ModelEvent::Activity);
                 // the status tells when there is no repository anymore
                 if let Err(error) = result && has_head_file(&git_dir) {
@@ -678,6 +714,7 @@ impl RepoModel {
 
     pub fn set_scope(&mut self, scope: Scope, cx: &mut Context<Self>) {
         if self.scope == scope { return; }
+        logs::info(format_args!("Branches of the history: {scope:?}"));
         self.scope = scope;
         self.snapshot.complete = false;
         self.load_log(cx);
@@ -686,6 +723,7 @@ impl RepoModel {
 
     pub fn set_filter(&mut self, filter: Filter, cx: &mut Context<Self>) {
         if self.filter == filter { return; }
+        logs::info(format_args!("Filter of the history: {filter:?}"));
         if self.filter.paths != filter.paths {
             self.path_history = None;
             if !filter.paths.is_empty() {
@@ -913,6 +951,13 @@ impl RepoModel {
                         return;
                     }
                     Ok(Some(StatusRead { status, is_complete, changelists, stashes, backups })) => {
+                        logs::info(format_args!(
+                            "Changes read · {} · {} files{} · {} ms",
+                            this.name,
+                            status.changes.len(),
+                            if is_complete { "" } else { " · only what changed" },
+                            started.elapsed().as_millis(),
+                        ));
                         this.status = status;
                         this.has_status = true;
                         if is_complete {
@@ -1140,6 +1185,14 @@ impl RepoModel {
     }
 
     pub fn include(&mut self, paths: impl IntoIterator<Item = String>, inclusion: &Inclusion, cx: &mut Context<Self>) {
+        let paths: Vec<String> = paths.into_iter().collect();
+        let part: &str = match inclusion {
+            Inclusion::None => "Leave out",
+            Inclusion::Rows(_) => "Pick lines of",
+            Inclusion::All => "Pick",
+        };
+        let more: String = if paths.len() > 5 { format!(" and {} more", paths.len() - 5) } else { String::new() };
+        logs::action(format_args!("{part} {}{more}", paths[..paths.len().min(5)].join(", ")));
         let is_linked: bool = self.changelists.live.is_some();
         let is_sharing_files: bool = self.shares_files();
         for path in paths {
@@ -1179,6 +1232,7 @@ impl RepoModel {
     pub fn edit_changelists(&mut self, edits: &[Edit], cx: &mut Context<Self>) {
         let Some(store) = self.repository.as_ref().map(|repository| repository.store.clone()) else { return };
         let is_activating: bool = edits.iter().any(|edit| matches!(edit, Edit::Activate { .. }));
+        logs::action(format_args!("Edit the changelists: {edits:?}"));
         let mut every: Vec<Edit> =
             if is_activating { self.changelists.settle(&self.status.changes) } else { Vec::new() };
         every.extend_from_slice(edits);
@@ -1243,7 +1297,10 @@ impl RepoModel {
             self.notice("Another Git operation is still running", true, cx);
             return Task::ready(false);
         }
-        self.busy = Some(label.into());
+        let label: SharedString = label.into();
+        let started: Instant = Instant::now();
+        logs::info(format_args!("{label} · {}", self.name));
+        self.busy = Some(label.clone());
         let asker: Option<Asker> = Asker::last();
         cx.emit(ModelEvent::Activity);
         cx.notify();
@@ -1252,6 +1309,8 @@ impl RepoModel {
         cx.spawn(async move |this, cx| {
             let result: Result<()> = work.await;
             let is_ok: bool = result.is_ok();
+            let end: &str = if is_ok { "done" } else { "failed" };
+            logs::info(format_args!("{label} {end} · {} ms", started.elapsed().as_millis()));
             let _ = this.update(cx, |this, cx| {
                 if is_ok && this.is_pushing() {
                     cx.emit(ModelEvent::Pushed);
@@ -1285,6 +1344,7 @@ impl RepoModel {
             self.notice("Other files are still being changed", true, cx);
             return;
         }
+        logs::info(format_args!("{label} · {}", self.name));
         self.file_job = Some(label.into());
         cx.emit(ModelEvent::Activity);
         let workdir: PathBuf = self.workdir.clone();
@@ -1730,6 +1790,8 @@ fn watch(
         .map(|path| path.canonicalize().map_or_else(|_| path.to_path_buf(), without_verbatim_prefix))
         .collect();
     let changelists: PathBuf = changelists.to_owned();
+    // reading them again because of what they tell would never end
+    let logs: Option<PathBuf> = logs::directory().map(Path::to_owned);
     let root: PathBuf = workdir.to_owned();
     let mut watched: Vec<PathBuf> = vec![workdir.to_owned()];
     watched.extend(git_dirs.iter().filter(|path| !path.starts_with(workdir)).cloned());
@@ -1744,6 +1806,7 @@ fn watch(
         let is_edit: bool =
             event.kind.is_modify() && !matches!(event.kind, EventKind::Modify(ModifyKind::Name(_)));
         for path in &event.paths {
+            if logs.as_ref().is_some_and(|logs| path.starts_with(logs)) { continue; }
             let inside: Option<&Path> = git_dirs.iter().find_map(|git_dir| path.strip_prefix(git_dir).ok());
             match inside {
                 Some(inside) => {

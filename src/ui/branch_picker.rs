@@ -14,6 +14,7 @@ use gpui_component::input::{InputEvent, InputState, MoveDown, MoveUp};
 use gpui_component::scroll::Scrollbar;
 use gpui_component::tooltip::Tooltip;
 use mx_git_viewer::git::refs::{RefKind, Refs};
+use mx_git_viewer::logs;
 use std::ops::Range;
 
 const MAX_VISIBLE_ROWS: usize = 16;
@@ -94,6 +95,12 @@ impl BranchPicker {
 
     fn pick(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(row) = self.rows.get(index) else { return };
+        match row {
+            Row::Branch { name, .. } => logs::action(format_args!("Pick the branch {name}")),
+            Row::NewBranch => logs::action("Pick “New branch”"),
+            Row::Remotes => logs::action("Pick “Manage remotes”"),
+            Row::Title(_) => {}
+        }
         match row {
             Row::Title(_) => return,
             Row::NewBranch => ask_new_branch(&self.model, "HEAD".into(), window, cx),

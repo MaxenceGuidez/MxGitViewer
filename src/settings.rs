@@ -1,3 +1,4 @@
+use crate::logs::Noted as _;
 use anyhow::{Context as _, Result};
 use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::BTreeMap;
@@ -69,6 +70,28 @@ pub struct Appearance {
     pub interface: Interface,
     pub conflicts: ConflictView,
     pub animations: Animations,
+    pub logs: LogsLife,
+}
+
+/// How long the logs of a day are kept.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LogsLife {
+    Week,
+    #[default]
+    Month,
+    Quarter,
+    Year,
+}
+
+impl LogsLife {
+    pub fn days(self) -> u16 {
+        match self {
+            Self::Week => 7,
+            Self::Month => 30,
+            Self::Quarter => 90,
+            Self::Year => 365,
+        }
+    }
 }
 
 /// Whether the interface moves. Windows can also ask for no animation at all.
@@ -272,6 +295,11 @@ impl Settings {
         Some(Self::directory()?.join("settings.json"))
     }
 
+    /// One file per day of everything that happened, for a while.
+    pub fn logs() -> Option<PathBuf> {
+        Some(Self::directory()?.join("logs"))
+    }
+
     /// Where versions of files wait for the application they are dragged to.
     pub fn dragged_files() -> Option<PathBuf> {
         Some(Self::directory()?.join("dragged"))
@@ -280,7 +308,7 @@ impl Settings {
     pub fn load() -> Self {
         Self::file()
             .and_then(|file| std::fs::read(file).ok())
-            .and_then(|json| Self::parse(&json).ok())
+            .and_then(|json| Self::parse(&json).noted("The settings cannot be read, and start over").ok())
             .unwrap_or_default()
     }
 
@@ -331,14 +359,15 @@ impl Settings {
 
     pub fn save(&self) -> Result<()> {
         let Some(file) = Self::file() else { return Ok(()) };
-        crate::changelists::write_atomically(&file, &serde_json::to_vec_pretty(self)?)
+        crate::changelists::write_atomically(&file, &serde_json::to_vec_pretty(self)?).noted("Cannot save the settings")
     }
 
     /// Deletes everything stored for the user, and what was stored in the Git directory of known repositories.
     pub fn erase(repositories: &[PathBuf]) -> Result<()> {
         let stored = repositories.iter().flat_map(|repository| crate::git::storages_of(repository));
         for directory in stored.chain(Self::directory()) {
-            match std::fs::remove_dir_all(&directory) {
+            // the logs are in there
+            match crate::logs::hold(|| std::fs::remove_dir_all(&directory)) {
                 Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
                     return Err(error).with_context(|| format!("Cannot delete {}", directory.display()));
                 }

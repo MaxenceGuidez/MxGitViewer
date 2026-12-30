@@ -10,6 +10,7 @@ use gpui_component::button::ButtonVariants as _;
 use gpui_component::input::{InputEvent, InputState};
 use gpui_component::{Disableable as _, WindowExt as _};
 use mx_git_viewer::git::init::{self, Options, Suggestion};
+use mx_git_viewer::logs;
 use mx_git_viewer::settings::Panel;
 use std::path::PathBuf;
 
@@ -130,6 +131,7 @@ impl Render for InitDialog {
             let kinds: Option<String> = (!suggestion.kinds.is_empty()).then(|| format!("for {}", suggestion.kinds.join(", ")));
             option("add-ignored", self.is_ignoring, "Add a .gitignore".into(), kinds).on_click(cx.listener(|this, _, _, cx| {
                 this.is_ignoring = !this.is_ignoring;
+                logs::action(format_args!("Add a .gitignore: {}", this.is_ignoring));
                 cx.notify();
             }))
         });
@@ -151,6 +153,7 @@ impl Render for InitDialog {
                 option("commit-files", self.is_committing, "Commit every file right away".into(), None).on_click(cx.listener(
                     |this, _, _, cx| {
                         this.is_committing = !this.is_committing;
+                        logs::action(format_args!("Commit every file right away: {}", this.is_committing));
                         cx.notify();
                     },
                 )),

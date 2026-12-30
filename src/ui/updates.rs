@@ -12,6 +12,7 @@ use gpui_component::text::TextView;
 use gpui_component::Disableable as _;
 use mx_git_viewer::filesystem::shell;
 use mx_git_viewer::git::releases::{self, Feed, Installer, Release, Version};
+use mx_git_viewer::logs;
 use mx_git_viewer::settings::Settings;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -225,6 +226,7 @@ impl Updates {
 
     /// Files in use cannot be replaced: the installer opens the application again.
     fn replace_application(&mut self, installer: &Path, cx: &mut Context<Self>) {
+        logs::info(format_args!("Start the installer {}", installer.display()));
         match std::process::Command::new(installer).args(["/SILENT", "/CLOSEAPPLICATIONS"]).spawn() {
             Ok(_) => cx.quit(),
             Err(error) => {
@@ -258,6 +260,7 @@ impl Updates {
             .child(div().flex_1())
             .children(mark.map(|(label, color)| div().text_size(SMALL_FONT_SIZE).text_color(rgb(color)).child(label.to_owned())))
             .on_click(cx.listener(move |this, _, _, cx| {
+                logs::action(format_args!("Version {version}"));
                 this.selected = Some(version);
                 this.notes_scroll.set_offset(gpui::Point::default());
                 cx.notify();

@@ -1,3 +1,4 @@
+use crate::logs::{self, Noted as _};
 use anyhow::{Context as _, Result, bail};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
@@ -5,7 +6,7 @@ use std::fmt;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// What GitHub releases new versions of.
 pub struct Feed {
@@ -176,6 +177,7 @@ pub fn download(installer: &Installer, file: &Path) -> Result<()> {
     curl(&["--max-time", "1800", "--output", &file.to_string_lossy(), &installer.url])?;
     if sha256(file)? != installer.sha256 {
         let _ = std::fs::remove_file(file);
+        logs::error("The downloaded installer does not match its published checksum");
         bail!("The downloaded installer does not match its published checksum and was deleted");
     }
     Ok(())
@@ -194,14 +196,22 @@ fn sha256(file: &Path) -> Result<String> {
 }
 
 fn curl(args: &[&str]) -> Result<Vec<u8>> {
+    let started: Instant = Instant::now();
     let output: Output = hidden("curl")
         .args(["--fail", "--silent", "--show-error", "--location", "--proto", "=https"])
         .args(args)
         .stdin(Stdio::null())
         .output()
-        .context("Cannot start curl")?;
-    if output.status.success() { return Ok(output.stdout); }
-    bail!("Cannot reach GitHub\n{}", String::from_utf8_lossy(&output.stderr).trim())
+        .context("Cannot start curl")
+        .noted("Cannot reach GitHub")?;
+    let address: &str = args.last().unwrap_or(&"");
+    if output.status.success() {
+        logs::info(format_args!("curl {address} · {} ms", started.elapsed().as_millis()));
+        return Ok(output.stdout);
+    }
+    let errors: String = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+    logs::warning(format_args!("curl {address} · {} ms\n{errors}", started.elapsed().as_millis()));
+    bail!("Cannot reach GitHub\n{errors}")
 }
 
 /// Where the installer of Git for Windows put it, for every user or for this one.

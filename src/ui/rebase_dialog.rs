@@ -13,6 +13,7 @@ use gpui_component::scroll::Scrollbar;
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{Disableable as _, WindowExt as _};
 use mx_git_viewer::git::rewrite::{Action, Plan, Step};
+use mx_git_viewer::logs;
 use std::ops::Range;
 
 const SHOWN_ROWS: f32 = 10.;
@@ -96,6 +97,7 @@ impl RebaseDialog {
 
     fn act(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
         let step: &mut Step = &mut self.steps[self.selected];
+        logs::action(format_args!("Rebase: {action:?} the commit {}", self.selected));
         step.action = action;
         if action == Action::Pick {
             step.message = step.original.clone();
@@ -112,6 +114,7 @@ impl RebaseDialog {
 
     fn move_step(&mut self, from: usize, to: usize, window: &mut Window, cx: &mut Context<Self>) {
         if to >= self.steps.len() { return; }
+        logs::action(format_args!("Rebase: move the commit {from} to {to}"));
         let step: Step = self.steps.remove(from);
         self.steps.insert(to, step);
         self.select(to, window, cx);

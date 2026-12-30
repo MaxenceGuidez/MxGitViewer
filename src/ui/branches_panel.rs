@@ -5,7 +5,7 @@ use super::prompt::{self, Prompt};
 use super::remotes_dialog::RemotesDialog;
 use super::rewriting::{ask_force_push, expert_entry};
 use super::theme::*;
-use super::widgets::{Refusable as _, copy, icon, icon_button, search_field, toolbar};
+use super::widgets::{MenuEntry as _, clicks, copy, icon, icon_button, search_field, toolbar};
 use gpui::{
     AnyElement, App, AppContext as _, ClickEvent, Context, Entity, InteractiveElement as _, IntoElement, MouseButton,
     ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
@@ -19,6 +19,7 @@ use mx_git_viewer::git::log::{Scope, Snapshot};
 use mx_git_viewer::git::refs::{RefKind, Refs};
 use mx_git_viewer::git::remotes::Remote;
 use rustc_hash::FxHashSet;
+use mx_git_viewer::logs;
 use std::ops::Range;
 use std::rc::Rc;
 
@@ -171,6 +172,7 @@ impl BranchesPanel {
     fn click(&mut self, row: usize, target: &Target, event: &ClickEvent, cx: &mut Context<Self>) {
         self.selected = Some(target.clone());
         let is_double: bool = event.click_count() == 2;
+        logs::action(format_args!("{} {target:?}", clicks(event.click_count())));
         match target {
             Target::Group(key) => {
                 let is_open: bool = self.collapsed.remove(key);
@@ -245,6 +247,7 @@ impl BranchesPanel {
                     )
                     .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| this.click(index, &target, event, cx)))
                     .on_mouse_down(MouseButton::Right, cx.listener(move |this, _, _, cx| {
+                        logs::action(format_args!("Right click on {context:?}"));
                         this.selected = Some(context.clone());
                         cx.notify();
                     }))
@@ -303,7 +306,7 @@ fn reference_menu(menu: PopupMenu, model: &Entity<RepoModel>, kind: RefKind, nam
     let upstream: Option<String> = state.snapshot.refs.upstreams.get(name).cloned();
     let git = |label: String, busy: &'static str, args: Vec<String>| {
         let model: Entity<RepoModel> = model.clone();
-        PopupMenuItem::new(label).on_click(move |_, _, cx| {
+        PopupMenuItem::new(label).on_choose(move |_, _, cx| {
             let args: Vec<&str> = args.iter().map(String::as_str).collect();
             model.update(cx, |model, cx| model.git(busy, &args, cx));
         })
@@ -324,7 +327,7 @@ fn reference_menu(menu: PopupMenu, model: &Entity<RepoModel>, kind: RefKind, nam
         let model: Entity<RepoModel> = model.clone();
         let name: String = name.to_owned();
         PopupMenuItem::new("New branch")
-            .on_click(move |_, window, cx| ask_new_branch(&model, name.clone(), window, cx))
+            .on_choose(move |_, window, cx| ask_new_branch(&model, name.clone(), window, cx))
     });
     if !is_current {
         menu = menu
@@ -343,7 +346,7 @@ fn reference_menu(menu: PopupMenu, model: &Entity<RepoModel>, kind: RefKind, nam
             let (model, name, remote): (Entity<RepoModel>, String, String) = (model.clone(), name.to_owned(), remote.to_owned());
             // the other remotes get a copy
             let is_followed: bool = followed.is_none_or(|followed| followed == remote);
-            PopupMenuItem::new(label).on_click(move |_, _, cx| {
+            PopupMenuItem::new(label).on_choose(move |_, _, cx| {
                 model.update(cx, |model, cx| model.push_to(name.clone(), remote.clone(), is_followed, cx));
             })
         };
@@ -351,7 +354,7 @@ fn reference_menu(menu: PopupMenu, model: &Entity<RepoModel>, kind: RefKind, nam
             Some(remote) => push("Push".into(), remote),
             None => {
                 let model: Entity<RepoModel> = model.clone();
-                PopupMenuItem::new("Push").on_click(move |_, window, cx| RemotesDialog::open(model.clone(), true, window, cx))
+                PopupMenuItem::new("Push").on_choose(move |_, window, cx| RemotesDialog::open(model.clone(), true, window, cx))
             }
         });
         for remote in remotes.iter().filter(|remote| Some(remote.name.as_str()) != usual) {
@@ -362,7 +365,7 @@ fn reference_menu(menu: PopupMenu, model: &Entity<RepoModel>, kind: RefKind, nam
             state.snapshot.refs.head_target().filter(|_| is_current).and_then(|head| state.force_push_over(Some(&head)));
         if let Some(force_push) = force_push.filter(|_| is_expert(cx)) {
             let model: Entity<RepoModel> = model.clone();
-            menu = menu.item(expert_entry("Force push").on_click(move |_, window, cx| {
+            menu = menu.item(expert_entry("Force push").on_choose(move |_, window, cx| {
                 ask_force_push(&model, force_push.clone(), window, cx);
             }));
         }
@@ -400,7 +403,7 @@ fn reference_menu(menu: PopupMenu, model: &Entity<RepoModel>, kind: RefKind, nam
         };
     }
     let copied: String = name.to_owned();
-    menu.separator().item(PopupMenuItem::new("Copy name").on_click(move |_, window, cx| {
+    menu.separator().item(PopupMenuItem::new("Copy name").on_choose(move |_, window, cx| {
         copy(copied.clone(), "Name", window, cx);
     }))
 }
@@ -419,7 +422,7 @@ fn ask(
     let model: Entity<RepoModel> = model.clone();
     let name: String = name.to_owned();
     let args: Rc<Command> = Rc::new(args);
-    item.on_click(move |_, window, cx| {
+    item.on_choose(move |_, window, cx| {
         let model: Entity<RepoModel> = model.clone();
         let name: String = name.clone();
         let args: Rc<Command> = args.clone();
@@ -438,7 +441,7 @@ fn tag_entries(menu: PopupMenu, model: &Entity<RepoModel>, name: &str, remotes: 
     let mut menu: PopupMenu = menu;
     for Remote { name: remote, .. } in remotes {
         let (model, args): (Entity<RepoModel>, [String; 3]) = (model.clone(), ["push".into(), remote.clone(), reference.clone()]);
-        menu = menu.item(PopupMenuItem::new(label("Push tag", "Push tag to", remote)).on_click(move |_, _, cx| {
+        menu = menu.item(PopupMenuItem::new(label("Push tag", "Push tag to", remote)).on_choose(move |_, _, cx| {
             model.update(cx, |model, cx| model.git(PUSHING, &args.each_ref().map(String::as_str), cx));
         }));
     }
@@ -497,11 +500,11 @@ fn group_menu(menu: PopupMenu, model: &Entity<RepoModel>, key: &str, cx: &App) -
     let managed: Entity<RepoModel> = model.clone();
     menu.when_some(remote, |menu, remote| {
         let model: Entity<RepoModel> = model.clone();
-        menu.item(PopupMenuItem::new(format!("Fetch from {remote}")).on_click(move |_, _, cx| {
+        menu.item(PopupMenuItem::new(format!("Fetch from {remote}")).on_choose(move |_, _, cx| {
             model.update(cx, |model, cx| model.fetch_from(&remote, cx));
         }))
     })
-    .item(PopupMenuItem::new("Manage remotes").on_click(move |_, window, cx| {
+    .item(PopupMenuItem::new("Manage remotes").on_choose(move |_, window, cx| {
         RemotesDialog::open(managed.clone(), false, window, cx);
     }))
 }
@@ -511,7 +514,7 @@ fn stash_menu(menu: PopupMenu, model: &Entity<RepoModel>, reference: &str, messa
     let git = |label: &str, busy: &'static str, command: &'static str| {
         let model: Entity<RepoModel> = model.clone();
         let reference: String = reference.to_owned();
-        PopupMenuItem::new(label.to_owned()).on_click(move |_, _, cx| {
+        PopupMenuItem::new(label.to_owned()).on_choose(move |_, _, cx| {
             model.update(cx, |model, cx| model.git(busy, &["stash", command, &reference], cx));
         })
     };
@@ -519,7 +522,7 @@ fn stash_menu(menu: PopupMenu, model: &Entity<RepoModel>, reference: &str, messa
         let model: Entity<RepoModel> = model.clone();
         let reference: String = reference.to_owned();
         let message: String = message.to_owned();
-        PopupMenuItem::new("Drop").on_click(move |_, window, cx| {
+        PopupMenuItem::new("Drop").on_choose(move |_, window, cx| {
             let model: Entity<RepoModel> = model.clone();
             let reference: String = reference.clone();
             let prompt: Prompt = Prompt::new("Drop this stash?", "Drop").message(message.clone()).danger();

@@ -8,7 +8,7 @@ use super::model::{Document, ModelEvent, RepoModel};
 use super::outline::{Fold, Guide, Lexer, Outline, Pair, indentation};
 use super::search_bar::{Criteria, Finder, Found, Searchable};
 use super::theme::*;
-use super::widgets::{Refusable as _, button, icon, icon_button, separator};
+use super::widgets::{MenuEntry as _, button, icon, icon_button, separator};
 use anyhow::Result;
 use gpui::{
     AnyElement, App, AppContext as _, Bounds, Context, CursorStyle, Div, Entity, EventEmitter, FocusHandle, Focusable as _, HighlightStyle,
@@ -32,6 +32,7 @@ use mx_git_viewer::git::diff::DiffSource;
 use mx_git_viewer::git::line_changes::{Committed, LineChange, LineChangeKind};
 use mx_git_viewer::git::merge::{Answer, Merge};
 use mx_git_viewer::git::status::{ChangeKind, FileChange};
+use mx_git_viewer::logs;
 use std::cell::RefCell;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -558,6 +559,7 @@ impl FileEditor {
                 this.is_saving = false;
                 match result {
                     Ok(Saved::Done(_)) => {
+                        logs::info(format_args!("Saved {}, {} bytes", this.path, text.len()));
                         this.disk_text = text;
                         if this.is_edited(cx) {
                             this.save_later(cx);
@@ -565,7 +567,10 @@ impl FileEditor {
                             this.open_diff(line, cx);
                         }
                     }
-                    Ok(Saved::Changed) => this.set_conflicted(true, cx),
+                    Ok(Saved::Changed) => {
+                        logs::warning(format_args!("{} changed on the disk while it was edited", this.path));
+                        this.set_conflicted(true, cx);
+                    }
                     // the next edit tries again
                     Err(error) => {
                         this.model.update(cx, |model, cx| model.notice(format!("{error:#}"), true, cx));
@@ -587,6 +592,7 @@ impl FileEditor {
         let is_saved: bool =
             matches!(write(&self.disk, &path, self.format, &text, self.saves, false), Ok(Saved::Done(_)));
         if is_saved {
+            logs::info(format_args!("Saved {}, {} bytes", self.path, text.len()));
             self.disk_text = text;
         }
         is_saved
@@ -1436,7 +1442,7 @@ impl Render for FileEditor {
                                     (blamed.read(cx).is_blamed(), blamed.read(cx).blame_refusal());
                                 let blamed: Entity<Self> = blamed.clone();
                                 let entry: PopupMenuItem = PopupMenuItem::new(if is_on { "Hide blame" } else { "Show blame" })
-                                    .on_click(move |_, _, cx| blamed.update(cx, |this, cx| this.ask_blame(!is_on, cx)));
+                                    .on_choose(move |_, _, cx| blamed.update(cx, |this, cx| this.ask_blame(!is_on, cx)));
                                 menu.separator().item(entry.unless(refusal))
                             })
                     }),

@@ -8,7 +8,7 @@ use super::tree::{Node, TreeRow, flat_rows, tree_rows};
 use super::widgets::{
     button, copy, dragged_label, empty_state, file_label, icon, icon_button, path_icon, path_menus,
     ref_label, selectable, toggle_button, toolbar,
-    Refusable as _,
+    MenuEntry as _,
 };
 use gpui::{
     AnyElement, App, AppContext as _, Context, Div, DragMoveEvent, ElementId, Entity, FocusHandle, HighlightStyle, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
@@ -19,6 +19,7 @@ use gpui_base::TextSelection;
 use gpui_component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
 use gpui_component::scroll::Scrollbar;
 use mx_git_viewer::git::ObjectId;
+use mx_git_viewer::logs;
 use mx_git_viewer::settings::Panel;
 use mx_git_viewer::git::details::{CommitDetails, Person};
 use mx_git_viewer::git::diff::DiffSource;
@@ -215,6 +216,7 @@ impl DetailsPanel {
                             .child(div().truncate().child(label))
                             .child(div().flex_none().text_color(rgb(TEXT_FAINT)).child(count_label(count)))
                             .on_click(cx.listener(move |this, _, _, cx| {
+                                logs::action(format_args!("Click on {path} in the commit"));
                                 let is_open: bool = this.collapsed.remove(&path);
                                 if !is_open {
                                     this.collapsed.insert(path.clone());
@@ -244,6 +246,9 @@ impl DetailsPanel {
                                 cx.notify();
                             }))
                             .on_mouse_down(MouseButton::Right, cx.listener(move |this, _, _, cx| {
+                                if let Some(change) = this.changes(cx).get(file) {
+                                    logs::action(format_args!("Right click on {} in the commit", change.path));
+                                }
                                 this.selected = Some(file);
                                 cx.notify();
                             }))
@@ -565,7 +570,7 @@ impl Render for DetailsPanel {
                         let Some(change) = change else { return menu.label("Select a file") };
                         let model: Entity<RepoModel> = state.model.clone();
                         let filter_path: String = change.path.clone();
-                        let menu: PopupMenu = menu.item(PopupMenuItem::new("Show history").on_click(move |_, _, cx| {
+                        let menu: PopupMenu = menu.item(PopupMenuItem::new("Show history").on_choose(move |_, _, cx| {
                             model.update(cx, |model, cx| model.show_history(filter_path.clone(), cx));
                         }))
                         .separator();
@@ -599,10 +604,10 @@ impl Render for DetailsPanel {
                         let no_message: Option<&'static str> = copied.is_none().then_some("This tag has no message");
                         menu.item(
                             PopupMenuItem::new("Copy")
-                                .on_click(move |_, window, cx| copy(selected.clone(), "Text", window, cx))
+                                .on_choose(move |_, window, cx| copy(selected.clone(), "Text", window, cx))
                                 .unless(refusal),
                         )
-                        .item(PopupMenuItem::new("Copy message").on_click(move |_, window, cx| {
+                        .item(PopupMenuItem::new("Copy message").on_choose(move |_, window, cx| {
                             let Some(copied) = copied.clone() else { return };
                             copy(copied, "Message", window, cx);
                         }).unless(no_message))

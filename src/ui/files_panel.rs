@@ -7,7 +7,7 @@ use super::model::{Document, ModelEvent, RepoModel, native_path};
 use super::motion::{Motion, Slide, Unfold, tucked};
 use super::theme::*;
 use super::widgets::{
-    dragged_label, icon, icon_button, menu_button, panel_header, refresh_button, selected_row, separator, toggle_button, toolbar,
+    clicks, dragged_label, icon, icon_button, menu_button, panel_header, refresh_button, selected_row, separator, toggle_button, toolbar,
 };
 use gpui::{
     AnyElement, App, AppContext as _, ClickEvent, Context, DragMoveEvent, Entity, ExternalPaths, FocusHandle, InteractiveElement as _, IntoElement,
@@ -20,6 +20,7 @@ use gpui_component::scroll::Scrollbar;
 use mx_git_viewer::git::files::{self, Entry};
 use mx_git_viewer::git::status::{ChangeKind, FileChange};
 use rustc_hash::{FxHashMap, FxHashSet};
+use mx_git_viewer::logs;
 use std::ops::Range;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -355,6 +356,7 @@ impl FilesPanel {
 
     fn click(&mut self, path: &str, is_directory: bool, event: &ClickEvent, cx: &mut Context<Self>) {
         let modifiers: gpui::Modifiers = event.modifiers();
+        logs::action(format_args!("{} {path}", clicks(event.click_count())));
         cx.notify();
         if modifiers.shift {
             let place_of = |path: &str| self.rows.iter().position(|row| row.path == path);
@@ -428,6 +430,7 @@ impl FilesPanel {
         self.waiting = None;
         let Some(directory) = self.dropped_in.take() else { return };
         let paths: Vec<PathBuf> = paths.paths().to_vec();
+        logs::action(format_args!("Drop {} files in “{directory}”: {paths:?}", paths.len()));
         self.model.update(cx, |model, cx| {
             let is_move: bool = drops::is_move(&paths, &native_path(&model.workdir, &directory));
             model.drop_files(paths, directory, is_move, cx);
@@ -511,6 +514,9 @@ impl FilesPanel {
                     })
                     .on_any_mouse_down(cx.listener(move |this, event: &MouseDownEvent, _, cx| {
                         this.is_row_pressed = true;
+                        if event.button == MouseButton::Right {
+                            logs::action(format_args!("Right click on {context}"));
+                        }
                         // a click decides once the button is up: these rows can be dragged together
                         let is_extended: bool = event.modifiers.shift || event.modifiers.secondary(cx);
                         if this.selected.contains(&context) || (is_extended && event.button == MouseButton::Left) { return; }

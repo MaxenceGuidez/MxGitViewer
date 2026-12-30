@@ -3,6 +3,7 @@
 use super::file_editor::paint_mark_sample;
 use super::file_icons::{self, FileKind};
 use super::graph_view::{NODE_RADIUS, paint_disc, paint_ring};
+use super::logs_page::LogsPage;
 use super::merge_view::{MARKERS_ICON, PANES_ICON};
 use super::paged_dialog;
 use super::theme::*;
@@ -20,6 +21,8 @@ use mx_git_viewer::git::line_changes::LineChangeKind;
 use mx_git_viewer::git::status::ChangeKind;
 use std::ops::Range;
 
+/// What the search finds the logs by, in lowercase.
+const LOGS_WORDS: &str = "logs log errors warnings crashes actions debug history of the application files folder day";
 /// File types side by side.
 const COLUMNS: usize = 2;
 
@@ -31,6 +34,7 @@ enum Page {
     Git,
     Files,
     Shortcuts,
+    Logs,
 }
 
 /// What a line is about, as it looks in the application.
@@ -473,7 +477,8 @@ const SHORTCUTS: &[Section] = &[
 ];
 
 impl Page {
-    const ALL: [Self; 6] = [Self::Branches, Self::Git, Self::Colors, Self::Editor, Self::Files, Self::Shortcuts];
+    const ALL: [Self; 7] =
+        [Self::Branches, Self::Git, Self::Colors, Self::Editor, Self::Files, Self::Shortcuts, Self::Logs];
 
     fn name(self) -> &'static str {
         match self {
@@ -483,6 +488,7 @@ impl Page {
             Self::Files => "File types",
             Self::Editor => "Editor and diffs",
             Self::Shortcuts => "Shortcuts",
+            Self::Logs => "Logs",
         }
     }
 
@@ -494,6 +500,7 @@ impl Page {
             Self::Files => "files",
             Self::Editor => "square-pen",
             Self::Shortcuts => "keyboard",
+            Self::Logs => "scroll-text",
         }
     }
 
@@ -502,7 +509,7 @@ impl Page {
             Self::Git => GIT,
             Self::Branches => BRANCHES,
             Self::Colors => COLORS,
-            Self::Files => &[],
+            Self::Files | Self::Logs => &[],
             Self::Editor => EDITOR,
             Self::Shortcuts => SHORTCUTS,
         }
@@ -546,11 +553,21 @@ pub struct HelpDialog {
     kinds: Vec<&'static FileKind>,
     scroll: UniformListScrollHandle,
     page_scroll: ScrollHandle,
+    /// Only there while its page is on screen.
+    logs: Option<Entity<LogsPage>>,
     _subscription: Subscription,
 }
 
 impl HelpDialog {
     pub fn open(window: &mut Window, cx: &mut App) {
+        Self::open_at(Page::Branches, window, cx);
+    }
+
+    pub fn open_logs(window: &mut Window, cx: &mut App) {
+        Self::open_at(Page::Logs, window, cx);
+    }
+
+    fn open_at(page: Page, window: &mut Window, cx: &mut App) {
         if window.has_active_dialog(cx) { return; }
         let dialog: Entity<Self> = cx.new(|cx| {
             let search: Entity<InputState> = cx.new(|cx| InputState::new(window, cx).placeholder("Search help"));
@@ -559,22 +576,44 @@ impl HelpDialog {
                 // the blinking cursor of the field notifies too
                 if this.query == query { return; }
                 this.kinds = file_icons::search(&query);
+                if let Some(logs) = &this.logs {
+                    logs.update(cx, |logs, cx| logs.search(&query, cx));
+                }
                 this.query = query;
                 this.scroll.scroll_to_item(0, gpui::ScrollStrategy::Top);
                 this.page_scroll.set_offset(Point::default());
                 cx.notify();
             });
-            Self {
+            let mut dialog: Self = Self {
                 search,
                 query: String::new(),
-                page: Page::Branches,
+                page,
                 kinds: file_icons::search(""),
                 scroll: UniformListScrollHandle::new(),
                 page_scroll: ScrollHandle::new(),
+                logs: None,
                 _subscription: subscription,
-            }
+            };
+            dialog.show(page, window, cx);
+            dialog
         });
         paged_dialog::open("Help", dialog, window, cx);
+    }
+
+    fn show(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
+        let hint: &str = if page == Page::Logs { "Search logs" } else { "Search help" };
+        self.search.update(cx, |search, cx| search.set_placeholder(hint, window, cx));
+        self.page = page;
+        self.page_scroll.set_offset(Point::default());
+        self.logs = match page {
+            // words that lead to the page are not in its lines
+            Page::Logs => {
+                let query: &str = if LOGS_WORDS.contains(self.query.trim()) { "" } else { &self.query };
+                LogsPage::read_new(query, cx)
+            }
+            _ => None,
+        };
+        cx.notify();
     }
 
     fn render_kinds(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -714,30 +753,36 @@ fn render_page(page: Page, query: &str, scroll: &ScrollHandle) -> AnyElement {
 }
 
 impl Render for HelpDialog {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let query: &str = &self.query;
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let query: &str = &self.query.clone();
         let has_results = |page: &Page| match page {
             Page::Files => !self.kinds.is_empty(),
+            // the search goes on in the lines, once they are on screen
+            Page::Logs => self.page == Page::Logs || query.split_whitespace().all(|word| LOGS_WORDS.contains(word)),
             page => page.sections().iter().any(|section| !section.matching(query).is_empty()),
         };
         let found: Vec<Page> = Page::ALL.into_iter().filter(has_results).collect();
         // the search leads to the first page it finds
         if let (false, Some(first)) = (found.contains(&self.page), found.first()) {
-            self.page = *first;
+            self.show(*first, window, cx);
         }
         let content: AnyElement = match self.page {
             _ if found.is_empty() => empty_state("Nothing found").into_any_element(),
             Page::Files => self.render_kinds(cx),
+            Page::Logs => match &self.logs {
+                Some(logs) => logs.clone().into_any_element(),
+                None => empty_state("There is no folder for the logs").into_any_element(),
+            },
             page => render_page(page, query, &self.page_scroll),
         };
         let entries: Vec<AnyElement> = found
             .into_iter()
             .map(|page| {
                 paged_dialog::entry(page.name(), page.icon(), page == self.page)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.page = page;
-                        this.page_scroll.set_offset(Point::default());
-                        cx.notify();
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        if this.page != page {
+                            this.show(page, window, cx);
+                        }
                     }))
                     .into_any_element()
             })

@@ -25,6 +25,7 @@ use gpui_component::tooltip::Tooltip;
 use mx_git_viewer::filesystem::text::{NotEditable, TextFile};
 use mx_git_viewer::git::merge::{self, Answer, Block, BlockKind, Merge};
 use mx_git_viewer::git::{command, diff};
+use mx_git_viewer::logs;
 use mx_git_viewer::settings::ConflictView;
 use std::cell::{Cell, RefCell};
 use std::ops::Range;
@@ -751,6 +752,7 @@ fn accept_link(
     text_link(id, "")
         .when(side == 1, |link| link.child(arrow("chevrons-left")))
         .child(label)
+        .on_click(move |_, _, _| logs::action(format_args!("Link “{label}”, side {side}")))
         .when(side == 0, |link| link.child(arrow("chevrons-right")))
         .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
 }

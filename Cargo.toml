@@ -1,6 +1,6 @@
 [package]
 name = "mx-git-viewer"
-version = "0.22.1"
+version = "0.23.0"
 edition = "2024"
 rust-version = "1.101"
 description = "Ultra-fast native Git client"
@@ -19,6 +19,7 @@ image = { version = "0.25.10", default-features = false, features = ["bmp", "exr
 image_dds = { version = "0.7.2", default-features = false, features = ["ddsfile", "image"] }
 jiff = "1.1.1"
 jxl-oxide = { version = "0.12.6", features = ["image"] }
+log = "0.4.35"
 memchr = "2.8.4"
 mimalloc = "3.7.3"
 notify = "9.0.1"
@@ -68,9 +69,13 @@ windows-sys = { version = "0.101.0", features = [
     "Win32_Foundation",
     "Win32_Security",
     "Win32_Storage_FileSystem",
+    "Win32_System_Console",
     "Win32_System_DataExchange",
+    "Win32_System_Diagnostics_Debug",
     "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_IO",
+    "Win32_System_Kernel",
+    "Win32_System_LibraryLoader",
     "Win32_System_Memory",
     "Win32_System_Ole",
     "Win32_System_Pipes",

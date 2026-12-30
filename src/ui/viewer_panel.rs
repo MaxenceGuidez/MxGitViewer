@@ -8,7 +8,7 @@ use super::layout::is_simple;
 use super::model::{Document, RepoModel};
 use super::tab_strip::{Behavior, TabStrip, move_item};
 use super::theme::*;
-use super::widgets::{Refusable as _, button, close_button, dragged_label, icon, toolbar};
+use super::widgets::{MenuEntry as _, button, close_button, dragged_label, icon, toolbar};
 use gpui::{
     AnyElement, App, AppContext as _, ClickEvent, Context, DragMoveEvent, Entity, ExternalPaths, Focusable as _,
     InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Render, StatefulInteractiveElement as _,
@@ -20,6 +20,7 @@ use gpui_component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
 use gpui_component::tooltip::Tooltip;
 use mx_git_viewer::filesystem;
 use mx_git_viewer::git::diff::DiffSource;
+use mx_git_viewer::logs;
 use std::path::PathBuf;
 
 /// Position of the tab being moved.
@@ -111,6 +112,7 @@ impl ViewerPanel {
     }
 
     pub fn open(&mut self, document: Document, window: &mut Window, cx: &mut Context<Self>) {
+        logs::action(format_args!("Open {document}"));
         let known: Option<usize> = self.tabs.iter().position(|tab| tab.read(cx).document.is_same(&document));
         self.active = known.unwrap_or_else(|| {
             let model: Entity<RepoModel> = self.model.clone();
@@ -126,6 +128,9 @@ impl ViewerPanel {
     }
 
     fn activate(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(tab) = self.tabs.get(index) {
+            logs::action(format_args!("Tab {}", tab.read(cx).document));
+        }
         self.active = index;
         self.show_active(cx);
         self.focus_diff(window, cx);
@@ -151,6 +156,7 @@ impl ViewerPanel {
 
     fn close(&mut self, index: usize, cx: &mut Context<Self>) {
         let Some(tab) = self.tabs.get(index).cloned() else { return };
+        logs::action(format_args!("Close {}", tab.read(cx).document));
         if !tab.update(cx, |tab, cx| tab.save_now(cx)) {
             self.keep(index, cx);
             return;
@@ -203,6 +209,7 @@ impl ViewerPanel {
     }
 
     fn move_tab(&mut self, from: usize, to: usize, cx: &mut Context<Self>) {
+        logs::action(format_args!("Move the tab {from} to {to}"));
         self.active = move_item(&mut self.tabs, self.active, from, to);
         cx.notify();
     }
@@ -216,7 +223,7 @@ impl ViewerPanel {
         let model: Entity<RepoModel> = viewer.model.clone();
         let entry = |label: &'static str, run: fn(&mut Self, &mut Context<Self>)| {
             let panel: Entity<Self> = panel.clone();
-            PopupMenuItem::new(label).on_click(move |_, _, cx| panel.update(cx, run))
+            PopupMenuItem::new(label).on_choose(move |_, _, cx| panel.update(cx, run))
         };
         let menu: PopupMenu = menu
             .item(entry("Close", |panel, cx| panel.close(panel.context, cx)))
@@ -262,16 +269,7 @@ impl ViewerPanel {
         let dragged: Document = document.clone();
         let workdir: PathBuf = self.model.read(cx).workdir.clone();
         let glyph: AnyElement = glyph_of(document);
-        let tooltip: String = match document {
-            Document::File { path } => path.clone(),
-            Document::Diff { source, change } => {
-                let origin: String = match source {
-                    DiffSource::Worktree => "local changes".into(),
-                    DiffSource::Commit { id, .. } => format!("commit {}", &id.to_string()[..10]),
-                };
-                format!("{}, {origin}", change.path)
-            }
-        };
+        let tooltip: String = document.to_string();
         let color: gpui::Rgba = self.color_of(tab.read(cx), cx);
         div()
             .id(("file-tab", tab.entity_id()))
@@ -318,6 +316,7 @@ impl ViewerPanel {
                 }
             }))
             .on_mouse_down(MouseButton::Right, cx.listener(move |this, _, _, cx| {
+                logs::action(format_args!("Right click on the tab {}", this.tabs[index].read(cx).document));
                 this.context = index;
                 this.quiet = Some(index);
                 cx.notify();

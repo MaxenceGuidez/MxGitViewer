@@ -13,13 +13,14 @@ use super::settings_dialog::{SettingsDialog, notice_dot};
 use super::tab_strip::{Behavior, TabStrip, move_item};
 use super::theme::*;
 use super::updates::{Product, Updates};
-use super::widgets::{button, close_button, dragged_label, icon, icon_button, menu_button, notify};
+use super::widgets::{button, close_button, dragged_label, icon, icon_button, menu_button, notify, tell_crash};
 use anyhow::Result;
 use futures::StreamExt as _;
 use futures::channel::mpsc::UnboundedReceiver;
+use futures::channel::oneshot::Receiver;
 use gpui::{
     AnyElement, App, AppContext as _, ClickEvent, Context, DismissEvent, Div, DragMoveEvent, Entity, ExternalPaths,
-    Focusable as _, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Pixels, Rgba,
+    Focusable as _, InputPreference, InteractiveElement as _, IntoElement, Keystroke, KeystrokeEvent, MouseButton, ParentElement as _, Pixels, Rgba,
     PathPromptOptions, Render, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Subscription, Svg, Task,
     Window, WindowBounds, div, prelude::FluentBuilder as _, px, rgb,
 };
@@ -28,6 +29,7 @@ use gpui_component::popover::Popover;
 use gpui_component::tooltip::Tooltip;
 use gpui_component::TitleBar;
 use mx_git_viewer::git::status::Operation;
+use mx_git_viewer::logs;
 use mx_git_viewer::settings::{ActionsPlace, Appearance, Interface, Layout, RepositorySwitcher, Settings};
 use rustc_hash::FxHashSet;
 use std::path::{Path, PathBuf};
@@ -61,6 +63,21 @@ impl Tab {
     }
 }
 
+/// Keys to write in the logs, None for what is typed.
+fn shortcut_name(event: &KeystrokeEvent) -> Option<String> {
+    const MOVES: [&str; 12] =
+        ["enter", "delete", "space", "up", "down", "left", "right", "tab", "pageup", "pagedown", "home", "end"];
+    // the right Alt key of many keyboards is Ctrl and Alt together, to type characters
+    if event.input_preference == InputPreference::CharacterInput { return None; }
+    let Keystroke { key, modifiers, .. } = &event.keystroke;
+    let is_in_text = || ["Input", "Textarea"].iter().any(|name| event.context_stack.iter().any(|context| context.contains(name)));
+    let is_shortcut: bool = modifiers.control || modifiers.alt || modifiers.platform;
+    let is_function: bool = key == "escape" || (key.starts_with('f') && key.len() > 1);
+    if !is_shortcut && !is_function && (!MOVES.contains(&key.as_str()) || is_in_text()) { return None; }
+    let held = [(modifiers.control, "ctrl+"), (modifiers.alt, "alt+"), (modifiers.shift, "shift+"), (modifiers.platform, "win+")];
+    Some(held.into_iter().filter(|(is_held, _)| *is_held).map(|(_, name)| name).chain([key.as_str()]).collect())
+}
+
 fn repository_name(path: &Path) -> SharedString {
     path.file_name().map_or_else(|| "repository".into(), |name| name.to_string_lossy().into_owned().into())
 }
@@ -81,6 +98,8 @@ pub struct Workspace {
     checkout: Motion,
     strip: TabStrip<Self>,
     save_task: Option<Task<()>>,
+    /// Last ones written in the logs.
+    noted: (Layout, Appearance),
     _subscriptions: Vec<Subscription>,
 }
 
@@ -92,6 +111,11 @@ impl Workspace {
             cx.observe(&updates[1], |_, _, cx| cx.notify()),
             cx.observe_global::<SharedLayout>(Self::keep_layout),
             // works on the page without any repository, where nothing has the focus
+            cx.intercept_keystrokes(|event, _, _| {
+                if let Some(name) = shortcut_name(event) {
+                    logs::action(format_args!("Key {name}"));
+                }
+            }),
             cx.observe_keystrokes(|_, event, window, cx| {
                 let keystroke: &gpui::Keystroke = &event.keystroke;
                 if keystroke.key == "f1" {
@@ -103,6 +127,7 @@ impl Workspace {
             }),
             cx.observe_window_activation(window, |this, window, cx| {
                 let is_active: bool = window.is_window_active();
+                logs::info(if is_active { "The window comes to the front" } else { "The window goes to the back" });
                 this.set_active_visible(window.is_visible(), cx);
                 this.set_active_focused(is_active, cx);
                 if !is_active {
@@ -123,7 +148,9 @@ impl Workspace {
             .map(Tab::new)
             .collect();
         let active: usize = settings.active.min(tabs.len().saturating_sub(1));
+        let noted: (Layout, Appearance) = (chosen_layout(cx).clone(), appearance(cx));
         let mut workspace: Self = Self {
+            noted,
             settings,
             tabs,
             active,
@@ -157,6 +184,7 @@ impl Workspace {
             while let Some(folder) = folders.next().await {
                 let updated = this.update_in(cx, |this, window, cx| {
                     window.activate_window();
+                    logs::info("Started once more, which brings this window to the front");
                     if let Some(folder) = folder {
                         this.open(&folder, window, cx);
                     }
@@ -165,6 +193,16 @@ impl Workspace {
             }
         })
         .detach();
+    }
+
+    /// Tells that the last session closed unexpectedly.
+    pub fn tell_crash(has_crashed: Receiver<bool>, window: &mut Window, cx: &mut App) {
+        window
+            .spawn(cx, async move |cx| {
+                if !has_crashed.await.unwrap_or_default() { return; }
+                let _ = cx.update(tell_crash);
+            })
+            .detach();
     }
 
     /// Saves the layout once it stops changing.
@@ -177,8 +215,22 @@ impl Workspace {
         cx.notify();
         self.save_task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(SAVE_DELAY).await;
-            let _ = this.update(cx, |this, _| this.remember_tabs());
+            let _ = this.update(cx, |this, cx| {
+                this.note_layout(cx);
+                this.remember_tabs();
+            });
         }));
+    }
+
+    fn note_layout(&mut self, cx: &App) {
+        let (layout, appearance): (Layout, Appearance) = (chosen_layout(cx).clone(), appearance(cx));
+        for change in logs::differences(&self.noted.0, &layout).into_iter().chain(logs::differences(&self.noted.1, &appearance)) {
+            logs::info(format_args!("Changed {change}"));
+        }
+        if self.noted.1.logs != appearance.logs {
+            logs::keep(appearance.logs.days());
+        }
+        self.noted = (layout, appearance);
     }
 
     fn save(&mut self, window: &Window) {
@@ -257,6 +309,7 @@ impl Workspace {
             }
         }
         if let Some(tab) = self.tabs.get(self.active) {
+            logs::info(format_args!("Repository on screen: {}", tab.path.display()));
             let own: Layout = self.settings.layout_of(&tab.path);
             if own != *chosen_layout(cx) {
                 update_layout(cx, |layout| *layout = own);
@@ -309,6 +362,7 @@ impl Workspace {
     }
 
     pub fn open(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        logs::action(format_args!("Open {}", path.display()));
         let index: usize = match self.tabs.iter().position(|tab| tab.path == path) {
             Some(index) => index,
             None => {
@@ -321,6 +375,7 @@ impl Workspace {
     }
 
     fn close(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        logs::action(format_args!("Close {}", self.tabs[index].path.display()));
         self.strip.closed([index]);
         self.tabs.remove(index);
         let active: usize = if index < self.active { self.active - 1 } else { self.active };
@@ -328,6 +383,7 @@ impl Workspace {
     }
 
     fn move_tab(&mut self, from: usize, to: usize, cx: &mut Context<Self>) {
+        logs::action(format_args!("Move the repository {from} to {to}"));
         self.active = move_item(&mut self.tabs, self.active, from, to);
         self.remember_tabs();
         cx.notify();
@@ -402,7 +458,10 @@ impl Workspace {
                     })),
             )
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(cx.listener(move |this, _, window, cx| this.activate(index, window, cx)))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                logs::action(format_args!("Tab {}", this.tabs[index].path.display()));
+                this.activate(index, window, cx);
+            }))
             .on_aux_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 if event.is_middle_click() {
                     this.close(index, window, cx);
@@ -453,6 +512,7 @@ impl Workspace {
                 .trigger(menu_button("repository", label))
                 .open(self.is_repository_menu_open)
                 .on_open_change(cx.listener(|this, is_open: &bool, _, cx| {
+                    logs::action(if *is_open { "Open the repositories" } else { "Close the repositories" });
                     this.is_repository_menu_open = *is_open;
                     cx.notify();
                 }))
@@ -508,6 +568,7 @@ impl Workspace {
                             })),
                     )
                     .on_click(cx.listener(move |this, _, window, cx| {
+                        logs::action(format_args!("Pick {}", this.tabs[index].path.display()));
                         this.is_repository_menu_open = false;
                         this.activate(index, window, cx);
                     }))
@@ -517,6 +578,7 @@ impl Workspace {
         let action = |index: usize, glyph: &str, label: &'static str, run: fn(&mut Self, &mut Window, &mut Context<Self>)| {
             row(("repository-action", index)).child(icon(glyph, px(16.), rgb(TEXT_DIM))).child(label).on_click(cx.listener(
                 move |this, _, window, cx| {
+                    logs::action(format_args!("Menu “{label}”"));
                     this.is_repository_menu_open = false;
                     run(this, window, cx);
                     cx.notify();
@@ -651,6 +713,7 @@ impl Workspace {
             .trigger(menu_button("branch", label))
             .open(picker.is_some())
             .on_open_change(cx.listener(move |this, is_open: &bool, window, cx| {
+                logs::action(if *is_open { "Open the branches" } else { "Close the branches" });
                 this.branch_picker = is_open.then(|| {
                     let picker: Entity<BranchPicker> = cx.new(|cx| BranchPicker::new(model.clone(), window, cx));
                     // the popover only knows about it once it is drawn
@@ -863,6 +926,10 @@ fn title_button<G: IntoElement>(
         .rounded(CONTROL_RADIUS)
         .text_color(rgb(color))
         .child(motion::pressing(name.into(), is_enabled, window))
+        .on_click(move |_, _, _| match is_enabled {
+            true => logs::action(format_args!("Button “{name}”")),
+            false => logs::action(format_args!("Button “{name}”, greyed out")),
+        })
         .when(is_enabled, |button| button.hover(|style| style.bg(rgb(CONTROL_HOVER))))
         .child(glyph(rgb(color)))
         .child(name)

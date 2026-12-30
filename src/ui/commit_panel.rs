@@ -10,7 +10,7 @@ use super::prompt::{self, Prompt};
 use super::theme::*;
 use super::tree::{Node, TreeRow, flat_rows, tree_rows};
 use super::widgets::{
-    DraggedLabel, Refusable as _, button, checkbox, dragged_label, drawn_button, empty_state, file_label, icon, icon_button, panel_header,
+    DraggedLabel, MenuEntry as _, button, checkbox, clicks, dragged_label, drawn_button, empty_state, file_label, icon, icon_button, panel_header,
     path_icon, path_menus, refresh_button, selected_row, separator, toggle_button, toolbar, TextButton,
 };
 use anyhow::Result;
@@ -30,6 +30,7 @@ use mx_git_viewer::git::command::{self, CommitRequest};
 use mx_git_viewer::git::diff::DiffSource;
 use mx_git_viewer::git::ignore::ignore;
 use mx_git_viewer::git::status::{ChangeKind, FileChange, Operation, split_path};
+use mx_git_viewer::logs;
 use mx_git_viewer::settings::{ConflictView, Panel, Zone};
 use rustc_hash::FxHashSet;
 use std::cmp::Ordering;
@@ -310,6 +311,7 @@ impl CommitPanel {
         let model: &RepoModel = self.model.read(cx);
         let Some(change) = model.status.changes.get(file).cloned() else { return };
         let modifiers: gpui::Modifiers = event.modifiers();
+        logs::action(format_args!("{} the changes of {}", clicks(event.click_count()), change.path));
         if modifiers.shift {
             self.select_up_to(index, cx);
         } else if modifiers.secondary(cx) {
@@ -362,6 +364,7 @@ impl CommitPanel {
     }
 
     fn click_directory(&mut self, index: usize, path: &str, event: &ClickEvent, cx: &mut Context<Self>) {
+        logs::action(format_args!("{} the changes of {path}", clicks(event.click_count())));
         let modifiers: gpui::Modifiers = event.modifiers();
         if modifiers.shift { return self.select_up_to(index, cx); }
         if modifiers.secondary(cx) {
@@ -526,11 +529,13 @@ impl CommitPanel {
             )
             .when(count > 0, |row| row.child(div().flex_none().text_color(rgb(TEXT_FAINT)).child(count_label(count))))
             .on_click(cx.listener(move |this, _, _, cx| {
+                logs::action(format_args!("Click on the changelist {key}"));
                 this.context = Some(MenuTarget::Section(list));
                 this.selected.clear();
                 this.toggle(index, &key, cx);
             }))
             .on_mouse_down(MouseButton::Right, cx.listener(move |this, _, _, cx| {
+                logs::action(format_args!("Right click on the changelist {list:?}"));
                 this.context = Some(MenuTarget::Section(list));
                 this.selected.clear();
                 cx.notify();
@@ -607,6 +612,7 @@ impl CommitPanel {
                     .child(div().flex_none().text_color(rgb(TEXT_FAINT)).child(count_label(count)))
                     .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| this.click_directory(index, &path, event, cx)))
                     .on_mouse_down(MouseButton::Right, cx.listener(move |this, _, _, cx| {
+                        logs::action(format_args!("Right click on the changes of {} files", files.len()));
                         this.context = Some(MenuTarget::Files);
                         if !files.iter().all(|file| this.selected.contains(file)) {
                             this.selected = files.iter().cloned().collect();
@@ -643,6 +649,7 @@ impl CommitPanel {
                         this.click_file(index, file, event, cx);
                     }))
                     .on_mouse_down(MouseButton::Right, cx.listener(move |this, _, _, cx| {
+                        logs::action(format_args!("Right click on the changes of {context_path}"));
                         this.context = Some(MenuTarget::Files);
                         if !this.selected.contains(&context_path) {
                             this.selected = FxHashSet::from_iter([context_path.clone()]);
@@ -902,7 +909,7 @@ fn files_menu(
     let show: PopupMenuItem = {
         let panel: Entity<CommitPanel> = panel.clone();
         let is_merged: bool = first.kind == ChangeKind::Conflicted && appearance(cx).conflicts == ConflictView::Panes;
-        PopupMenuItem::new(if is_merged { "Resolve conflicts" } else { "Show diff" }).on_click(move |_, _, cx| {
+        PopupMenuItem::new(if is_merged { "Resolve conflicts" } else { "Show diff" }).on_choose(move |_, _, cx| {
             let change: FileChange = first.clone();
             panel.update(cx, |panel, cx| panel.show_diff(change, cx));
         })
@@ -916,13 +923,13 @@ fn files_menu(
     if !conflicts.is_empty() {
         let accept = |label: &'static str, is_yours: bool| {
             let (model, conflicts): (Entity<RepoModel>, Vec<String>) = (model.clone(), conflicts.clone());
-            PopupMenuItem::new(label).on_click(move |_, _, cx| {
+            PopupMenuItem::new(label).on_choose(move |_, _, cx| {
                 model.update(cx, |model, cx| model.accept_side(conflicts.clone(), is_yours, cx));
             })
         };
         let mark: PopupMenuItem = {
             let (model, conflicts): (Entity<RepoModel>, Vec<String>) = (model.clone(), conflicts.clone());
-            PopupMenuItem::new("Mark as resolved").on_click(move |_, _, cx| {
+            PopupMenuItem::new("Mark as resolved").on_choose(move |_, _, cx| {
                 let paths: Vec<String> = conflicts.clone();
                 let job = move |workdir: &Path| command::run_on_paths(workdir, &["add", "--all"], &paths);
                 model.update(cx, |model, cx| model.execute("Resolving…", None, job, cx).detach());
@@ -938,14 +945,14 @@ fn files_menu(
     if new_files(&changes).count() == changes.len() {
         let (model, paths): (Entity<RepoModel>, Vec<String>) = (model.clone(), paths.clone());
         menu = menu
-            .item(PopupMenuItem::new("Delete").on_click(move |_, window, cx| ask_delete_files(&model, &paths, window, cx)));
+            .item(PopupMenuItem::new("Delete").on_choose(move |_, window, cx| ask_delete_files(&model, &paths, window, cx)));
     }
     menu = changes_actions(menu, panel, changes.clone(), None, window, cx);
     if conflicts.is_empty() && !is_simple(cx) {
         let model: Entity<RepoModel> = model.clone();
         menu = menu.item(
             PopupMenuItem::new("Add to .gitignore")
-                .on_click(move |_, window, cx| add_to_ignore(&model, &changes, window, cx)),
+                .on_choose(move |_, window, cx| add_to_ignore(&model, &changes, window, cx)),
         );
     }
     path_menus(menu.separator(), &model, paths, window, cx)
@@ -977,7 +984,7 @@ fn changes_actions(
     let rolling_back: Entity<CommitPanel> = panel.clone();
     let panel: Entity<CommitPanel> = panel.clone();
     let menu: PopupMenu = menu.when(has_tracked, |menu| {
-        menu.item(PopupMenuItem::new("Rollback").on_click(move |_, window, cx| {
+        menu.item(PopupMenuItem::new("Rollback").on_choose(move |_, window, cx| {
             rolling_back.update(cx, |panel, cx| panel.rollback(changes.clone(), window, cx));
         }))
     });
@@ -987,13 +994,13 @@ fn changes_actions(
             let panel: Entity<CommitPanel> = panel.clone();
             let paths: Vec<String> = paths.clone();
             let id: String = list.id.clone();
-            menu.item(PopupMenuItem::new(list.name.clone()).on_click(move |_, _, cx| {
+            menu.item(PopupMenuItem::new(list.name.clone()).on_choose(move |_, _, cx| {
                 panel.update(cx, |panel, cx| panel.move_to(&paths, &id, cx));
             }))
         });
         let panel: Entity<CommitPanel> = panel.clone();
         let paths: Vec<String> = paths.clone();
-        menu.when(!lists.is_empty(), PopupMenu::separator).item(PopupMenuItem::new("New changelist").on_click(
+        menu.when(!lists.is_empty(), PopupMenu::separator).item(PopupMenuItem::new("New changelist").on_choose(
             move |_, window, cx| {
                 let paths: Vec<String> = paths.clone();
                 panel.update(cx, |panel, cx| panel.new_changelist(paths, window, cx));
@@ -1005,7 +1012,7 @@ fn changes_actions(
 fn background_menu(menu: PopupMenu, panel: &Entity<CommitPanel>, cx: &App) -> PopupMenu {
     if is_simple(cx) { return menu; }
     let panel: Entity<CommitPanel> = panel.clone();
-    menu.item(PopupMenuItem::new("New changelist").on_click(move |_, window, cx| {
+    menu.item(PopupMenuItem::new("New changelist").on_choose(move |_, window, cx| {
         panel.update(cx, |panel, cx| panel.new_changelist(Vec::new(), window, cx));
     }))
 }
@@ -1024,7 +1031,7 @@ fn section_menu(
         let has_new: bool = new_files(&changes).next().is_some();
         let menu: PopupMenu = menu.item(
             PopupMenuItem::new("Delete new files")
-                .on_click(move |_, window, cx| ask_delete_new(&model, window, cx))
+                .on_choose(move |_, window, cx| ask_delete_new(&model, window, cx))
                 .unless((!has_new).then_some(NO_NEW_FILE)),
         );
         return changes_actions(menu, panel, changes, None, window, cx);
@@ -1033,7 +1040,7 @@ fn section_menu(
     let is_only: bool = lists.len() == 1;
     let edit = |label: &'static str, edit: Edit| {
         let model: Entity<RepoModel> = model.clone();
-        PopupMenuItem::new(label).on_click(move |_, _, cx| {
+        PopupMenuItem::new(label).on_choose(move |_, _, cx| {
             model.update(cx, |model, cx| model.edit_changelists(std::slice::from_ref(&edit), cx));
         })
     };
@@ -1041,7 +1048,7 @@ fn section_menu(
     let rename: PopupMenuItem = {
         let model: Entity<RepoModel> = model.clone();
         let list: Changelist = changelist.clone();
-        PopupMenuItem::new("Rename").on_click(move |_, window, cx| {
+        PopupMenuItem::new("Rename").on_choose(move |_, window, cx| {
             let model: Entity<RepoModel> = model.clone();
             let id: String = list.id.clone();
             let prompt: Prompt = Prompt::new("Rename changelist", "Rename").input("Name", list.name.clone());
@@ -1061,7 +1068,7 @@ fn section_menu(
             menu.item(edit("Set active changelist", Edit::Activate { id: id.clone() }))
         })
         .item(PopupMenuItem::new("Move files here")
-            .on_click(move |_, window, cx| {
+            .on_choose(move |_, window, cx| {
                 gathering.update(cx, |panel, cx| panel.gather(&gathered, window, cx));
             })
             .unless(is_all_there.then_some("Every file is already there")))

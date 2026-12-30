@@ -1,6 +1,7 @@
 use super::cache;
 use super::graph::Graph;
 use super::refs::{RefKind, Refs};
+use crate::logs::Noted as _;
 use anyhow::{Context as _, Result};
 use gix::ObjectId;
 use rustc_hash::FxHashMap;
@@ -307,7 +308,7 @@ impl LogLoader {
         publish(self.snapshot(order, &refs, true));
         if self.commits.len() > self.cached_commits {
             // a missing cache only costs time, so its failure is not an error
-            let _ = self.save_cache();
+            let _ = self.save_cache().noted("Cannot save the cache of the history");
         }
         Ok(())
     }

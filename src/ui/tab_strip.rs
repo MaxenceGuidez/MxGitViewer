@@ -7,6 +7,7 @@ use gpui::{
     prelude::FluentBuilder as _, px, rgb, rgba, size,
 };
 use gpui_component::popover::Popover;
+use mx_git_viewer::logs;
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -173,6 +174,7 @@ impl<T: 'static> TabStrip<T> {
                 .anchor(gpui::Anchor::TopRight)
                 .open(self.is_listing)
                 .on_open_change(cx.listener(move |view, is_open: &bool, _, cx| {
+                    logs::action(if *is_open { "Open the hidden tabs" } else { "Close the hidden tabs" });
                     (behavior.strip)(view).is_listing = *is_open;
                     cx.notify();
                 }))

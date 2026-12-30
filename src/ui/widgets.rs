@@ -17,6 +17,7 @@ use gpui_component::notification::Notification;
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{Disableable, IconName, WindowExt as _};
 use mx_git_viewer::git::status::{ChangeKind, FileChange, split_path};
+use mx_git_viewer::logs::{self, Kind, Noted as _};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -34,6 +35,14 @@ pub fn icon_button(id: impl Into<ElementId>, name: &str, tooltip: impl Into<Shar
     let id: ElementId = id.into();
     let drawing: LiveIcon = LiveIcon { id: id.clone(), name: name.to_owned(), size: px(15.), color, is_enabled };
     drawn_button(id, drawing, tooltip, is_enabled)
+}
+
+/// Icon button as thin as the line of text it ends.
+pub fn small_button(id: impl Into<ElementId>, name: &str, tooltip: impl Into<SharedString>) -> Stateful<Div> {
+    let id: ElementId = id.into();
+    let drawing: LiveIcon =
+        LiveIcon { id: id.clone(), name: name.to_owned(), size: px(13.), color: rgb(TEXT_DIM), is_enabled: true };
+    drawn_button(id, drawing, tooltip, true).size(px(20.)).rounded(px(3.))
 }
 
 /// Reads the files, the changes and the history again. The same button in every panel.
@@ -58,8 +67,13 @@ pub fn running_button(
 /// Button of a drawing that already moves.
 pub fn drawn_button(id: impl Into<ElementId>, drawing: impl IntoElement, tooltip: impl Into<SharedString>, is_enabled: bool) -> Stateful<Div> {
     let tooltip: SharedString = tooltip.into();
+    let name: SharedString = tooltip.clone();
     div()
         .id(id)
+        .on_click(move |_, _, _| match is_enabled {
+            true => logs::action(format_args!("Button “{name}”")),
+            false => logs::action(format_args!("Button “{name}”, greyed out")),
+        })
         .flex()
         .flex_none()
         .size(CONTROL_HEIGHT)
@@ -78,13 +92,28 @@ pub fn spinner(size: impl Into<Pixels>, color: impl Into<Hsla>) -> Svg {
     icon("loader", size, color).with_timed_transformation(TimedTransformation::rotation(TURN, Transformation::default()))
 }
 
-/// Entries that cannot always be chosen.
-pub trait Refusable {
+/// What every entry of a menu has.
+pub trait MenuEntry {
+    /// Same as `on_click`, written in the logs.
+    fn on_choose(self, run: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self;
+
     /// Greys the entry out when there is a reason, and tells it to the mouse that stays over it.
     fn unless(self, reason: Option<&'static str>) -> Self;
 }
 
-impl Refusable for PopupMenuItem {
+impl MenuEntry for PopupMenuItem {
+    fn on_choose(self, run: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        let name: SharedString = match &self {
+            Self::Item { label, .. } => label.clone(),
+            Self::ElementItem { accessibility_label, .. } => accessibility_label.clone().unwrap_or_default(),
+            _ => SharedString::default(),
+        };
+        self.on_click(move |event, window, cx| {
+            logs::action(format_args!("Menu “{name}”"));
+            run(event, window, cx);
+        })
+    }
+
     fn unless(self, reason: Option<&'static str>) -> Self {
         let Some(reason) = reason else { return self };
         let Self::Item { label, .. } = self else { return self.disabled(true) };
@@ -99,6 +128,11 @@ impl Refusable for PopupMenuItem {
         .accessibility_label(name)
         .disabled(true)
     }
+}
+
+/// How something was clicked, for the logs.
+pub fn clicks(count: usize) -> &'static str {
+    if count == 2 { "Double click on" } else { "Click on" }
 }
 
 /// Icon button that stays lit while its option is on.
@@ -142,7 +176,11 @@ impl TextButton {
     }
 
     pub fn on_click(mut self, run: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
-        self.button = self.button.on_click(run);
+        let label: SharedString = self.label.clone();
+        self.button = self.button.on_click(move |event, window, cx| {
+            logs::action(format_args!("Button “{label}”"));
+            run(event, window, cx);
+        });
         self
     }
 }
@@ -217,7 +255,9 @@ pub fn text_link(id: impl Into<ElementId>, label: impl Into<SharedString>) -> St
         .text_size(SMALL_FONT_SIZE)
         .text_color(rgb(LINK))
         .hover(|style| style.bg(rgba(0xffffff1a)))
-        .when(!label.is_empty(), |link| link.child(label))
+        .when(!label.is_empty(), |link| {
+            link.child(label.clone()).on_click(move |_, _, _| logs::action(format_args!("Link “{label}”")))
+        })
 }
 
 /// Borderless button opening a menu.
@@ -284,6 +324,7 @@ pub fn weight(bytes: u64) -> String {
 
 /// Copies a text and says so. `what` starts the sentence, "Path" for "Path copied".
 pub fn copy(text: String, what: &str, window: &mut Window, cx: &mut App) {
+    logs::action(format_args!("Copy “{what}”"));
     cx.write_to_clipboard(ClipboardItem::new_string(text));
     if let Some(asker) = Asker::last() {
         asker.answer(Cue::Done, cx);
@@ -355,15 +396,24 @@ pub fn closes_from_title_bar() -> impl IntoElement {
     .absolute()
 }
 
+/// Tells about the last session. The logs already know.
+pub fn tell_crash(window: &mut Window, cx: &mut App) {
+    show_notice("MxGitViewer closed unexpectedly".into(), "circle-x", RED, true, window, cx);
+}
+
 /// Message at the corner of the window, with a cross as large as the one of dialogs.
 pub fn notify(message: impl Into<SharedString>, is_error: bool, window: &mut Window, cx: &mut App) {
+    let message: SharedString = message.into();
+    logs::write(if is_error { Kind::Error } else { Kind::Info }, &message);
     let (glyph, color): (&'static str, u32) = if is_error { ("circle-x", RED) } else { ("info", LINK) };
-    show_notice(message.into(), glyph, color, is_error, window, cx);
+    show_notice(message, glyph, color, is_error, window, cx);
 }
 
 /// Tells why something cannot be done. Nothing went wrong, so the message leaves by itself.
 pub fn refuse(reason: impl Into<SharedString>, window: &mut Window, cx: &mut App) {
-    show_notice(reason.into(), "ban", RED, false, window, cx);
+    let reason: SharedString = reason.into();
+    logs::warning(format_args!("Refused: {reason}"));
+    show_notice(reason, "ban", RED, false, window, cx);
 }
 
 fn show_notice(message: SharedString, glyph: &'static str, color: u32, is_kept: bool, window: &mut Window, cx: &mut App) {
@@ -532,18 +582,18 @@ pub fn path_menus(
     let properties: Option<PopupMenuItem> = (paths.len() == 1).then(|| {
         let (model, path): (Entity<RepoModel>, String) = (model.clone(), paths[0].clone());
         PopupMenuItem::new("Properties")
-            .on_click(move |_, window, cx| PropertiesDialog::open(&model, &path, window, cx))
+            .on_choose(move |_, window, cx| PropertiesDialog::open(&model, &path, window, cx))
             .unless((!first.exists()).then_some(NOT_ON_DISK))
     });
     menu.submenu("Open in…", window, cx, move |menu, _, _| {
         let (shown, entered): (PathBuf, PathBuf) = (first.clone(), first.clone());
-        menu.item(PopupMenuItem::new("Explorer").on_click(move |_, _, _| open_in_explorer(&shown)))
-            .item(PopupMenuItem::new("Terminal").on_click(move |_, _, _| open_in_terminal(&entered)))
+        menu.item(PopupMenuItem::new("Explorer").on_choose(move |_, _, _| open_in_explorer(&shown)))
+            .item(PopupMenuItem::new("Terminal").on_choose(move |_, _, _| open_in_terminal(&entered)))
     })
     .submenu("Copy…", window, cx, move |menu, _, _| {
         let entry = |label: &'static str, text: &String| {
             let text: String = text.clone();
-            PopupMenuItem::new(label).on_click(move |_, window, cx| copy(text.clone(), label, window, cx))
+            PopupMenuItem::new(label).on_choose(move |_, window, cx| copy(text.clone(), label, window, cx))
         };
         menu.item(entry("Name", &names))
             .item(entry("Absolute path", &absolutes))
@@ -573,10 +623,17 @@ fn open_in_terminal(path: &Path) {
     }
 }
 
-fn open_in_explorer(path: &Path) {
+/// Shows what is in a folder, where the other one shows the folder itself.
+pub fn open_folder(path: &Path) {
+    let explorer: &str = if cfg!(windows) { "explorer.exe" } else { "open" };
+    let _ = std::process::Command::new(explorer).arg(path).spawn().noted("Cannot open the folder");
+}
+
+/// Shows a file or a folder, selected in the one that has it.
+pub fn open_in_explorer(path: &Path) {
     #[cfg(windows)]
     {
-        let _ = std::process::Command::new("explorer.exe").arg("/select,").arg(path).spawn();
+        let _ = std::process::Command::new("explorer.exe").arg("/select,").arg(path).spawn().noted("Cannot open the Explorer");
     }
     #[cfg(not(windows))]
     {

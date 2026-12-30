@@ -4,6 +4,7 @@
 //! deletes a request once the state shows it, and holds `lock` as long as it answers.
 
 use super::{Changelist, Edit, write_atomically};
+use crate::logs::Noted as _;
 use anyhow::{Context as _, Result};
 use serde::{Deserialize, Serialize};
 use std::fs::{File, TryLockError};
@@ -91,8 +92,8 @@ impl Link {
         if !self.is_open() { return None; }
         // before the state: a request that is gone by then is part of it
         let waiting: Vec<(String, Request)> = self.waiting();
-        let json: Vec<u8> = std::fs::read(self.directory.join("state.json")).ok()?;
-        let state: State = serde_json::from_slice(&json).ok()?;
+        let json: Vec<u8> = std::fs::read(self.directory.join("state.json")).noted("Cannot read the state of the IDE").ok()?;
+        let state: State = serde_json::from_slice(&json).noted("Cannot understand the state of the IDE").ok()?;
         if state.version != VERSION || state.lists.is_empty() { return None; }
         let (waiting, requests): (Vec<String>, Vec<Request>) = waiting.into_iter().unzip();
         let edits: Vec<Edit> = requests.into_iter().flat_map(|request| request.edits).collect();

@@ -4,7 +4,7 @@
 use super::model::RepoModel;
 use super::theme::*;
 use super::time;
-use super::widgets::copy;
+use super::widgets::{MenuEntry as _, copy};
 use anyhow::Result;
 use futures::StreamExt as _;
 use futures::channel::mpsc;
@@ -19,6 +19,7 @@ use gpui_component::menu::{ContextMenuExt as _, PopupMenuItem};
 use mx_git_viewer::git::ObjectId;
 use mx_git_viewer::git::blame::{self, Blame, Findings, Origin, Target};
 use mx_git_viewer::git::line_changes::{LineChange, line_before};
+use mx_git_viewer::logs;
 use rustc_hash::FxHashMap;
 use std::ops::Range;
 use std::path::PathBuf;
@@ -242,6 +243,7 @@ impl BlameColumn {
     fn show_commit(&mut self, cx: &mut Context<Self>) {
         self.close_card();
         let Some(id) = self.hovered.and_then(|rank| self.blame.origin(rank)).map(|origin| origin.id) else { return };
+        logs::action(format_args!("Click on commit {id} in the blame"));
         self.model.update(cx, |model, cx| model.reveal_past_filters(id, cx));
     }
 
@@ -361,13 +363,13 @@ impl Render for BlameColumn {
                 let model: Entity<RepoModel> = column.read(cx).model.clone();
                 menu.when_some(origin, |menu, origin| {
                     let id: ObjectId = origin.id;
-                    menu.item(PopupMenuItem::new("Show commit").on_click(move |_, _, cx| {
+                    menu.item(PopupMenuItem::new("Show commit").on_choose(move |_, _, cx| {
                         model.update(cx, |model, cx| model.reveal_past_filters(id, cx));
                     }))
-                    .item(PopupMenuItem::new("Copy full hash").on_click(move |_, window, cx| copy(id.to_string(), "Full hash", window, cx)))
+                    .item(PopupMenuItem::new("Copy full hash").on_choose(move |_, window, cx| copy(id.to_string(), "Full hash", window, cx)))
                     .separator()
                 })
-                .item(PopupMenuItem::new("Hide blame").on_click(move |_, _, cx| {
+                .item(PopupMenuItem::new("Hide blame").on_choose(move |_, _, cx| {
                     closed.update(cx, |_, cx| cx.emit(BlameEvent::Closed));
                 }))
             })
