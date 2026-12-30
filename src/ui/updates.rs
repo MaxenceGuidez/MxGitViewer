@@ -1,6 +1,6 @@
 use super::motion::{Glide, Motion};
 use super::theme::*;
-use super::widgets::{button, empty_state, icon, running_button};
+use super::widgets::{TextButton, button, empty_state, icon, running_button};
 use anyhow::{Context as _, Result};
 use gpui::{
     AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement as _, Render, ScrollHandle,
@@ -151,6 +151,49 @@ impl Updates {
         self.available().map(|_| format!("a new version of {} is available", self.product.name()))
     }
 
+    /// Whether it was looked for and not found.
+    pub fn is_missing(&self) -> bool {
+        self.has_checked && self.installed.is_none()
+    }
+
+    pub fn installed(&self) -> Option<Version> {
+        self.installed
+    }
+
+    /// How the installation goes, or why it does not.
+    pub fn message(&self) -> Option<SharedString> {
+        self.message.clone().or_else(|| self.error.clone())
+    }
+
+    /// Button that installs the latest version, once it is known.
+    pub fn render_install(&self, label: &'static str, window: &Window, cx: &mut Context<Self>) -> Option<TextButton> {
+        let release: &Release = self.releases.first()?;
+        let (version, installer): (Version, Installer) = (release.version, release.installer.clone()?);
+        let label: String = match self.download {
+            Some((_, received)) => format!("Downloading, {} MB…", received / 1_000_000),
+            None => format!("{label} ({} MB)", installer.size / 1_000_000),
+        };
+        let filled: Option<f32> = self.download.map(|_| self.filled(window, cx));
+        let is_busy: bool = self.download.is_some() || self.is_installing;
+        Some(button("install-latest", label).filled(filled).disabled(is_busy).on_click(cx.listener(move |this, _, _, cx| {
+            this.install(version, installer.clone(), cx);
+        })))
+    }
+
+    /// Part of the download that is done, as the button shows it.
+    fn filled(&self, window: &Window, cx: &Context<Self>) -> f32 {
+        // the size on the disk is read a few times a second only
+        let size: Option<u64> = self
+            .download
+            .and_then(|(version, _)| self.releases.iter().find(|release| release.version == version))
+            .and_then(|release| release.installer.as_ref().map(|installer| installer.size));
+        let received: f32 = match (self.download, size) {
+            (Some((_, received)), Some(size)) => received as f32 / size.max(1) as f32,
+            _ => 0.,
+        };
+        self.filled.toward(received, window, cx)
+    }
+
     /// Starts over from the latest version.
     pub fn reopen(&mut self, cx: &mut Context<Self>) {
         self.message = None;
@@ -299,16 +342,7 @@ impl Updates {
             }
             (None, None) => String::new(),
         };
-        // the size on the disk is read a few times a second only
-        let size: Option<u64> = self
-            .download
-            .and_then(|(version, _)| self.releases.iter().find(|release| release.version == version))
-            .and_then(|release| release.installer.as_ref().map(|installer| installer.size));
-        let received: f32 = match (self.download, size) {
-            (Some((_, received)), Some(size)) => received as f32 / size.max(1) as f32,
-            _ => 0.,
-        };
-        let filled: f32 = self.filled.toward(received, window, cx);
+        let filled: f32 = self.filled(window, cx);
         let view: WeakEntity<Self> = cx.weak_entity();
         let is_disabled: bool = self.download.is_some() || self.is_installing || target.is_none() || is_installed;
         div()

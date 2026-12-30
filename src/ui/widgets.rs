@@ -16,13 +16,19 @@ use gpui_component::menu::{PopupMenu, PopupMenuItem};
 use gpui_component::notification::Notification;
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{Disableable, IconName, WindowExt as _};
+use mx_git_viewer::git::explain::Problem;
 use mx_git_viewer::git::status::{ChangeKind, FileChange, split_path};
 use mx_git_viewer::logs::{self, Kind, Noted as _};
+use std::cell::Cell;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 /// Why nothing can be done with a file.
 pub const NOT_ON_DISK: &str = "It is not on the disk anymore";
+
+/// Files that a message names.
+const MAX_FILES: usize = 5;
 
 const FADE: Duration = Duration::from_millis(220);
 
@@ -409,6 +415,89 @@ pub fn notify(message: impl Into<SharedString>, is_error: bool, window: &mut Win
     show_notice(message, glyph, color, is_error, window, cx);
 }
 
+/// What a button does, for the ones that are drawn again and again.
+pub type Action = Rc<dyn Fn(&mut Window, &mut App)>;
+
+/// Tells what went wrong in plain words, with the way out of it. The answer of Git stays one click away.
+pub fn explain(
+    problem: &Problem,
+    error: &SharedString,
+    remedy: Option<(&'static str, Action)>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    logs::error(format_args!("{}\n{error}", problem.title()));
+    let (title, advice): (&'static str, &'static str) = (problem.title(), problem.advice());
+    let files: Vec<String> = problem.files().iter().take(MAX_FILES).cloned().collect();
+    let hidden: usize = problem.files().len() - files.len();
+    let (error, is_open): (SharedString, Rc<Cell<bool>>) = (error.clone(), Rc::default());
+    let content = move |cx: &mut Context<Notification>| {
+        let toggled: Rc<Cell<bool>> = is_open.clone();
+        let details = text_link("details", if is_open.get() { "Hide details" } else { "Details" })
+            .on_click(cx.listener(move |_, _, _, cx| {
+                toggled.set(!toggled.get());
+                cx.notify();
+            }));
+        let action = remedy.clone().map(|(label, run)| {
+            button("remedy", label).primary().on_click(cx.listener(move |notice: &mut Notification, _, window, cx| {
+                notice.dismiss(window, cx);
+                let run: Action = run.clone();
+                window.defer(cx, move |window, cx| run(window, cx));
+            }))
+        });
+        let list: Div = div()
+            .flex()
+            .flex_col()
+            .font_family(MONO_FONT)
+            .text_size(SMALL_FONT_SIZE)
+            .children(files.iter().map(|file| div().truncate().child(file.clone())))
+            .when(hidden > 0, |list| list.child(format!("and {hidden} more")));
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(title))
+            .child(div().text_color(rgb(TEXT_DIM)).child(advice))
+            .when(!files.is_empty(), |notice| notice.child(list))
+            .when(is_open.get(), |notice| {
+                notice.child(
+                    div()
+                        .id("answer")
+                        .max_h(px(180.))
+                        .overflow_y_scroll()
+                        .p(px(8.))
+                        .rounded(CONTROL_RADIUS)
+                        .bg(rgb(ISLAND))
+                        .font_family(MONO_FONT)
+                        .text_size(SMALL_FONT_SIZE)
+                        .line_height(px(17.))
+                        .child(selectable("answer-text", error.clone())),
+                )
+            })
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    // the text of the link is in line with the ones above
+                    .when(action.is_none(), |actions| actions.ml(px(-4.)))
+                    .children(action)
+                    .child(details),
+            )
+            .into_any_element()
+    };
+    // only the last problem matters
+    let notice: Notification = notice(content, "circle-x", RED, true).id::<Explained>();
+    window.push_notification(notice, cx);
+}
+
+struct Explained;
+
+/// Takes away the last problem, once something worked.
+pub fn forget_problem(window: &mut Window, cx: &mut App) {
+    window.remove_notification::<Explained>(cx);
+}
+
 /// Tells why something cannot be done. Nothing went wrong, so the message leaves by itself.
 pub fn refuse(reason: impl Into<SharedString>, window: &mut Window, cx: &mut App) {
     let reason: SharedString = reason.into();
@@ -417,8 +506,18 @@ pub fn refuse(reason: impl Into<SharedString>, window: &mut Window, cx: &mut App
 }
 
 fn show_notice(message: SharedString, glyph: &'static str, color: u32, is_kept: bool, window: &mut Window, cx: &mut App) {
+    let notice: Notification = notice(move |_| message.clone().into_any_element(), glyph, color, is_kept);
+    window.push_notification(notice, cx);
+}
+
+fn notice(
+    content: impl Fn(&mut Context<Notification>) -> AnyElement + 'static,
+    glyph: &'static str,
+    color: u32,
+    is_kept: bool,
+) -> Notification {
     // drawn as a whole here, so that a middle click closes it from anywhere
-    let notification: Notification = Notification::new()
+    Notification::new()
         .closable(false)
         .autohide(!is_kept)
         .p(px(0.))
@@ -436,7 +535,7 @@ fn show_notice(message: SharedString, glyph: &'static str, color: u32, is_kept: 
                     }
                 }))
                 .child(div().py(px(8.)).child(icon(glyph, px(16.), rgb(color))))
-                .child(div().flex_1().min_w_0().py(px(6.)).line_height(px(20.)).child(message.clone()))
+                .child(div().flex_1().min_w_0().py(px(6.)).line_height(px(20.)).child(content(cx)))
                 .child(
                     Button::new("close-notice")
                         .icon(IconName::Close)
@@ -445,8 +544,7 @@ fn show_notice(message: SharedString, glyph: &'static str, color: u32, is_kept: 
                         .on_click(cx.listener(|notice, _, window, cx| notice.dismiss(window, cx))),
                 )
                 .into_any_element()
-        });
-    window.push_notification(notification, cx);
+        })
 }
 
 /// Small cross at the end of a tab.

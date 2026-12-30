@@ -24,6 +24,9 @@ Speed is the main feature: judge every change by its cost at startup, on refresh
   - `contents.rs`: where each version of a file is, and its bytes, for what is not text; `export` writes one for another
     application
   - `files.rs`: directories and ignored paths of the working tree
+  - `trust.rs`: finds what a repository would start by itself, before anything of Git runs in it
+  - `identity.rs`: name and e-mail that Git writes in the commits
+  - `explain.rs`: `Problem` recognizes what Git answers when it fails, with plain words and a `Remedy`
   - `ignore.rs`: adds paths to `.gitignore`, and stops following the ones that are versioned
   - `merge.rs`: a file in conflict, with the place and the answer of each conflict in the result, and the text that goes
     on the disk
@@ -78,6 +81,8 @@ Speed is the main feature: judge every change by its cost at startup, on refresh
   - `help_dialog.rs`: words of Git, icons, colors and shortcuts. Every new one goes there too. `paged_dialog.rs`
     is the frame that it shares with the settings
   - `logs_page.rs`: page of the help with the logs, which follows the file while it is open
+  - `welcome_dialog.rs`: only question of the very first start
+  - `identity_dialog.rs` and `git_dialog.rs`: ask for a name and an e-mail, and offer to install Git, when they are missing
   - `file_picker.rs`: dialog to select files, for anything that needs some; `tree.rs` gives rows to every tree
   - `operation.rs`: merge, rebase and the like that are in progress, shown in the title bar and in the changes, with the
     ways out of them
@@ -197,6 +202,22 @@ What they all follow:
 - A session leaves a mark, `<process>.running`, locked while it lives. One that is left without its lock is a crash: the
   next start says so. Every way out of the application calls `logs::end`, or it looks like a crash
 - The watcher of a repository ignores the folder of the logs: opening it would never stop otherwise
+
+## First steps and errors
+
+- `trust::threats` reads the settings and the hooks of a repository with `gix`, which runs nothing, before the first
+  command of Git. Only a repository with some of them is asked about, once: never ask for the others. Settings of the user
+  are not looked at, only the ones of the repository. A new setting of Git that starts a program goes to its list
+- Repositories cloned here, and the ones opened before 0.24, are trusted
+- An error of Git goes through `RepoModel::fail`, never `notice`: what `Problem::of` recognizes is told in plain words,
+  with a button that does what comes next, and the answer of Git behind "Details". Teach it the new ones with the real
+  text of Git, in its test
+- A missing name or e-mail and a missing Git open their dialog in place of an error. The commit goes on by itself once
+  its author is known
+- Git is looked for at every start, and offered as long as it is missing. The dot of the settings stays meanwhile
+- What a rollback or a hard reset writes over goes to the recycle bin first, with `commit_panel::keep_copies`. When it
+  cannot, nothing is rolled back
+- One question at a time: the welcome comes first, Git after it. The expert interface is never offered there
 
 ## Rewriting commits
 

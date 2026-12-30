@@ -20,6 +20,8 @@ use mx_git_viewer::git::rewrite::{self, Backup, Backups, Outcome};
 use mx_git_viewer::git::status::{self, ChangeKind, FileChange, Operation, Status, split_path};
 use mx_git_viewer::git::tags::{self, Annotation};
 use mx_git_viewer::git::touched::{self, Touched};
+use mx_git_viewer::git::explain::Problem;
+use mx_git_viewer::git::trust::{self, Threat, Untrusted};
 use mx_git_viewer::git::command::{self, Side};
 use mx_git_viewer::git::{ObjectId, init};
 use mx_git_viewer::logs;
@@ -130,6 +132,8 @@ pub enum ModelEvent {
     /// Something started or stopped loading.
     Activity,
     Notice { message: SharedString, is_error: bool },
+    /// Something went wrong in a way that is known. `is_asked` when the user started it.
+    Failed { problem: Problem, error: SharedString, is_asked: bool },
     /// The folder became a repository, or is not one anymore.
     RepositoryChanged,
     /// The user wants to push, and there is no server.
@@ -340,6 +344,11 @@ impl Opened {
             None => path.canonicalize()?,
         };
         let workdir: PathBuf = without_verbatim_prefix(workdir);
+        // before the first command: the changes are enough to start some
+        if let Some(git) = git.as_ref().filter(|_| !trust::is_trusted(&workdir)) {
+            let threats: Vec<Threat> = trust::threats(git);
+            if !threats.is_empty() { return Err(Untrusted { workdir, threats }.into()); }
+        }
         let common_dir: Option<PathBuf> = git.as_ref().map(|git| git.common_dir().to_owned());
         let repository: Option<Repository> = git.map(|git| Repository::open(git, &workdir)).transpose()?;
         let changelists: Changelists = match &repository {
@@ -677,7 +686,7 @@ impl RepoModel {
                 cx.emit(ModelEvent::Activity);
                 // the status tells when there is no repository anymore
                 if let Err(error) = result && has_head_file(&git_dir) {
-                    this.notice(format!("{error:#}"), true, cx);
+                    this.fail(&error, false, cx);
                 }
                 if this.dirty.log {
                     this.flush(cx);
@@ -779,7 +788,7 @@ impl RepoModel {
             let result: Result<Filtered> = search.await;
             let _ = this.update(cx, |this, cx| {
                 let (rows, history) = result.unwrap_or_else(|error| {
-                    this.notice(format!("{error:#}"), true, cx);
+                    this.fail(&error, false, cx);
                     (Vec::new(), Some(Arc::default()))
                 });
                 this.path_history = history;
@@ -872,7 +881,7 @@ impl RepoModel {
         cx.emit(ModelEvent::Activity);
         match details {
             Ok(details) => self.details = Some(Arc::new(details)),
-            Err(error) => self.notice(format!("{error:#}"), true, cx),
+            Err(error) => self.fail(&error, false, cx),
         }
         cx.emit(ModelEvent::DetailsChanged);
         cx.notify();
@@ -976,7 +985,7 @@ impl RepoModel {
                     }
                     Err(error) => {
                         this.status_read_at = None;
-                        this.notice(format!("{error:#}"), true, cx);
+                        this.fail(&error, false, cx);
                     }
                 }
                 cx.emit(ModelEvent::StatusChanged);
@@ -1000,7 +1009,7 @@ impl RepoModel {
                         this.sort_changes();
                         this.follow_ide(cx);
                     }
-                    Err(error) => this.notice(format!("{error:#}"), true, cx),
+                    Err(error) => this.fail(&error, false, cx),
                 }
                 cx.emit(ModelEvent::StatusChanged);
                 cx.notify();
@@ -1150,7 +1159,7 @@ impl RepoModel {
                     }
                     Err(error) => {
                         this.unsent.clear();
-                        this.notice(format!("{error:#}"), true, cx);
+                        this.fail(&error, false, cx);
                     }
                 }
             });
@@ -1267,10 +1276,18 @@ impl RepoModel {
                     );
                 }
             }
-            Err(error) => self.notice(format!("{error:#}"), true, cx),
+            Err(error) => self.fail(&error, false, cx),
         }
         cx.emit(ModelEvent::StatusChanged);
         cx.notify();
+    }
+
+    fn fail(&mut self, error: &anyhow::Error, is_asked: bool, cx: &mut Context<Self>) {
+        let error: SharedString = format!("{error:#}").into();
+        match Problem::of(&error) {
+            Some(problem) => cx.emit(ModelEvent::Failed { problem, error, is_asked }),
+            None => self.notice(error, true, cx),
+        }
     }
 
     pub fn notice(&mut self, message: impl Into<SharedString>, is_error: bool, cx: &mut Context<Self>) {
@@ -1321,7 +1338,7 @@ impl RepoModel {
                 this.busy = None;
                 cx.emit(ModelEvent::Activity);
                 match (result, success) {
-                    (Err(error), _) => this.notice(format!("{error:#}"), true, cx),
+                    (Err(error), _) => this.fail(&error, true, cx),
                     (Ok(()), Some(success)) => this.notice(success, false, cx),
                     (Ok(()), None) => {}
                 }
@@ -1356,7 +1373,7 @@ impl RepoModel {
                 cx.emit(ModelEvent::Activity);
                 match result {
                     Ok(value) => done(value, cx),
-                    Err(error) => this.notice(format!("{error:#}"), true, cx),
+                    Err(error) => this.fail(&error, false, cx),
                 }
                 this.load_status(cx);
             });

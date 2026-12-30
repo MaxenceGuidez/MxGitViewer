@@ -1,4 +1,5 @@
 use super::help_dialog::HelpDialog;
+use super::identity_dialog::IdentityDialog;
 use super::layout::{SharedLayout, appearance, update_appearance, update_layout};
 use super::{motion, paged_dialog};
 use super::theme::*;
@@ -6,13 +7,14 @@ use super::prompt::{self, Prompt};
 use super::updates::Updates;
 use super::widgets::{TextButton, button, empty_state, icon, open_folder, weight};
 use gpui::{
-    AnyElement, App, AppContext as _, Context, Div, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Render, ScrollHandle, Stateful,
+    AnyElement, App, AppContext as _, Context, Div, Entity, Global, InteractiveElement as _, IntoElement, ParentElement as _, Render, ScrollHandle, Stateful,
     StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div, prelude::FluentBuilder as _, px, relative, rgb,
 };
 use gpui_component::WindowExt as _;
 use gpui_component::button::ButtonVariants as _;
 use gpui_component::input::InputState;
 use gpui_component::scroll::Scrollbar;
+use mx_git_viewer::git::identity::Identity;
 use mx_git_viewer::logs;
 use mx_git_viewer::settings::{ActionsPlace, Animations, Appearance, ConflictView, Interface, Layout, LogsLife, RepositorySwitcher};
 use std::path::{Path, PathBuf};
@@ -61,7 +63,7 @@ impl Page {
     fn keywords(self) -> &'static str {
         match self {
             Self::Appearance => "appearance design interface simple simplified complete mode layout repositories repository tabs menu dropdown git actions center right panels size shared same own conflicts merge three panes markers animations motion on off",
-            Self::Git => "git version update release installer download",
+            Self::Git => "git version update release installer download name e-mail email author identity commits signed user",
             Self::Application => "mxgitviewer application version update release installer download new",
             Self::Logs => "logs log files keep days week month year errors crashes debug folder size",
             Self::Reset => "reset restore default clear erase delete all data cache settings",
@@ -72,6 +74,11 @@ impl Page {
         query.to_lowercase().split_whitespace().all(|word| self.keywords().contains(word))
     }
 }
+
+/// Set each time the user gives another name or e-mail.
+struct IdentityChanged;
+
+impl Global for IdentityChanged {}
 
 type Erase = dyn Fn(&mut Window, &mut App);
 
@@ -86,6 +93,8 @@ pub struct SettingsDialog {
     on_erase: Rc<Erase>,
     /// Bytes that the logs take, once they are counted.
     logs_weight: Option<u64>,
+    /// Who the commits are made by, once it is read.
+    identity: Option<Identity>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -106,6 +115,7 @@ impl SettingsDialog {
                 cx.observe(&git, |_, _, cx| cx.notify()),
                 cx.observe(&application, |_, _, cx| cx.notify()),
                 cx.observe_global::<SharedLayout>(|_, cx| cx.notify()),
+                cx.observe_global::<IdentityChanged>(|this: &mut Self, cx| this.read_identity(cx)),
             ];
             // a notice leads to its page
             let page: Page = match () {
@@ -113,7 +123,7 @@ impl SettingsDialog {
                 () if application.read(cx).notice().is_some() => Page::Application,
                 () => Page::Appearance,
             };
-            Self {
+            let dialog: Self = Self {
                 search,
                 page,
                 git,
@@ -121,8 +131,11 @@ impl SettingsDialog {
                 scroll: ScrollHandle::new(),
                 on_erase: Rc::new(on_erase),
                 logs_weight: None,
+                identity: None,
                 _subscriptions: subscriptions,
-            }
+            };
+            dialog.read_identity(cx);
+            dialog
         });
         paged_dialog::open("Settings", dialog, window, cx);
     }
@@ -147,6 +160,46 @@ impl SettingsDialog {
             self.weigh_logs(cx);
         }
         cx.notify();
+    }
+
+    fn read_identity(&self, cx: &mut Context<Self>) {
+        let identity: Task<Identity> = cx.background_executor().spawn(async { Identity::read() });
+        cx.spawn(async move |this, cx| {
+            let identity: Identity = identity.await;
+            let _ = this.update(cx, |this, cx| {
+                this.identity = Some(identity);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn render_git(&self) -> AnyElement {
+        let identity: String = match &self.identity {
+            None => String::new(),
+            Some(identity) if identity.is_known() => format!("{} <{}>", identity.name, identity.email),
+            Some(_) => "Nobody yet".to_owned(),
+        };
+        div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .gap(px(14.))
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(icon("user", px(15.), rgb(TEXT_DIM)))
+                    .child(div().flex_none().child("Author of your commits"))
+                    .child(div().flex_1().min_w_0().truncate().text_color(rgb(TEXT_DIM)).child(identity))
+                    .child(button("change-identity", "Change").outline().on_click(|_, window, cx| {
+                        IdentityDialog::open("Save", window, cx, |_, cx| cx.set_global(IdentityChanged));
+                    })),
+            )
+            .child(div().flex_1().min_h_0().child(self.git.clone()))
+            .into_any_element()
     }
 
     fn weigh_logs(&self, cx: &mut Context<Self>) {
@@ -425,7 +478,7 @@ fn markers_miniature() -> Div {
         ])
 }
 
-fn hint(text: &'static str) -> Div {
+pub fn hint(text: &'static str) -> Div {
     div().text_size(SMALL_FONT_SIZE).text_color(rgb(TEXT_DIM)).child(text)
 }
 
@@ -435,7 +488,7 @@ fn preview(bar: Div) -> Div {
 }
 
 /// Option of a setting, shown as a card with its preview.
-fn choice(label: &'static str, is_on: bool, pick: fn(&mut App)) -> Stateful<Div> {
+pub fn choice(label: &'static str, is_on: bool, pick: impl Fn(&mut App) + 'static) -> Stateful<Div> {
     div()
         .id(label)
         .flex()
@@ -481,7 +534,7 @@ impl Render for SettingsDialog {
         let content: AnyElement = match self.page {
             _ if found.is_empty() => empty_state("Nothing found").into_any_element(),
             Page::Appearance => render_appearance(&self.scroll, cx),
-            Page::Git => self.git.clone().into_any_element(),
+            Page::Git => self.render_git(),
             Page::Application => self.application.clone().into_any_element(),
             Page::Logs => self.render_logs(cx),
             Page::Reset => self.render_reset(),

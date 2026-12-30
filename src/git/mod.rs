@@ -5,8 +5,10 @@ pub mod command;
 pub mod contents;
 pub mod details;
 pub mod diff;
+pub mod explain;
 pub mod files;
 pub mod graph;
+pub mod identity;
 pub mod ignore;
 pub mod init;
 pub mod line_changes;
@@ -19,6 +21,7 @@ pub mod rewrite;
 pub mod status;
 pub mod tags;
 pub mod touched;
+pub mod trust;
 
 pub use gix::ObjectId;
 

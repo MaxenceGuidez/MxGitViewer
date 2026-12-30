@@ -280,6 +280,10 @@ pub struct Settings {
     /// The one of every repository, unless they have their own.
     pub layout: Layout,
     pub layouts: BTreeMap<PathBuf, Layout>,
+    /// Repositories allowed to start programs.
+    pub trusted: Vec<PathBuf>,
+    /// The first question was answered.
+    pub is_welcomed: bool,
 }
 
 impl Settings {
@@ -317,6 +321,14 @@ impl Settings {
         if json.get("appearance").is_none() && let Some(layout) = json.get("layout").cloned() {
             // where it was in the previous versions
             json["appearance"] = layout;
+        }
+        if json.get("trusted").is_none() && let Some(known) = json.get("known").or_else(|| json.get("recent")).cloned() {
+            // they were all opened before anything was asked
+            json["trusted"] = known;
+        }
+        if json.get("is_welcomed").is_none() {
+            // these settings are older than the question
+            json["is_welcomed"] = true.into();
         }
         let settings: Self = serde_json::from_value(json)?;
         let layouts: BTreeMap<PathBuf, Layout> =
@@ -377,6 +389,13 @@ impl Settings {
         Ok(())
     }
 
+    pub fn trust(&mut self, path: &Path) {
+        if !self.trusted.iter().any(|trusted| trusted == path) {
+            self.trusted.push(path.to_owned());
+        }
+        crate::git::trust::trust([path.to_owned()]);
+    }
+
     pub fn remember(&mut self, path: &Path) {
         self.known.retain(|known| known != path);
         self.known.insert(0, path.to_owned());
@@ -428,7 +447,8 @@ mod tests {
     fn settings_of_the_previous_version_are_still_read() -> Result<()> {
         let json: &str = r#"{"recent":["a"],"layout":{"order":["Viewer"],"open":["Viewer"],"files_width":1.0}}"#;
         let settings: Settings = Settings::parse(json.as_bytes())?;
-        assert_eq!((settings.known.len(), settings.layout), (1, Layout::default()));
+        assert_eq!((settings.known.len(), settings.trusted.len(), settings.layout), (1, 1, Layout::default()));
+        assert!(settings.is_welcomed && !Settings::default().is_welcomed);
         let json: &str = r#"{"layout":{"repository_switcher":"Menu","actions_place":"Right","left_width":300.0}}"#;
         let settings: Settings = Settings::parse(json.as_bytes())?;
         assert_eq!(settings.appearance.repository_switcher, RepositorySwitcher::Menu);

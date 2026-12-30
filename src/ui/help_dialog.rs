@@ -214,7 +214,7 @@ const GIT: &[Section] = &[
             topic(
                 Sample::Command("git restore"),
                 "Rollback",
-                "Brings files back to the last commit. Your changes to them are lost. JetBrains gave it this name",
+                "Brings files back to the last commit. Your versions go to the recycle bin. JetBrains gave it this name",
             ),
             topic(
                 Sample::Command("git revert"),

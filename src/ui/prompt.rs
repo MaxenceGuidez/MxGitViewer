@@ -1,15 +1,17 @@
 use super::layout::is_expert;
 use super::theme::*;
-use super::widgets::{TextButton, button, closes_from_title_bar, field, notify};
+use super::widgets::{TextButton, button, closes_from_title_bar, field, icon, notify, open_folder, text_link};
 use gpui::{
     AnyElement, App, AppContext as _, Div, Entity, FocusHandle, InteractiveElement as _, IntoElement as _, ParentElement as _,
-    SharedString, Styled as _, Window, div, prelude::FluentBuilder as _, px, rgb,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px, rgb,
 };
 use gpui_component::button::ButtonVariants as _;
 use gpui_component::WindowExt as _;
 use gpui_component::input::{InputState, Textarea, TextareaState};
+use gpui_component::tooltip::Tooltip;
 use mx_git_viewer::logs;
 use std::ops::Range;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 type Answer = dyn Fn(String, &mut Window, &mut App);
@@ -25,8 +27,12 @@ pub struct Prompt {
     input: Option<(SharedString, String)>,
     /// The answer can have several lines.
     is_text: bool,
+    /// The one that the question is about, which opens to look at it.
+    folder: Option<PathBuf>,
     /// Short hash and subject of the commits that the question is about, with how many others there are.
     commits: (Vec<(String, String)>, usize),
+    /// The subjects take as many lines as they need.
+    is_whole: bool,
     cancel: SharedString,
     alternative: Option<(SharedString, Rc<Answer>)>,
     is_danger: bool,
@@ -46,7 +52,9 @@ impl Prompt {
             message: None,
             input: None,
             is_text: false,
+            folder: None,
             commits: (Vec::new(), 0),
+            is_whole: false,
             cancel: "Cancel".into(),
             alternative: None,
             is_danger: false,
@@ -74,9 +82,20 @@ impl Prompt {
         self.input(placeholder, value)
     }
 
+    pub fn folder(mut self, folder: PathBuf) -> Self {
+        self.folder = Some(folder);
+        self
+    }
+
     pub fn commits(mut self, commits: Vec<(String, String)>, hidden: usize) -> Self {
         self.commits = (commits, hidden);
         self
+    }
+
+    /// Same frame, for programs: what they run must be read whole.
+    pub fn programs(mut self, programs: Vec<(String, String)>, hidden: usize) -> Self {
+        self.is_whole = true;
+        self.commits(programs, hidden)
     }
 
     pub fn cancel(mut self, label: impl Into<SharedString>) -> Self {
@@ -192,7 +211,8 @@ pub fn open(prompt: Prompt, window: &mut Window, cx: &mut App, on_confirm: impl 
                         let color: u32 = if is_expert(cx) { EXPERT } else { YELLOW };
                         body.child(div().text_color(rgb(color)).child(warning))
                     })
-                    .when(!prompt.commits.0.is_empty(), |body| body.child(commit_list(&prompt.commits)))
+                    .children(prompt.folder.as_deref().map(folder_link))
+                    .when(!prompt.commits.0.is_empty(), |body| body.child(commit_list(&prompt.commits, prompt.is_whole)))
                     .when_some(input.clone(), |body, input| {
                         let icon: Option<AnyElement> = prompt.icon.map(|icon| icon(&input.value(cx)));
                         body.child(match input {
@@ -248,7 +268,26 @@ impl Field {
     }
 }
 
-fn commit_list((commits, hidden): &(Vec<(String, String)>, usize)) -> Div {
+fn folder_link(folder: &Path) -> Div {
+    let path: SharedString = folder.to_string_lossy().into_owned().into();
+    let opened: PathBuf = folder.to_owned();
+    div().flex().child(
+        text_link("folder", "")
+            .flex_initial()
+            .min_w_0()
+            .gap(px(6.))
+            .child(icon("folder-open", px(14.), rgb(LINK)))
+            // the end of a path tells the most
+            .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis_start().child(path))
+            .tooltip(|window, cx| Tooltip::new("Open in Explorer").build(window, cx))
+            .on_click(move |_, _, _| {
+                logs::action(format_args!("Open the folder {}", opened.display()));
+                open_folder(&opened);
+            }),
+    )
+}
+
+fn commit_list((commits, hidden): &(Vec<(String, String)>, usize), is_whole: bool) -> Div {
     div()
         .flex()
         .flex_col()
@@ -261,8 +300,9 @@ fn commit_list((commits, hidden): &(Vec<(String, String)>, usize)) -> Div {
             div()
                 .flex()
                 .gap(px(10.))
+                .when(is_whole, |row| row.flex_col().gap(px(2.)).pb(px(4.)))
                 .child(div().flex_none().font_family(MONO_FONT).text_color(rgb(LINK)).child(hash.clone()))
-                .child(div().flex_1().min_w_0().truncate().child(subject.clone()))
+                .child(div().min_w_0().when(!is_whole, |subject| subject.flex_1().truncate()).child(subject.clone()))
         }))
         .when(*hidden > 0, |list| {
             list.child(div().text_color(rgb(TEXT_DIM)).child(format!("and {hidden} more")))

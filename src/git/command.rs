@@ -79,7 +79,7 @@ fn noted_command(args: &[&str]) -> String {
     let mut text: String = String::from("git");
     let mut before: &str = "";
     for arg in args {
-        let is_message: bool = before == "--message" || (before == "-m" && args.contains(&"stash"));
+        let is_message: bool = matches!(before, "--message" | "user.name" | "user.email") || (before == "-m" && args.contains(&"stash"));
         text.push(' ');
         match arg {
             _ if is_message => text.push('…'),

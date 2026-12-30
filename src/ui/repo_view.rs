@@ -2,26 +2,33 @@ use super::branches_panel::BranchesPanel;
 use super::commit_panel::CommitPanel;
 use super::details_panel::DetailsPanel;
 use super::files_panel::{FilesPanel, find_files};
+use super::git_dialog::GitDialog;
+use super::identity_dialog::IdentityDialog;
 use super::layout::{self, Divider, DraggedDivider, GAP, Resize, SharedLayout, is_simple, layout, update_layout};
 use super::log_panel::LogPanel;
 use super::model::{Document, ModelEvent, RepoModel};
 use super::motion::Slide;
+use super::operation;
 use super::remotes_dialog::RemotesDialog;
 use super::status_bar::StatusBar;
 use super::theme::*;
 use super::viewer_panel::ViewerPanel;
-use super::widgets::{MenuEntry as _, Presence, dragged_label, icon, icon_button, notify, panel_header};
+use super::widgets::{self, MenuEntry as _, Presence, dragged_label, icon, icon_button, notify, panel_header};
 use gpui::{
     AnyElement, App, AppContext as _, Context, Div, DragMoveEvent, Entity, FocusHandle, Focusable, InteractiveElement as _,
-    IntoElement, KeyDownEvent, MouseButton, ParentElement as _, Pixels, Render, Size, StatefulInteractiveElement as _,
-    StyleRefinement, Styled as _, Subscription, Window, div, prelude::FluentBuilder as _, px, relative, rgb, rgba, size,
+    IntoElement, KeyDownEvent, MouseButton, ParentElement as _, Pixels, Render, SharedString, Size,
+    StatefulInteractiveElement as _, StyleRefinement, Styled as _, Subscription, Window, div, prelude::FluentBuilder as _, px, relative, rgb, rgba, size,
 };
 use gpui_component::menu::{ContextMenuExt as _, PopupMenuItem};
 use gpui_component::tooltip::Tooltip;
+use mx_git_viewer::git::command;
+use mx_git_viewer::git::explain::{Problem, Remedy};
 use mx_git_viewer::logs;
 use mx_git_viewer::settings::{Layout, Panel, Zone};
 use std::borrow::Cow;
 use std::cell::Cell;
+use std::path::Path;
+use std::rc::Rc;
 
 const RAIL_WIDTH: f32 = 44.;
 
@@ -77,7 +84,13 @@ impl RepoView {
                 ModelEvent::Reveal | ModelEvent::FileHistory => update_layout(cx, |layout| layout.set_open(Panel::History, true)),
                 ModelEvent::RemoteNeeded => RemotesDialog::open(this.model.clone(), true, window, cx),
                 ModelEvent::Created(paths) => logs::info(format_args!("Created {}", paths.join(", "))),
-                ModelEvent::Notice { message, is_error } => notify(message.clone(), *is_error, window, cx),
+                ModelEvent::Notice { message, is_error } => {
+                    if !is_error {
+                        widgets::forget_problem(window, cx);
+                    }
+                    notify(message.clone(), *is_error, window, cx);
+                }
+                ModelEvent::Failed { problem, error, is_asked } => this.explain(problem, error, *is_asked, window, cx),
                 _ => {}
             }),
             cx.observe(&model, |this, _, cx| this.refresh_panels(cx)),
@@ -114,6 +127,36 @@ impl RepoView {
         self.files.update(cx, |files, cx| files.set_visible(has_files, cx));
         self.refresh_panels(cx);
         cx.notify();
+    }
+
+    fn explain(&self, problem: &Problem, error: &SharedString, is_asked: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let log = || logs::error(format_args!("{}\n{error}", problem.title()));
+        match problem.remedy() {
+            Some(Remedy::InstallGit) => {
+                log();
+                // it was already offered at the start
+                if is_asked {
+                    GitDialog::open(window, cx);
+                }
+            }
+            Some(Remedy::Introduce) => {
+                log();
+                let commit: Option<bool> = self.commit.read(cx).waiting();
+                let panel: Entity<CommitPanel> = self.commit.clone();
+                IdentityDialog::open(if commit.is_some() { "Save and commit" } else { "Save" }, window, cx, move |window, cx| {
+                    let Some(then_push) = commit else { return };
+                    panel.update(cx, |panel, cx| panel.commit(then_push, window, cx));
+                });
+            }
+            remedy => {
+                let action = remedy.map(|remedy| {
+                    let (label, model): (&'static str, Entity<RepoModel>) = (remedy_name(&remedy), self.model.clone());
+                    let run: widgets::Action = Rc::new(move |window, cx| apply(&remedy, &model, window, cx));
+                    (label, run)
+                });
+                widgets::explain(problem, error, action, window, cx);
+            }
+        }
     }
 
     /// Puts every panel in place at once, before the repository comes on screen.
@@ -588,5 +631,41 @@ impl Render for RepoView {
             }))
             .child(row)
             .child(self.status.clone())
+    }
+}
+
+fn remedy_name(remedy: &Remedy) -> &'static str {
+    match remedy {
+        Remedy::Pull => "Pull",
+        Remedy::Push => "Push",
+        Remedy::Fetch => "Fetch",
+        Remedy::Resolve => "Resolve",
+        Remedy::ShowChanges => "Show changes",
+        Remedy::Introduce => "Save",
+        Remedy::InstallGit => "Install Git",
+        Remedy::TrustOwner(_) => "Trust this folder",
+        Remedy::ManageRemotes => "Manage remotes",
+    }
+}
+
+fn apply(remedy: &Remedy, model: &Entity<RepoModel>, window: &mut Window, cx: &mut App) {
+    match remedy {
+        Remedy::Pull => model.update(cx, RepoModel::pull),
+        Remedy::Push => model.update(cx, RepoModel::push),
+        Remedy::Fetch => model.update(cx, RepoModel::fetch),
+        Remedy::Resolve => operation::resolve(model, cx),
+        Remedy::ShowChanges => update_layout(cx, |layout| layout.set_open(Panel::Changes, true)),
+        Remedy::Introduce => IdentityDialog::open("Save", window, cx, |_, _| {}),
+        Remedy::InstallGit => GitDialog::open(window, cx),
+        Remedy::ManageRemotes => RemotesDialog::open(model.clone(), false, window, cx),
+        Remedy::TrustOwner(folder) => {
+            let folder: String = folder.clone();
+            model.update(cx, |model, cx| {
+                let job = move |workdir: &Path| {
+                    command::run(workdir, &["config", "--global", "--add", "safe.directory", &folder]).map(drop)
+                };
+                model.execute("Trusting the folder…", None, job, cx).detach();
+            });
+        }
     }
 }

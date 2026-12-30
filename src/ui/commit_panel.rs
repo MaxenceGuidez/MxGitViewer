@@ -2,6 +2,7 @@ use super::details_panel::{count_label, secondary_label};
 use super::inclusion::Inclusion;
 use super::drops;
 use super::file_picker::{Entry, FilePicker, Files};
+use super::git_dialog::{GitDialog, is_git_missing};
 use super::layout::{self, Divider, DraggedDivider, GAP, Resize, SharedLayout, appearance, is_simple, layout, update_layout};
 use super::model::{Document, ModelEvent, RepoModel};
 use super::motion::{Asker, Cue, Motion, STASH, Slide, Unfold, beating, tucked};
@@ -13,7 +14,7 @@ use super::widgets::{
     DraggedLabel, MenuEntry as _, button, checkbox, clicks, dragged_label, drawn_button, empty_state, file_label, icon, icon_button, panel_header,
     path_icon, path_menus, refresh_button, selected_row, separator, toggle_button, toolbar, TextButton,
 };
-use anyhow::Result;
+use anyhow::{Context as _, Result};
 use gpui::{
     AnyElement, App, AppContext as _, ClickEvent, Context, Div, DragMoveEvent, Entity, InteractiveElement as _, IntoElement, MouseButton,
     MouseDownEvent, ParentElement as _, Render, Size, Stateful, StatefulInteractiveElement as _, Styled as _, Subscription, Task,
@@ -26,6 +27,7 @@ use gpui_component::scroll::Scrollbar;
 use gpui_component::tooltip::Tooltip;
 use gpui_component::Disableable as _;
 use mx_git_viewer::changelists::{self, Changelist, Edit, ListedChange, Source};
+use mx_git_viewer::filesystem::shell;
 use mx_git_viewer::git::command::{self, CommitRequest};
 use mx_git_viewer::git::diff::DiffSource;
 use mx_git_viewer::git::ignore::ignore;
@@ -77,6 +79,8 @@ pub struct CommitPanel {
     context: Option<MenuTarget>,
     motion: Motion,
     stashing: Motion,
+    /// Set while a commit runs, with whether it is pushed next.
+    committing: Option<bool>,
     unfold: Unfold,
     /// Grouping the rows were made with.
     was_flat: bool,
@@ -126,6 +130,7 @@ impl CommitPanel {
             context: None,
             motion: Motion::default(),
             stashing: Motion::default(),
+            committing: None,
             unfold: Unfold::default(),
             was_flat: false,
             folding: Slide::new(!layout(cx).is_changes_flat),
@@ -206,7 +211,12 @@ impl CommitPanel {
         changes.iter().filter(|change| self.selected.contains(&change.path)).cloned().collect()
     }
 
-    fn commit(&mut self, then_push: bool, window: &mut Window, cx: &mut Context<Self>) {
+    /// Whether the commit that is running, if there is one, is pushed next.
+    pub fn waiting(&self) -> Option<bool> {
+        self.committing
+    }
+
+    pub fn commit(&mut self, then_push: bool, window: &mut Window, cx: &mut Context<Self>) {
         let message: String = self.message.read(cx).value().trim().to_owned();
         let model: &RepoModel = self.model.read(cx);
         let changes: Vec<(FileChange, Inclusion)> = included(model)
@@ -246,8 +256,11 @@ impl CommitPanel {
         let success: String = format!("Committed {}", count_label(count));
         let asker: Option<Asker> = Asker::last();
         let task = self.model.update(cx, |model, cx| model.execute("Committing…", Some(success.into()), job, cx));
+        self.committing = Some(then_push);
         cx.spawn_in(window, async move |this, cx| {
-            if !task.await { return; }
+            let is_done: bool = task.await;
+            let _ = this.update(cx, |this, _| this.committing = None);
+            if !is_done { return; }
             let _ = this.update_in(cx, |this, window, cx| {
                 if let Some(asker) = asker {
                     asker.answer(Cue::Done, cx);
@@ -420,7 +433,7 @@ impl CommitPanel {
         let entries: Vec<Entry> = tracked(&model.read(cx).status.changes).map(Entry::from).collect();
         if entries.is_empty() { return; }
         FilePicker::new(Files::Listed(entries), "Rollback")
-            .message("Local modifications of the selected files are permanently lost. New files are kept as unversioned.")
+            .message("The selected files go back to the last commit. Your versions go to the recycle bin, and new files stay.")
             .selected(selected.into_iter().map(|change| change.path).collect())
             .danger()
             .open("Rollback changes", window, cx, move |selection, _, cx| {
@@ -796,8 +809,8 @@ fn section_key(list: Option<&Changelist>) -> String {
 pub fn ask_roll_back_all(model: &Entity<RepoModel>, window: &mut Window, cx: &mut App) {
     let prompt: Prompt = Prompt::new("Roll back every change?", "Rollback")
         .message(
-            "All files go back to the last commit. Local modifications are permanently lost, staged ones too. \
-             New files are kept as unversioned.",
+            "All files go back to the last commit. Your versions go to the recycle bin, and new files are kept as \
+             unversioned.",
         )
         .danger();
     let model: Entity<RepoModel> = model.clone();
@@ -853,7 +866,24 @@ pub fn tracked(changes: &[FileChange]) -> impl Iterator<Item = &FileChange> {
     changes.iter().filter(|change| change.kind != ChangeKind::Untracked)
 }
 
+/// Sends the versions on the disk to the recycle bin, before Git writes over them without keeping anything.
+pub fn keep_copies(workdir: &Path, changes: &[FileChange]) -> Result<()> {
+    let files: Vec<PathBuf> = changes
+        .iter()
+        .filter(|change| matches!(change.kind, ChangeKind::Modified | ChangeKind::Conflicted | ChangeKind::Renamed))
+        .map(|change| workdir.join(&change.path))
+        // the bin wants the separators of Windows, and a link or a repository inside of this one has nothing to keep
+        .filter_map(|path| Some(path.components().collect()).filter(|path: &PathBuf| is_plain_file(path)))
+        .collect();
+    shell::recycle(&files).context("Your versions could not be kept in the recycle bin: nothing was rolled back")
+}
+
+fn is_plain_file(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_file())
+}
+
 fn roll_back(workdir: &Path, changes: &[FileChange]) -> Result<()> {
+    keep_copies(workdir, changes)?;
     let paths = |kinds: &[ChangeKind]| -> Vec<String> {
         changes.iter().filter(|change| kinds.contains(&change.kind)).map(|change| change.path.clone()).collect()
     };
@@ -1084,6 +1114,7 @@ impl Render for CommitPanel {
         let is_busy: bool = model.busy.is_some();
         let operation: Option<Operation> = model.status.operation;
         let is_clean: bool = model.has_status && model.status.changes.is_empty();
+        let is_unreadable: bool = !model.has_status && is_git_missing(cx);
         let has_message: bool = !self.message.read(cx).value().trim().is_empty();
         let has_conflicts: bool = operation::has_conflicts(&model.status);
         let refusal: Option<&'static str> = match () {
@@ -1123,6 +1154,17 @@ impl Render for CommitPanel {
                     )
                     .when(is_clean, |list| {
                         list.child(div().absolute().inset_0().child(empty_state("No local changes")))
+                    })
+                    .when(is_unreadable, |list| {
+                        let install: TextButton = button("install-git", "Install Git").outline();
+                        list.child(
+                            div().absolute().inset_0().child(
+                                empty_state("Your changes cannot be read without Git")
+                                    .flex_col()
+                                    .gap(px(12.))
+                                    .child(install.on_click(|_, window, cx| GitDialog::open(window, cx))),
+                            ),
+                        )
                     })
                     .child(Scrollbar::vertical(&self.scroll))
                     // rows set their own target right after

@@ -6,13 +6,16 @@ use super::layout::{SharedLayout, appearance, chosen_layout, is_expert, is_simpl
 use super::model::{CHECKING_OUT, Document, ForcePush, ModelEvent, RepoModel};
 use super::motion::{self, CHECKOUT, Counter, Cue, FETCH, Glyph, Motion, PULL, PUSH, beating, unfolding};
 use super::operation::{self, conflicts};
+use super::prompt::{self, Prompt};
 use super::repo_view::RepoView;
+use super::git_dialog::{GitDialog, GitVersions};
 use super::help_dialog::HelpDialog;
 use super::rewriting::ask_force_push;
 use super::settings_dialog::{SettingsDialog, notice_dot};
 use super::tab_strip::{Behavior, TabStrip, move_item};
 use super::theme::*;
 use super::updates::{Product, Updates};
+use super::welcome_dialog::WelcomeDialog;
 use super::widgets::{button, close_button, dragged_label, icon, icon_button, menu_button, notify, tell_crash};
 use anyhow::Result;
 use futures::StreamExt as _;
@@ -22,13 +25,15 @@ use gpui::{
     AnyElement, App, AppContext as _, ClickEvent, Context, DismissEvent, Div, DragMoveEvent, Entity, ExternalPaths,
     Focusable as _, InputPreference, InteractiveElement as _, IntoElement, Keystroke, KeystrokeEvent, MouseButton, ParentElement as _, Pixels, Rgba,
     PathPromptOptions, Render, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Subscription, Svg, Task,
-    Window, WindowBounds, div, prelude::FluentBuilder as _, px, rgb,
+    WeakEntity, Window, WindowBounds, div, prelude::FluentBuilder as _, px, rgb,
 };
 use gpui_component::button::ButtonVariants as _;
 use gpui_component::popover::Popover;
 use gpui_component::tooltip::Tooltip;
 use gpui_component::TitleBar;
+use mx_git_viewer::git::releases::Version;
 use mx_git_viewer::git::status::Operation;
+use mx_git_viewer::git::trust::Untrusted;
 use mx_git_viewer::logs;
 use mx_git_viewer::settings::{ActionsPlace, Appearance, Interface, Layout, RepositorySwitcher, Settings};
 use rustc_hash::FxHashSet;
@@ -44,6 +49,9 @@ const WINDOW_BUTTONS_WIDTH: f32 = 90.;
 /// Position of the repository being moved.
 #[derive(Clone, Copy)]
 struct DraggedTab(usize);
+
+/// Programs of an untrusted repository that the question names.
+const MAX_THREATS: usize = 6;
 
 /// Flight of the arrow once a push is done.
 const PUSHED: &str = "pushed";
@@ -88,6 +96,7 @@ pub struct Workspace {
     active: usize,
     /// Versions of Git and of the application.
     updates: [Entity<Updates>; 2],
+    is_git_missing: bool,
     /// Open while it exists.
     branch_picker: Option<(Entity<BranchPicker>, Subscription)>,
     is_repository_menu_open: bool,
@@ -106,8 +115,24 @@ pub struct Workspace {
 impl Workspace {
     pub fn new(settings: Settings, requested: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let updates: [Entity<Updates>; 2] = [Product::Git, Product::Application].map(|product| cx.new(|cx| Updates::new(product, cx)));
+        cx.set_global(GitVersions(updates[0].clone()));
+        match settings.is_welcomed {
+            true => Self::look_for_git(window, cx),
+            // the window has no layer for dialogs yet
+            false => cx.defer_in(window, |_, window, cx| Self::welcome(window, cx)),
+        }
         let subscriptions: Vec<Subscription> = vec![
-            cx.observe(&updates[0], |_, _, cx| cx.notify()),
+            cx.observe(&updates[0], |this, git, cx| {
+                cx.notify();
+                let was_missing: bool = std::mem::replace(&mut this.is_git_missing, git.read(cx).is_missing());
+                if was_missing && !this.is_git_missing {
+                    this.refresh_all(cx);
+                }
+                // the changes tell about it
+                if was_missing != this.is_git_missing {
+                    cx.refresh_windows();
+                }
+            }),
             cx.observe(&updates[1], |_, _, cx| cx.notify()),
             cx.observe_global::<SharedLayout>(Self::keep_layout),
             // works on the page without any repository, where nothing has the focus
@@ -155,6 +180,7 @@ impl Workspace {
             tabs,
             active,
             updates,
+            is_git_missing: false,
             branch_picker: None,
             is_repository_menu_open: false,
             fetch: Motion::default(),
@@ -190,6 +216,37 @@ impl Workspace {
                     }
                 });
                 if updated.is_err() { break; }
+            }
+        })
+        .detach();
+    }
+
+    /// One question at a time: the one about Git comes after.
+    fn welcome(window: &mut Window, cx: &mut Context<Self>) {
+        let workspace: WeakEntity<Self> = cx.weak_entity();
+        WelcomeDialog::open(window, cx, move |window, cx| {
+            let _ = workspace.update(cx, |this, cx| {
+                this.settings.is_welcomed = true;
+                this.save(window);
+                Self::look_for_git(window, cx);
+            });
+        });
+    }
+
+    fn refresh_all(&self, cx: &mut Context<Self>) {
+        for view in self.tabs.iter().filter_map(|tab| tab.view.as_ref()) {
+            view.read(cx).model.clone().update(cx, RepoModel::refresh);
+        }
+    }
+
+    /// Offers to install Git at every start, as long as it is missing.
+    fn look_for_git(window: &mut Window, cx: &mut Context<Self>) {
+        let version: Task<Option<Version>> = cx.background_executor().spawn(async { Version::installed() });
+        cx.spawn_in(window, async move |_, cx| match version.await {
+            Some(version) => logs::info(format_args!("Git {version}")),
+            None => {
+                logs::warning("Git is not installed");
+                let _ = cx.update(GitDialog::open);
             }
         })
         .detach();
@@ -304,8 +361,14 @@ impl Workspace {
             if let Some(error) = failure {
                 self.tabs.remove(index);
                 self.active = index.saturating_sub(1);
+                let workspace: Entity<Self> = cx.entity();
                 // at startup, the window cannot show anything yet
-                window.defer(cx, move |window, cx| notify(format!("{error:#}"), true, window, cx));
+                window.defer(cx, move |window, cx| match error.downcast::<Untrusted>() {
+                    Ok(untrusted) => ask_trust(&workspace, untrusted, window, cx),
+                    Err(error) => notify(format!("{error:#}"), true, window, cx),
+                });
+                // the next one may not be open either
+                if !self.tabs.is_empty() { return self.activate(self.active, window, cx); }
             }
         }
         if let Some(tab) = self.tabs.get(self.active) {
@@ -401,7 +464,11 @@ impl Workspace {
             .unwrap_or_default();
         let workspace: Entity<Self> = cx.entity();
         CloneDialog::open(parent, window, cx, move |path, window, cx| {
-            workspace.update(cx, |workspace, cx| workspace.open(&path, window, cx));
+            workspace.update(cx, |workspace, cx| {
+                // git wrote its configuration a moment ago
+                workspace.settings.trust(&path);
+                workspace.open(&path, window, cx);
+            });
         });
     }
 
@@ -481,11 +548,14 @@ impl Workspace {
         update_appearance(cx, |appearance| *appearance = Appearance::default());
         update_layout(cx, |layout| *layout = Layout::default());
         let work: Task<Result<()>> = cx.background_executor().spawn(async move { Settings::erase(&repositories) });
-        cx.spawn_in(window, async move |_, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             let result: Result<()> = work.await;
-            let _ = cx.update(|window, cx| match result {
-                Ok(()) => notify("Everything was cleared", false, window, cx),
-                Err(error) => notify(format!("{error:#}"), true, window, cx),
+            let _ = this.update_in(cx, |_, window, cx| {
+                match result {
+                    Ok(()) => notify("Everything was cleared", false, window, cx),
+                    Err(error) => notify(format!("{error:#}"), true, window, cx),
+                }
+                Self::welcome(window, cx);
             });
         })
         .detach();
@@ -838,6 +908,29 @@ impl Workspace {
             )
             .child(div().text_color(rgb(TEXT_FAINT)).child("or drop a folder here"))
     }
+}
+
+/// Nothing of the repository runs before the answer.
+fn ask_trust(workspace: &Entity<Workspace>, untrusted: Untrusted, window: &mut Window, cx: &mut App) {
+    let Untrusted { workdir, threats } = untrusted;
+    let shown: Vec<(String, String)> =
+        threats.iter().take(MAX_THREATS).map(|threat| (threat.name.clone(), threat.program.clone())).collect();
+    let prompt: Prompt = Prompt::new(format!("Do you trust “{}”?", repository_name(&workdir)), "Trust and open")
+        .message(
+            "This repository can start programs on your computer without asking. Trust it only if you know who it comes \
+             from. Nothing has run yet.",
+        )
+        .folder(workdir.clone())
+        .programs(shown, threats.len().saturating_sub(MAX_THREATS))
+        .cancel("Do not open")
+        .danger();
+    let workspace: Entity<Workspace> = workspace.clone();
+    prompt::open(prompt, window, cx, move |_, window, cx| {
+        workspace.update(cx, |workspace, cx| {
+            workspace.settings.trust(&workdir);
+            workspace.open(&workdir, window, cx);
+        });
+    });
 }
 
 fn switch_interface(window: &mut Window, cx: &mut App) {

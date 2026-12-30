@@ -9,7 +9,8 @@ Download [MxGitViewer-Setup.exe](https://github.com/MaxenceGuidez/MxGitViewer/re
 and open it. It installs for you only, without an administrator, and can add **Open with MxGitViewer** to the menu of
 folders. The installer is not signed: Windows shows a warning the first time, with **More info**, then **Run anyway**.
 
-Git for Windows is needed too. Without it, **Settings > Git** offers to install it.
+Git for Windows is needed too: MxGitViewer offers to install it as long as it is missing. The first start asks which
+interface to use, simple or complete. The first commit asks for your name and your e-mail, if Git does not have them yet.
 
 ## Features
 
@@ -44,7 +45,9 @@ Git for Windows is needed too. Without it, **Settings > Git** offers to install 
   with a color for each kind, filters and a search. They never leave the computer, and passwords are hidden
 - Properties of any file or folder: size, dates, encoding, last commit
 - Commit of whole files, blocks of changes or single lines
-- Changelists that can be dragged in any order, commit and push, rollback and stash
+- Changelists that can be dragged in any order, commit and push, rollback and stash. What is rolled back goes to the
+  recycle bin
+- Errors of Git in plain words, with a button for what to do next, and the answer of Git one click away
 - Files of the working directory, as a tree or a flat list, colored by Git status, with or without the hidden ones
 - One dialog to select files and directories, with a search: to find files, roll back, move to a changelist or filter the
   history
@@ -134,6 +137,12 @@ repository is created, and the `.idea/workspace.xml` of a JetBrains IDE when the
 Open a changed file from the **Changes** panel. The column between both versions has a box for each block of changes
 and one for each line; `Shift+click` applies to every line in between. Lines left out stay in the working tree, and out
 of the next commit until they are picked. Lines edited after being picked must be picked again.
+
+## Repositories from someone else
+
+A repository can hold settings and hooks that start programs. They do not come with a clone, but they do with a folder that
+is copied or unzipped. MxGitViewer looks for them before anything runs, lists the programs and asks whether you trust the
+repository. It asks once, and never for a repository without any.
 
 ## Remotes
 

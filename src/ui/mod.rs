@@ -13,9 +13,11 @@ mod file_icons;
 mod file_menu;
 mod file_picker;
 mod files_panel;
+mod git_dialog;
 mod graph_view;
 mod highlight;
 mod help_dialog;
+mod identity_dialog;
 mod image_view;
 mod inclusion;
 mod init_dialog;
@@ -45,6 +47,7 @@ mod time;
 mod tree;
 mod updates;
 mod viewer_panel;
+mod welcome_dialog;
 mod widgets;
 mod workspace;
 
@@ -53,7 +56,7 @@ use futures::channel::oneshot::Receiver;
 use gpui::{App, AppContext as _, Bounds, Entity, WindowBounds, WindowOptions, point, px, size};
 use gpui_component::{Root, TitleBar};
 use model::Early;
-use mx_git_viewer::git::releases::Version;
+use mx_git_viewer::git::trust;
 use mx_git_viewer::logs;
 use mx_git_viewer::settings::Settings;
 use std::path::PathBuf;
@@ -72,6 +75,7 @@ pub fn run(
     let started: Instant = Instant::now();
     let settings: Settings = Settings::load();
     logs::keep(settings.appearance.logs.days());
+    trust::trust(settings.trusted.iter().cloned());
     let first: Option<PathBuf> = requested.clone().or_else(|| settings.first_open().cloned());
     let early: Option<Early> = first.map(Early::open);
     LazyLock::force(&motion::CLOCK);
@@ -103,14 +107,6 @@ pub fn run(
             std::future::ready(())
         })
         .detach();
-        cx.background_executor()
-            .spawn(async {
-                match Version::installed() {
-                    Some(version) => logs::info(format_args!("Git {version}")),
-                    None => logs::warning("Git is not installed"),
-                }
-            })
-            .detach();
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
                 cx.quit();

@@ -1,5 +1,6 @@
 //! What takes commits back or changes them, with the questions that come first.
 
+use super::commit_panel::keep_copies;
 use super::layout::is_expert;
 use super::model::{ForcePush, Line, RepoModel};
 use super::prompt::{self, Prompt};
@@ -11,6 +12,8 @@ use gpui_component::menu::PopupMenuItem;
 use mx_git_viewer::git::ObjectId;
 use mx_git_viewer::git::log::Commit;
 use mx_git_viewer::git::rewrite::{self, Action, Outcome, Plan, Step};
+use mx_git_viewer::git::status::FileChange;
+use std::path::Path;
 
 /// Commits that a question lists by name.
 const LISTED: usize = 8;
@@ -86,15 +89,20 @@ pub fn ask_reset(model: &Entity<RepoModel>, id: ObjectId, target: &str, window: 
         let (model, push): (Entity<RepoModel>, Option<ForcePush>) = (model.clone(), push.clone());
         move |_: String, window: &mut Window, cx: &mut App| {
             let task: Task<bool> = model.update(cx, |model, cx| {
-                model.rewrite("Resetting…", move |workdir, git_dir| rewrite::reset(workdir, git_dir, mode, id), cx)
+                let lost: Vec<FileChange> = if mode == "--hard" { model.status.changes.clone() } else { Vec::new() };
+                let reset = move |workdir: &Path, git_dir: &Path| {
+                    keep_copies(workdir, &lost)?;
+                    rewrite::reset(workdir, git_dir, mode, id)
+                };
+                model.rewrite("Resetting…", reset, cx)
             });
             offer_force_push(&model, push.clone(), task, window, cx);
         }
     };
     let mut prompt: Prompt = Prompt::new(format!("Reset {target} to {}?", id.to_hex_with_len(8)), "Keep changes")
         .message(format!(
-            "The commits after this one leave {target}. Keep what they changed, to commit it again, or discard it for good, \
-             along with your uncommitted changes.",
+            "The commits after this one leave {target}. Keep what they changed, to commit it again, or discard it along with \
+             your uncommitted changes: the files that you changed go to the recycle bin.",
         ))
         .alternative("Discard changes", resetting("--hard"));
     if let Some(warning) = warning {

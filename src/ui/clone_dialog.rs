@@ -5,12 +5,13 @@ use futures::StreamExt as _;
 use futures::channel::mpsc;
 use gpui::{
     App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions, Render,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div, px, rgb,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div, prelude::FluentBuilder as _, px, rgb,
 };
 use gpui_component::button::ButtonVariants as _;
 use gpui_component::input::{InputEvent, InputState};
 use gpui_component::{Disableable as _, WindowExt as _};
 use mx_git_viewer::git::clone;
+use mx_git_viewer::git::explain::Problem;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -184,7 +185,25 @@ impl Render for CloneDialog {
                     ),
             )
             .children(self.status.clone().map(|(text, is_error)| {
-                div().max_h(px(160.)).overflow_hidden().text_color(rgb(if is_error { RED } else { TEXT_DIM })).child(text)
+                let problem: Option<Problem> = if is_error { Problem::of(&text) } else { None };
+                let is_explained: bool = problem.is_some();
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.))
+                    .children(problem.map(|problem| {
+                        div()
+                            .child(div().text_color(rgb(RED)).child(problem.title()))
+                            .child(div().text_color(rgb(TEXT_DIM)).child(problem.advice()))
+                    }))
+                    .child(
+                        div()
+                            .max_h(px(160.))
+                            .overflow_hidden()
+                            .text_color(rgb(if is_error && !is_explained { RED } else { TEXT_DIM }))
+                            .when(is_explained, |text| text.font_family(MONO_FONT).text_size(SMALL_FONT_SIZE))
+                            .child(text),
+                    )
             }))
             .child(
                 div()
