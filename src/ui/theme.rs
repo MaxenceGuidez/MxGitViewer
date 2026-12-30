@@ -39,6 +39,7 @@ pub const BLUE_TINT: u32 = 0x70aeff24;
 /// Files from outside of the repository.
 pub const ORANGE: u32 = 0xe8a25c;
 pub const ORANGE_TINT: u32 = 0xe8a25c1c;
+pub const ORANGE_HOVER: u32 = 0xe8a25c2e;
 pub const ORANGE_ACTIVE: u32 = 0x4a3a2b;
 pub const PURPLE: u32 = 0xb086e8;
 /// What only the expert interface does.

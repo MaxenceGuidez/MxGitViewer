@@ -286,7 +286,7 @@ impl ViewerPanel {
             .rounded(CONTROL_RADIUS)
             .when(is_outside, |tab| tab.bg(rgba(ORANGE_TINT)))
             .when(is_active, |tab| tab.bg(rgb(if is_outside { ORANGE_ACTIVE } else { SELECTION_INACTIVE })))
-            .when(!is_active, |tab| tab.hover(|style| style.bg(rgb(HOVER))))
+            .when(!is_active, |tab| tab.hover(|style| style.bg(if is_outside { rgba(ORANGE_HOVER) } else { rgb(HOVER) })))
             .when(self.quiet != Some(index), |tab| {
                 tab.tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
             })

@@ -1023,5 +1023,6 @@
   "Every conflict has its answer: goes on with the next commits.": "Chaque conflit a sa réponse : continue avec les commits suivants.",
   "Every conflict has its answer: makes the commit.": "Chaque conflit a sa réponse : fait le commit.",
   "Open in Explorer": "Ouvrir dans l'Explorateur",
-  "Your changes cannot be read without Git": "Sans Git, vos modifications ne peuvent pas être lues"
+  "Your changes cannot be read without Git": "Sans Git, vos modifications ne peuvent pas être lues",
+  "Show in the files": "Montrer dans les fichiers"
 }

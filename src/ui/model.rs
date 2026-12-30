@@ -129,7 +129,9 @@ pub enum ModelEvent {
     Blame(String),
     /// Files or folders were made in the working tree. Folders end with a slash.
     Created(Vec<String>),
-    /// Same, for one that has another path, or none anymore.
+    /// Show a file or a folder of the working tree among the others. Folders end with a slash.
+    Locate(String),
+    /// Same as `Created`, for one that has another path, or none anymore.
     Moved { from: String, to: Option<String> },
     /// Something started or stopped loading.
     Activity,

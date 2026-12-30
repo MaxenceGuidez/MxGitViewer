@@ -83,6 +83,7 @@ impl RepoView {
                     this.viewer.update(cx, |viewer, cx| viewer.follow(from, to.as_deref(), cx));
                 }
                 ModelEvent::Reveal | ModelEvent::FileHistory => update_layout(cx, |layout| layout.set_open(Panel::History, true)),
+                ModelEvent::Locate(_) => this.set_open(Panel::Files, true, cx),
                 ModelEvent::RemoteNeeded => RemotesDialog::open(this.model.clone(), true, window, cx),
                 ModelEvent::Created(paths) => logs::info(format_args!("Created {}", paths.join(", "))),
                 ModelEvent::Notice { message, is_error } => {

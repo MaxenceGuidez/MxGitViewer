@@ -65,6 +65,8 @@ pub struct FilesPanel {
     anchor: Option<String>,
     /// Files to select and to scroll to, once they are among the rows.
     wanted: Vec<String>,
+    /// Same for the one that the user looks for, or the closest folder that is still there.
+    sought: Option<String>,
     focus: FocusHandle,
     /// The mouse went down on a row, not beside them.
     is_row_pressed: bool,
@@ -91,6 +93,7 @@ impl FilesPanel {
                     this.motion.follow(is_on, |this| &mut this.motion, cx);
                 }
                 ModelEvent::Created(paths) => this.reveal(paths, cx),
+                ModelEvent::Locate(path) => this.locate(path, cx),
                 ModelEvent::Moved { from, to } => this.follow(from, to.as_deref()),
                 _ => {}
             }),
@@ -121,6 +124,7 @@ impl FilesPanel {
             selected: FxHashSet::default(),
             anchor: None,
             wanted: Vec::new(),
+            sought: None,
             focus: cx.focus_handle(),
             is_row_pressed: false,
             dropped_in: None,
@@ -177,8 +181,9 @@ impl FilesPanel {
                     this.ignored = ignored;
                 }
                 this.rebuild(cx);
-                if this.is_stale {
-                    this.refresh(cx);
+                match this.is_stale {
+                    true => this.refresh(cx),
+                    false => this.settle_sought(cx),
                 }
                 if this.refresh_task.is_none() {
                     this.model.update(cx, |model, cx| model.set_listing(false, cx));
@@ -222,6 +227,34 @@ impl FilesPanel {
         }
         self.wanted = paths.to_vec();
         self.refresh(cx);
+    }
+
+    /// Goes to a file or a folder, which opens.
+    fn locate(&mut self, path: &str, cx: &mut Context<Self>) {
+        if !self.had_hidden && path.split('/').any(|name| name.starts_with('.')) {
+            update_layout(cx, |layout| layout.has_hidden_files = true);
+        }
+        self.open.extend(files::directories_of(path).map(str::to_owned));
+        self.sought = Some(path.to_owned());
+        self.refresh(cx);
+    }
+
+    fn settle_sought(&mut self, cx: &mut Context<Self>) {
+        let Some(sought) = self.sought.take() else { return };
+        let closest = std::iter::successors(Some(sought.as_str()), |path| {
+            path.trim_end_matches('/').rfind('/').map(|end| &path[..=end])
+        });
+        for path in closest {
+            let is_folder: bool = path.ends_with('/');
+            // the flat list only has what is in the folder
+            let is_there = |row: &Row| row.path == path || (self.was_flat && is_folder && row.path.starts_with(path));
+            let Some(row) = self.rows.iter().position(is_there) else { continue };
+            if self.rows[row].path == path {
+                self.select_only(path);
+            }
+            self.scroll.scroll_to_item(row, if is_folder { ScrollStrategy::Top } else { ScrollStrategy::Center });
+            return cx.notify();
+        }
     }
 
     /// Keeps the selection and the open folders under their new names.

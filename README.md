@@ -66,7 +66,8 @@ does not have them yet.
 - A merge or a rebase in progress shows at the top of the window, with what to do next
 - Conflicts in three panes: yours, the result and theirs, level with each other. Accept a side, both, or write the lines
   yourself, then go on with the merge. Files with the markers of Git are one click away, with the same progress
-- Status bar with the path of the open file, and whatever is running
+- Status bar with the repository, the path of the open file and whatever is running. The repository opens in the Explorer,
+  and each folder of the path shows in the files
 - Simple interface for those who only commit, pull, push, roll back and switch branches
 - In English or in French, where the words of Git stay in English
 - Tooltips that explain the words of Git, in every interface

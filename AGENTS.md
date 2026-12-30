@@ -60,7 +60,8 @@ Speed is the main feature: judge every change by its cost at startup, on refresh
   - `motion.rs`: every animation, and nothing else has one: see "Animations"
   - `widgets.rs`: shared buttons, fields and checkboxes; `CONTROL_HEIGHT` in `theme.rs` gives them all the same height
   - `repo_view.rs`: arranges the panels from `Layout`; `layout.rs` holds the current one and moves borders
-  - `status_bar.rs`: path of the file on screen, and what is running
+  - `status_bar.rs`: the repository and the path of the file on screen, which can be clicked, and what is running. It never
+    changes its height: the panels would move
   - `viewer_panel.rs`: background of the window, tabs of files and diffs, each one a `DiffPanel`
   - `diff_view.rs`: both sides of a diff, each one a `FileEditor`, kept level, with the boxes of the commit in between
   - `merge_view.rs`: a file in conflict in three `FileEditor`s: yours, the result, theirs
