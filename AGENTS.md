@@ -326,6 +326,10 @@ What they all follow:
 - MAJOR stays 0 until the user decides that 1.0.0 is ready: never on your own
 - Pushing a tag publishes it for everyone: only when the user asks
 - A published version never changes: a fix is a new one
+- Every published version works on its own, since anyone can download any of them. Never publish one with a known bug
+  because the next one fixes it: the fix goes in the first one that has the bug, before its tag. When work is split in
+  several versions, each one is built, tested and tried alone, from its own commit
+- Tags are pushed one at a time, in order, once the release of the one before is published
 - The plugin has its own version, in `plugin.xml`
 
 ## Commands
