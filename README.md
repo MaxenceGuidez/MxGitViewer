@@ -202,3 +202,8 @@ IDE decides, except for the files that were already checked by hand in MxGitView
 
 Only the order of the changelists stays apart. In an IDE that uses the staging area or the commit dialog in place of the
 **Commit** tool window, the boxes of whole files stay apart too.
+
+## License
+
+[MIT](LICENSE): the code can be reused and changed by anyone who keeps the name of its author with it. The fonts in
+`assets/fonts` have [their own license](assets/fonts/OFL.txt).
