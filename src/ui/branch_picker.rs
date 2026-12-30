@@ -1,6 +1,6 @@
 use super::branches_panel::{ask_new_branch, checkout_args};
 use super::layout::is_simple;
-use super::model::RepoModel;
+use super::model::{CHECKING_OUT, RepoModel};
 use super::remotes_dialog::RemotesDialog;
 use super::theme::*;
 use super::widgets::{empty_state, icon, search_field};
@@ -103,7 +103,7 @@ impl BranchPicker {
             Row::Branch { kind, name, .. } => {
                 let args: Vec<String> = checkout_args(&self.model.read(cx).snapshot.refs, *kind, name);
                 let args: Vec<&str> = args.iter().map(String::as_str).collect();
-                self.model.update(cx, |model, cx| model.git("Checking out…", &args, cx));
+                self.model.update(cx, |model, cx| model.git(CHECKING_OUT, &args, cx));
             }
         }
         cx.emit(DismissEvent);

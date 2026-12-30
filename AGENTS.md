@@ -50,6 +50,7 @@ Speed is the main feature: judge every change by its cost at startup, on refresh
 - `src/settings.rs`: what is saved for the user. `Layout` is the panels and their sizes, `Appearance` the choices of the
   settings; `known` repositories are never displayed, they only tell `erase` where to look
 - `src/ui/`: panels; `model.rs` holds the state of a repository and runs every background job
+  - `motion.rs`: every animation, and nothing else has one: see "Animations"
   - `widgets.rs`: shared buttons, fields and checkboxes; `CONTROL_HEIGHT` in `theme.rs` gives them all the same height
   - `repo_view.rs`: arranges the panels from `Layout`; `layout.rs` holds the current one and moves borders
   - `status_bar.rs`: path of the file on screen, and what is running
@@ -100,8 +101,7 @@ Speed is the main feature: judge every change by its cost at startup, on refresh
   and one per repository when the user asks for it
 - Anything that takes time shows in the status bar, through `RepoModel::activity`, and nowhere else. The simple
   interface has no bar: `StatusBar` draws the activity over the corner of the panels
-- Arrows that go around belong to a `Turn` of `widgets.rs`, which turns them while what they stand for is read, whoever
-  asked
+- Everything that moves goes through `motion.rs`: see "Animations"
 - Three actions read what is new, agreed with the user, and each keeps its own name everywhere:
   - Refresh reads the repository on this computer again, and never fetches. A click, `F5`, and by itself when something
     changes on the disk, so also after a file edited here is saved. Whatever starts it and however little it reads, every
@@ -140,6 +140,42 @@ Speed is the main feature: judge every change by its cost at startup, on refresh
   losing them
 - Say "repository" in the interface, never "project", except for the projects of JetBrains IDEs
 - `Settings::erase` deletes everything the application stores: keep it in one of the two folders it knows
+
+## Animations
+
+An animation says one of these five things, or it does not exist. Each has its own tool in `motion.rs`:
+
+- "It is working", loops. A `Motion` moves the `Glyph` of the button while the work runs, whoever asked, and the button is
+  greyed out meanwhile. The window moves the drawing without drawing the view again, and it always ends in its place. A
+  button whose work has a known size fills instead: `TextButton::filled`
+- "It comes, it goes", 0.22 s at most. A `Slide` moves what is shown and hidden, toward the button or the border that it
+  comes from, and turns back from where it is. `Unfold` is for the rows of a tree, `Glide` for a mark between choices,
+  `Measure` and `unfolding` for what has no known size. Every dialog slides from the top, as `open_dialog` does by itself:
+  never give one an entrance of its own
+- "It is done", once. `Cue::Done` shows a check on the button that was pressed, `Arrival` lights a new commit, `Counter`
+  rolls its number, `flight` sends the arrow of Push away. Green is `DONE`
+- "I heard you", at once. `Cue::Pressed`: buttons of `widgets.rs` go down, and `LiveIcon` has the gesture of each icon
+- "Look here", once, then nothing moves. `Cue::Refused` shakes the button that asked, `beating` is for conflicts, the
+  ripple of `Counter` for commits found on the server
+
+What they all follow:
+
+- Nothing waits for the end of an animation: clicks, keys and results come first, and no work starts late because of one
+- Never animate what is typed, diffs, scrolling, nor a list that is read again by itself. Rows only move when the user opens
+  or closes them, or for the commit they just made
+- What nobody sees does not move: `RepoView::settle` puts everything in place before a repository comes on screen, and its
+  numbers do not roll. A new `Slide` that depends on the layout goes there too
+- What leaves is never drawn along with the same thing that comes elsewhere: the window stops on two elements with the same
+  identity in development builds, once something reads its accessibility tree. `Passage::follow` drops the first one
+- Only what is on screen moves, whatever the size of the list, and no frame is asked for once it is over. Check the
+  processor at rest after adding one
+- Nothing moves when `App::reduce_motion` is set, by Windows or by the "Animations" of the settings: what comes is there at
+  once. `motion::apply` sets it, and anything that asks for frames by itself checks it. The spinner of the status bar hides,
+  since it would look stuck
+- Checkboxes never move, and the buttons of the commit have no icon: the user asked for both
+- Ask an answer to the button with `Asker::last`, before the work starts, then `answer`. `RepoModel::execute` already does
+  for refusals, and `copy` for its check
+- A new button gets its press from `widgets.rs`. A new icon only gets a gesture of its own when it can act what it does
 
 ## Rewriting commits
 

@@ -1,3 +1,4 @@
+use super::motion::{Measure, Slide, unfolding};
 use super::theme::*;
 use super::widgets::{Presence, icon, menu_button};
 use gpui::{
@@ -12,6 +13,8 @@ use std::rc::Rc;
 /// Width of the shade that tabs disappear in.
 const SHADE_WIDTH: Pixels = px(28.);
 const SCROLLBAR_HEIGHT: Pixels = px(2.);
+/// Between two tabs.
+const GAP: Pixels = px(4.);
 
 /// Row of tabs that scrolls when there is no room for all of them. `T` is the view that owns the tabs.
 pub struct TabStrip<T> {
@@ -24,9 +27,23 @@ pub struct TabStrip<T> {
     is_overflowing: bool,
     /// The list of tabs out of sight is open.
     is_listing: bool,
+    /// Tab that comes, or places of the ones that left.
+    change: Option<Change>,
+    measure: Measure,
     /// Mouse over the row.
     presence: Presence,
     behavior: Behavior<T>,
+}
+
+struct Change {
+    what: What,
+    slide: Slide,
+}
+
+enum What {
+    Opened(usize),
+    /// Where each tab was, in order, with its width.
+    Closed(Vec<(usize, Pixels)>),
 }
 
 /// What the row needs to know about its view.
@@ -57,6 +74,8 @@ impl<T: 'static> TabStrip<T> {
             room: Rc::default(),
             is_overflowing: false,
             is_listing: false,
+            change: None,
+            measure: Measure::default(),
             presence: Presence::default(),
             behavior,
         }
@@ -67,8 +86,56 @@ impl<T: 'static> TabStrip<T> {
         self.wanted.set(Some(index));
     }
 
+    /// Makes a new tab grow into its place.
+    pub fn opened(&mut self, index: usize) {
+        self.measure = Measure::default();
+        self.change = Some(Change { what: What::Opened(index), slide: Slide::new(false) });
+    }
+
+    /// Lets the others take the place of the tabs that leave, given in order. Their places are the ones of the last frame.
+    pub fn closed(&mut self, indices: impl IntoIterator<Item = usize>) {
+        let places: Vec<(usize, Pixels)> = indices
+            .into_iter()
+            .filter_map(|index| Some((index, self.scroll.bounds_for_item(index)?.size.width)))
+            .collect();
+        self.change = Some(Change { what: What::Closed(places), slide: Slide::new(true) });
+    }
+
+    /// Changes the size of the tab that comes, or of the room that one left.
+    fn follow_change(&self, tabs: &mut Vec<AnyElement>, active: usize, window: &Window, cx: &App) {
+        let Some(Change { what, slide }) = &self.change else { return };
+        let is_opening: bool = matches!(what, What::Opened(_));
+        let part: f32 = slide.toward(is_opening, window, cx);
+        if part == if is_opening { 1. } else { 0. } { return; }
+        // a tab that grows can go out of sight
+        self.wanted.set(Some(active));
+        match what {
+            What::Closed(places) => {
+                for (order, &(index, width)) in places.iter().enumerate() {
+                    let leaving: Div = div()
+                        .flex_none()
+                        .w(width * part)
+                        .h(CONTROL_HEIGHT)
+                        .rounded(CONTROL_RADIUS)
+                        .bg(rgb(CONTROL_HOVER))
+                        .opacity(part);
+                    // its gap shrinks along with it, without ever going out of the row, which would scroll
+                    let gap: Pixels = -GAP * (1. - part);
+                    let leaving: Div = if order == index { leaving.mr(gap) } else { leaving.ml(gap) };
+                    tabs.insert(index.min(tabs.len()), leaving.into_any_element());
+                }
+            }
+            What::Opened(index) if *index < tabs.len() => {
+                let tab: AnyElement = std::mem::replace(&mut tabs[*index], div().into_any_element());
+                tabs[*index] = self.measure.widen(part, tab).into_any_element();
+            }
+            What::Opened(_) => {}
+        }
+    }
+
     /// Takes the room it is given, or as much as the tabs need when nothing makes it grow.
-    pub fn render(&self, tabs: Vec<AnyElement>, active: usize, window: &Window, cx: &mut Context<T>) -> Div {
+    pub fn render(&self, mut tabs: Vec<AnyElement>, active: usize, window: &Window, cx: &mut Context<T>) -> Div {
+        self.follow_change(&mut tabs, active, window, cx);
         let get: fn(&mut T) -> &mut Self = self.behavior.strip;
         div()
             .relative()
@@ -83,7 +150,7 @@ impl<T: 'static> TabStrip<T> {
                     .min_w_0()
                     .h_full()
                     .items_center()
-                    .gap(px(4.))
+                    .gap(GAP)
                     .overflow_x_scroll()
                     .track_scroll(&self.scroll)
                     .children(tabs),
@@ -111,7 +178,10 @@ impl<T: 'static> TabStrip<T> {
                 }))
                 .p(px(6.))
                 // made again on every frame, so that it follows the row while it scrolls
-                .content(move |_, _, cx| view.update(cx, |view, cx| Self::render_list(view, count, behavior, cx)))
+                .content(move |_, window, cx| {
+                    let list: AnyElement = view.update(cx, |view, cx| Self::render_list(view, count, behavior, cx));
+                    unfolding("hidden-tabs-menu", list, window, cx)
+                })
                 .into_any_element(),
         )
     }

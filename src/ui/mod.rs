@@ -24,6 +24,7 @@ mod log_panel;
 mod markdown_view;
 mod merge_view;
 mod model;
+mod motion;
 mod operation;
 mod outline;
 mod prompt;
@@ -60,8 +61,9 @@ pub fn run(requested: Option<PathBuf>, folders: Option<UnboundedReceiver<Option<
     let settings: Settings = Settings::load();
     let first: Option<PathBuf> = requested.clone().or_else(|| settings.first_open().cloned());
     let early: Option<Early> = first.map(Early::open);
-    LazyLock::force(&widgets::CLOCK);
+    LazyLock::force(&motion::CLOCK);
     gpui_platform::application().with_assets(assets::Assets).run(move |cx: &mut App| {
+        motion::apply(settings.appearance.animations, cx);
         if let Err(error) = theme::install(cx) {
             eprintln!("Cannot load fonts: {error:#}");
         }

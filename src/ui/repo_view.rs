@@ -5,6 +5,7 @@ use super::files_panel::{FilesPanel, find_files};
 use super::layout::{self, Divider, DraggedDivider, GAP, Resize, SharedLayout, is_simple, layout, update_layout};
 use super::log_panel::LogPanel;
 use super::model::{Document, ModelEvent, RepoModel};
+use super::motion::Slide;
 use super::remotes_dialog::RemotesDialog;
 use super::status_bar::StatusBar;
 use super::theme::*;
@@ -19,6 +20,7 @@ use gpui_component::menu::{ContextMenuExt as _, PopupMenuItem};
 use gpui_component::tooltip::Tooltip;
 use mx_git_viewer::settings::{Layout, Panel, Zone};
 use std::borrow::Cow;
+use std::cell::Cell;
 
 const RAIL_WIDTH: f32 = 44.;
 
@@ -37,6 +39,10 @@ pub struct RepoView {
     /// Mouse over each panel, in the order of `Panel::ALL`.
     presences: [Presence; Panel::ALL.len()],
     resize: Option<Resize>,
+    /// Branches of the history, beside or above it.
+    branches_slide: Slide,
+    /// Panels that open and close, each one from its border of the window.
+    passages: [Passage; 3],
     /// Whether the files of a plain folder are shown. It has no other panel, so the arrangement does not apply.
     has_files: bool,
     /// A button of a panel is being dragged.
@@ -84,6 +90,8 @@ impl RepoView {
             presences: Default::default(),
             model,
             resize: None,
+            branches_slide: Slide::new(layout(cx).has_branches),
+            passages: Default::default(),
             is_moving: false,
             has_files: true,
             quiet: None,
@@ -91,6 +99,7 @@ impl RepoView {
             _subscriptions: subscriptions,
         };
         view.follow_layout(cx);
+        view.settle(cx);
         view
     }
 
@@ -99,6 +108,18 @@ impl RepoView {
         self.files.update(cx, |files, cx| files.set_visible(has_files, cx));
         self.refresh_panels(cx);
         cx.notify();
+    }
+
+    /// Puts every panel in place at once, before the repository comes on screen.
+    pub fn settle(&self, cx: &App) {
+        let arrangement: Cow<'_, Layout> = self.arrangement(cx);
+        for (passage, zone) in self.passages.iter().zip(Zone::ALL) {
+            passage.slide.snap(arrangement.shown_in(zone).is_some());
+        }
+        self.branches_slide.snap(layout(cx).has_branches);
+        self.commit.read(cx).settle(cx);
+        self.files.read(cx).settle(cx);
+        self.details.read(cx).settle(cx);
     }
 
     /// Opens files again, after the view of a plain folder and the one of its repository took the place of each other.
@@ -297,10 +318,11 @@ impl RepoView {
     }
 
     /// History in a column: branches, log and details on top of each other.
-    fn render_history_column(&self, height: f32, cx: &mut Context<Self>) -> AnyElement {
+    fn render_history_column(&self, height: f32, part: f32, cx: &mut Context<Self>) -> AnyElement {
         let height: f32 = height - f32::from(TOOLBAR_HEIGHT);
         let layout: &Layout = layout(cx);
-        let branches: Option<f32> = layout.has_branches.then_some(layout.branches_share);
+        let whole: f32 = height * layout.branches_share;
+        let branches: Option<f32> = (part > 0.).then_some(layout.branches_share * part);
         let details: f32 = layout.details_share;
         self.details.update(cx, |panel, _| panel.height = height * details);
         let row = |share: f32| div().flex_none().w_full().h(relative(share)).overflow_hidden().border_color(rgb(BORDER));
@@ -313,7 +335,11 @@ impl RepoView {
             .flex_col()
             .flex_1()
             .min_h_0()
-            .when_some(branches, |column, share| column.child(row(share).border_b_1().child(kept(&self.branches))))
+            .when_some(branches, |column, share| {
+                column.child(row(share).relative().border_b_1().child(
+                    div().absolute().left_0().right_0().bottom_0().h(px(whole)).child(kept(&self.branches)),
+                ))
+            })
             .child(div().flex_1().min_h_0().w_full().child(kept(&self.log)))
             .child(row(details).border_t_1().child(self.details.clone()));
         if let Some(share) = branches {
@@ -325,11 +351,13 @@ impl RepoView {
         div().flex().flex_col().size_full().child(panel_header("History")).child(content).into_any_element()
     }
 
-    fn render_history(&self, width: f32, height: f32, cx: &mut Context<Self>) -> AnyElement {
-        let widths: Option<(f32, f32)> = layout::history_widths(layout(cx), width);
+    fn render_history(&self, width: f32, height: f32, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let part: f32 = self.branches_slide.toward(layout(cx).has_branches, window, cx);
+        let widths: Option<(f32, f32)> = layout::history_widths(layout(cx), width, part);
+        let whole: f32 = layout::history_widths(layout(cx), width, 1.).map_or(0., |(branches, _)| branches);
         self.log.update(cx, |log, _| log.is_narrow = widths.is_none());
         let Some((branches, details)) = widths else {
-            return self.render_history_column(height, cx);
+            return self.render_history_column(height, part, cx);
         };
         self.details.update(cx, |panel, _| panel.height = height - f32::from(TOOLBAR_HEIGHT));
         let column = |width: f32| div().flex_none().h_full().w(px(width)).overflow_hidden();
@@ -343,7 +371,10 @@ impl RepoView {
             .flex_1()
             .min_h_0()
             .when(branches > 0., |row| {
-                row.child(column(branches).border_r_1().border_color(rgb(BORDER)).child(kept(&self.branches)))
+                row.child(column(branches).relative().border_r_1().border_color(rgb(BORDER)).child(
+                    // slides as a whole, without being drawn again
+                    div().absolute().top_0().bottom_0().right_0().w(px(whole)).child(kept(&self.branches)),
+                ))
             })
             .child(div().flex_1().min_w_0().h_full().child(kept(&self.log)))
             .child(column(details).border_l_1().border_color(rgb(BORDER)).child(self.details.clone()));
@@ -372,7 +403,7 @@ impl RepoView {
             .child(match panel {
                 Panel::Files => kept(&self.files),
                 Panel::Changes => kept(&self.commit),
-                Panel::History => self.render_history(width, height, cx),
+                Panel::History => self.render_history(width, height, window, cx),
             })
             .children(presence.reveal(hide, window))
             .child(presence.watch(cx.weak_entity(), move |this: &mut Self| &mut this.presences[panel as usize]))
@@ -384,30 +415,95 @@ impl RepoView {
         let [left, bottom, right] = Zone::ALL.map(|zone| arrangement.shown_in(zone));
         let (left_width, right_width): (f32, f32) = layout::column_widths(&arrangement, available);
         let share: f32 = layout(cx).bottom_share;
-        let column_height: f32 = if bottom.is_some() { height * (1. - share) - GAP } else { height };
+        let [left_way, bottom_way, right_way] = &self.passages;
+        let left: Option<Passing> = left_way.follow(left, left_width, &arrangement, window, cx);
+        let bottom: Option<Passing> = bottom_way.follow(bottom, height * share, &arrangement, window, cx);
+        let right: Option<Passing> = right_way.follow(right, right_width, &arrangement, window, cx);
+        let column_height: f32 = height - bottom.map_or(0., |bottom| (bottom.size + GAP) * bottom.part);
+        // what slides keeps its size, under the border that it comes from
+        let passage = |part: f32| div().relative().flex_none().when(part < 1., |passage| passage.overflow_hidden());
         let mut row: Div = div().flex().flex_1().min_h_0().w_full();
-        if let Some(panel) = left {
-            let divider: Divider = Divider::Zone(Zone::LeftTop);
-            row = row
-                .child(div().flex_none().h_full().w(px(left_width)).child(self.render_panel(panel, left_width, column_height, window, cx)))
-                .child(layout::divider(divider, left_width, 1., cx, Self::begin_resize).flex_none());
+        if let Some(Passing { panel, size, part }) = left {
+            let divider = layout::divider(Divider::Zone(Zone::LeftTop), size, 1., cx, Self::begin_resize);
+            row = row.child(
+                passage(part).h_full().w(px((size + GAP) * part)).child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .right_0()
+                        .flex()
+                        .child(div().flex_none().h_full().w(px(size)).child(self.render_panel(panel, size, column_height, window, cx)))
+                        .child(divider.flex_none()),
+                ),
+            );
         }
         let viewer: Div = island().relative().child(self.viewer.clone()).child(corners());
         row = row.child(div().flex_1().min_w_0().h_full().child(viewer));
-        if let Some(panel) = right {
-            let divider: Divider = Divider::Zone(Zone::RightTop);
-            row = row
-                .child(layout::divider(divider, right_width, 1., cx, Self::begin_resize).flex_none())
-                .child(div().flex_none().h_full().w(px(right_width)).child(self.render_panel(panel, right_width, column_height, window, cx)));
+        if let Some(Passing { panel, size, part }) = right {
+            let divider = layout::divider(Divider::Zone(Zone::RightTop), size, 1., cx, Self::begin_resize);
+            row = row.child(
+                passage(part).h_full().w(px((size + GAP) * part)).child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .left_0()
+                        .flex()
+                        .child(divider.flex_none())
+                        .child(div().flex_none().h_full().w(px(size)).child(self.render_panel(panel, size, column_height, window, cx))),
+                ),
+            );
         }
         let mut stack: Div = div().flex().flex_col().size_full().child(row);
-        if let Some(panel) = bottom {
-            let divider: Divider = Divider::Zone(Zone::LeftBottom);
-            stack = stack
-                .child(layout::divider(divider, share, height, cx, Self::begin_resize).flex_none())
-                .child(div().flex_none().w_full().h(relative(share)).child(self.render_panel(panel, available, height * share, window, cx)));
+        if let Some(Passing { panel, size, part }) = bottom {
+            let divider = layout::divider(Divider::Zone(Zone::LeftBottom), share, height, cx, Self::begin_resize);
+            stack = stack.child(
+                passage(part).w_full().h(px((size + GAP) * part)).child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .right_0()
+                        .top_0()
+                        .flex()
+                        .flex_col()
+                        .child(divider.flex_none())
+                        .child(div().flex_none().w_full().h(px(size)).child(self.render_panel(panel, available, size, window, cx))),
+                ),
+            );
         }
         stack.into_any_element()
+    }
+}
+
+/// Way of a panel in and out of its zone.
+#[derive(Default)]
+struct Passage {
+    slide: Slide,
+    /// Panel to draw until it is gone, with its size.
+    last: Cell<Option<(Panel, f32)>>,
+}
+
+/// Panel on screen, whole or on its way. `size` is the one that it has once it is in place.
+#[derive(Clone, Copy)]
+struct Passing {
+    panel: Panel,
+    size: f32,
+    part: f32,
+}
+
+impl Passage {
+    fn follow(&self, shown: Option<Panel>, size: f32, arrangement: &Layout, window: &Window, cx: &App) -> Option<Passing> {
+        // a panel cannot be drawn twice: the one that moved to another zone is already there
+        if shown.is_none() && self.last.get().is_some_and(|(panel, _)| arrangement.is_open(panel)) {
+            self.slide.snap(false);
+        }
+        let part: f32 = self.slide.toward(shown.is_some(), window, cx);
+        if let Some(panel) = shown {
+            self.last.set(Some((panel, size)));
+        }
+        if part == 0. { self.last.set(None); }
+        self.last.get().map(|(panel, size)| Passing { panel, size, part })
     }
 }
 

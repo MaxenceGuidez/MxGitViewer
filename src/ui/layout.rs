@@ -1,3 +1,4 @@
+use super::motion;
 use super::theme::*;
 use gpui::{
     App, AppContext as _, BorrowAppContext as _, Context, Div, DragMoveEvent, Global, InteractiveElement as _, IntoElement, MouseButton,
@@ -63,6 +64,7 @@ pub fn update_appearance(cx: &mut App, update: impl FnOnce(&mut Appearance)) {
         update(&mut shared.appearance);
         *shared = SharedLayout::new(shared.chosen.clone(), shared.appearance);
     });
+    motion::apply(appearance(cx).animations, cx);
 }
 
 /// Border that can be dragged.
@@ -147,6 +149,7 @@ pub fn divider<T: 'static>(
             begin(this, Resize { divider, origin: event.position, start: size, extent });
         }))
         .on_drag(DraggedDivider(divider), move |_, _, _, cx| cx.new(|_| DraggedDivider(divider)))
+        .rounded_full()
         .hover(|style| style.bg(rgb(CONTROL_BORDER)));
     match divider {
         Divider::Zone(Zone::LeftBottom)
@@ -168,9 +171,10 @@ pub fn column_widths(layout: &Layout, available: f32) -> (f32, f32) {
 }
 
 /// Widths of the branches and of the commit details in a history that wide. None when it is a narrow column.
-pub fn history_widths(layout: &Layout, available: f32) -> Option<(f32, f32)> {
+/// `part` is the one of the branches on screen, while they slide.
+pub fn history_widths(layout: &Layout, available: f32, part: f32) -> Option<(f32, f32)> {
     if available < HISTORY_MIN_WIDTH { return None; }
-    let branches: f32 = if layout.has_branches { layout.branches_width } else { 0. };
+    let branches: f32 = layout.branches_width * part;
     let factor: f32 = ((available - LOG_MIN_WIDTH) / (branches + layout.details_width)).min(1.);
     Some(((branches * factor).round(), (layout.details_width * factor).round()))
 }
@@ -189,9 +193,9 @@ mod tests {
         layout.set_open(Panel::History, true);
         assert_eq!(column_widths(&layout, 1500.), (350., 350.));
         assert_eq!(column_widths(&layout, 670.), (175., 175.));
-        assert_eq!(history_widths(&layout, 1000.), Some((210., 290.)));
-        assert_eq!(history_widths(&layout, 640.), Some((126., 174.)));
-        assert_eq!(history_widths(&layout, 350.), None);
+        assert_eq!(history_widths(&layout, 1000., 1.), Some((210., 290.)));
+        assert_eq!(history_widths(&layout, 640., 1.), Some((126., 174.)));
+        assert_eq!(history_widths(&layout, 350., 1.), None);
     }
 
     #[test]

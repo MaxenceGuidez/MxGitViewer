@@ -1,5 +1,6 @@
 use super::operation::{HAS_CONFLICTS, has_conflicts};
 use super::inclusion::Inclusion;
+use super::motion::{Asker, Cue};
 use super::rewriting;
 use super::theme::TURN;
 use crate::memory;
@@ -42,6 +43,10 @@ const FETCH_LONGEST_PERIOD: Duration = Duration::from_secs(15 * 60);
 /// Time between two looks when the repository keeps coming back on screen.
 const FETCH_PAUSE: Duration = Duration::from_secs(10);
 const FETCHING: &str = "Fetching…";
+const PULLING: &str = "Pulling…";
+pub const PUSHING: &str = "Pushing…";
+pub const CHECKING_OUT: &str = "Checking out…";
+const FORCE_PUSHING: &str = "Force pushing…";
 const REFRESHING: &str = "Refreshing…";
 /// Leaves the first moments to what is on screen.
 const FETCH_DELAY: Duration = Duration::from_millis(500);
@@ -86,6 +91,10 @@ impl Document {
 pub enum ModelEvent {
     /// A new history or filter result is available.
     LogChanged,
+    /// The user just made a commit.
+    Committed,
+    /// Commits just reached a remote.
+    Pushed,
     StatusChanged,
     DetailsChanged,
     /// Scroll the log to the selected commit.
@@ -583,6 +592,19 @@ impl RepoModel {
     /// Whether the remotes are being asked what is new, by the user or in the background.
     pub fn is_asking_remotes(&self) -> bool {
         self.is_fetching || self.busy.as_deref() == Some(FETCHING)
+    }
+
+    pub fn is_pulling(&self) -> bool {
+        self.busy.as_deref() == Some(PULLING)
+    }
+
+    /// Whether a job is running, by its name in the status bar.
+    pub fn is_running(&self, label: &str) -> bool {
+        self.busy.as_deref() == Some(label)
+    }
+
+    pub fn is_pushing(&self) -> bool {
+        self.busy.as_deref().is_some_and(|label| [PUSHING, FORCE_PUSHING].contains(&label))
     }
 
     fn reload(&mut self, cx: &mut Context<Self>) {
@@ -1132,6 +1154,7 @@ impl RepoModel {
 
     /// Lines left out of a commit stay out of the next one until they are picked.
     pub fn forget_committed(&mut self, committed: &[(FileChange, Inclusion)], cx: &mut Context<Self>) {
+        cx.emit(ModelEvent::Committed);
         let is_sharing_files: bool = self.shares_files();
         for (change, inclusion) in committed {
             if is_sharing_files {
@@ -1221,6 +1244,7 @@ impl RepoModel {
             return Task::ready(false);
         }
         self.busy = Some(label.into());
+        let asker: Option<Asker> = Asker::last();
         cx.emit(ModelEvent::Activity);
         cx.notify();
         let workdir: PathBuf = self.workdir.clone();
@@ -1229,6 +1253,12 @@ impl RepoModel {
             let result: Result<()> = work.await;
             let is_ok: bool = result.is_ok();
             let _ = this.update(cx, |this, cx| {
+                if is_ok && this.is_pushing() {
+                    cx.emit(ModelEvent::Pushed);
+                }
+                if let Some(asker) = asker.filter(|_| !is_ok) {
+                    asker.answer(Cue::Refused, cx);
+                }
                 this.busy = None;
                 cx.emit(ModelEvent::Activity);
                 match (result, success) {
@@ -1425,7 +1455,7 @@ impl RepoModel {
     }
 
     pub fn pull(&mut self, cx: &mut Context<Self>) {
-        self.bring("Pulling…", &["pull", "--no-edit"], cx);
+        self.bring(PULLING, &["pull", "--no-edit"], cx);
     }
 
     pub fn push(&mut self, cx: &mut Context<Self>) {
@@ -1442,7 +1472,7 @@ impl RepoModel {
         }
         let success: SharedString = format!("Pushed {branch}").into();
         let job = |workdir: &Path| command::run(workdir, &["push"]).map(drop);
-        self.execute_remotely("Pushing…", Some(success), job, cx).detach();
+        self.execute_remotely(PUSHING, Some(success), job, cx).detach();
     }
 
     /// Pushes a branch, which goes on with the one of this remote when `is_followed`.
@@ -1452,7 +1482,7 @@ impl RepoModel {
             let args: &[&str] = if is_followed { &["push", "--set-upstream"] } else { &["push"] };
             command::run(workdir, &[args, &[&remote, &branch]].concat()).map(drop)
         };
-        self.execute_remotely("Pushing…", Some(success), job, cx).detach();
+        self.execute_remotely(PUSHING, Some(success), job, cx).detach();
     }
 
     /// Whether a remote has the commit, as of the last fetch.
@@ -1506,7 +1536,7 @@ impl RepoModel {
         let (remote, branch): (String, String) = (remote.to_owned(), branch.to_owned());
         let success: SharedString = format!("Force pushed to {upstream}").into();
         let job = move |workdir: &Path| rewrite::force_push(workdir, &remote, &branch, expected);
-        self.execute_remotely("Force pushing…", Some(success), job, cx).detach();
+        self.execute_remotely(FORCE_PUSHING, Some(success), job, cx).detach();
     }
 
     /// Where the current branch can go back to, until what was rewritten is pushed with something else.

@@ -120,7 +120,8 @@ impl Render for StatusBar {
                 .gap(px(6.))
                 .text_size(SMALL_FONT_SIZE)
                 .text_color(rgb(LINK))
-                .child(spinner(px(12.), rgb(LINK)))
+                // still, it would look stuck
+                .when(!cx.reduce_motion(), |label| label.child(spinner(px(12.), rgb(LINK))))
                 .child(label)
         });
         if is_simple(cx) {

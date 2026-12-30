@@ -401,7 +401,7 @@ const EDITOR: &[Section] = &[
         topics: &[
             topic(
                 Sample::Icon("user-round-pen", TEXT_DIM),
-                "Show or hide the blame",
+                "Show blame",
                 "Beside the text of a file, or both sides of a diff: when each line last changed, and by whom",
             ),
             topic(Sample::Background(BLAME_LATEST), "Strong blue", "Lines of the latest commits. The older a commit, the fainter"),

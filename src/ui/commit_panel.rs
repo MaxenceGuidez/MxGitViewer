@@ -4,13 +4,14 @@ use super::drops;
 use super::file_picker::{Entry, FilePicker, Files};
 use super::layout::{self, Divider, DraggedDivider, GAP, Resize, SharedLayout, appearance, is_simple, layout, update_layout};
 use super::model::{Document, ModelEvent, RepoModel};
+use super::motion::{Asker, Cue, Motion, STASH, Slide, Unfold, beating, tucked};
 use super::operation::{self, HAS_CONFLICTS};
 use super::prompt::{self, Prompt};
 use super::theme::*;
 use super::tree::{Node, TreeRow, flat_rows, tree_rows};
 use super::widgets::{
-    DraggedLabel, Refusable as _, Turn, button, checkbox, chevron, dragged_label, empty_state, file_label, icon, icon_button, panel_header,
-    path_icon, path_menus, refresh_button, selected_row, separator, toggle_button, toolbar,
+    DraggedLabel, Refusable as _, button, checkbox, dragged_label, drawn_button, empty_state, file_label, icon, icon_button, panel_header,
+    path_icon, path_menus, refresh_button, selected_row, separator, toggle_button, toolbar, TextButton,
 };
 use anyhow::Result;
 use gpui::{
@@ -18,7 +19,7 @@ use gpui::{
     MouseDownEvent, ParentElement as _, Render, Size, Stateful, StatefulInteractiveElement as _, Styled as _, Subscription, Task,
     UniformListScrollHandle, Window, div, prelude::FluentBuilder as _, px, relative, rgb, uniform_list,
 };
-use gpui_component::button::{Button, ButtonVariants as _};
+use gpui_component::button::ButtonVariants as _;
 use gpui_component::input::{InputEvent, Textarea, TextareaState};
 use gpui_component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
 use gpui_component::scroll::Scrollbar;
@@ -40,6 +41,7 @@ pub const NO_NEW_FILE: &str = "There is no new file";
 pub const NOTHING_TO_ROLL_BACK: &str = "There is nothing to roll back";
 
 const FORM_MIN_HEIGHT: f32 = 120.;
+const STASHING: &str = "Stashing…";
 
 #[derive(Clone, Debug)]
 enum Row {
@@ -72,9 +74,12 @@ pub struct CommitPanel {
     selected: FxHashSet<String>,
     anchor: Option<usize>,
     context: Option<MenuTarget>,
-    turn: Turn,
+    motion: Motion,
+    stashing: Motion,
+    unfold: Unfold,
     /// Grouping the rows were made with.
     was_flat: bool,
+    folding: Slide,
     /// Size of the panel, given by the one that places it.
     pub size: Size<f32>,
     resize: Option<Resize>,
@@ -90,8 +95,10 @@ impl CommitPanel {
                 match event {
                     ModelEvent::StatusChanged => this.rebuild(cx),
                     ModelEvent::Activity => {
-                        let is_on: bool = this.model.read(cx).is_refreshing();
-                        this.turn.follow(is_on, |this| &mut this.turn, cx);
+                        let model: &RepoModel = this.model.read(cx);
+                        let (is_refreshing, is_stashing): (bool, bool) = (model.is_refreshing(), model.is_running(STASHING));
+                        this.motion.follow(is_refreshing, |this| &mut this.motion, cx);
+                        this.stashing.follow(is_stashing, |this| &mut this.stashing, cx);
                     }
                     _ => {}
                 }
@@ -116,8 +123,11 @@ impl CommitPanel {
             selected: FxHashSet::default(),
             anchor: None,
             context: None,
-            turn: Turn::default(),
+            motion: Motion::default(),
+            stashing: Motion::default(),
+            unfold: Unfold::default(),
             was_flat: false,
+            folding: Slide::new(!layout(cx).is_changes_flat),
             size: Size::default(),
             resize: None,
             scroll: UniformListScrollHandle::new(),
@@ -125,6 +135,11 @@ impl CommitPanel {
         };
         panel.rebuild(cx);
         panel
+    }
+
+    /// Puts the buttons in place at once.
+    pub fn settle(&self, cx: &App) {
+        self.folding.snap(!layout(cx).is_changes_flat);
     }
 
     fn rebuild(&mut self, cx: &mut Context<Self>) {
@@ -228,10 +243,14 @@ impl CommitPanel {
             command::commit(workdir, &request)
         };
         let success: String = format!("Committed {}", count_label(count));
+        let asker: Option<Asker> = Asker::last();
         let task = self.model.update(cx, |model, cx| model.execute("Committing…", Some(success.into()), job, cx));
         cx.spawn_in(window, async move |this, cx| {
             if !task.await { return; }
             let _ = this.update_in(cx, |this, window, cx| {
+                if let Some(asker) = asker {
+                    asker.answer(Cue::Done, cx);
+                }
                 this.model.update(cx, |model, cx| model.forget_committed(&committed, cx));
                 this.message.update(cx, |message, cx| message.set_value("", window, cx));
                 if then_push {
@@ -357,10 +376,19 @@ impl CommitPanel {
             cx.notify();
             return;
         }
-        if !self.collapsed.remove(path) {
-            self.collapsed.insert(path.to_owned());
+        self.toggle(index, path, cx);
+    }
+
+    /// Opens or closes what a row holds.
+    fn toggle(&mut self, row: usize, key: &str, cx: &mut Context<Self>) {
+        let is_open: bool = self.collapsed.remove(key);
+        if !is_open {
+            self.collapsed.insert(key.to_owned());
         }
+        let before: usize = self.rows.len();
+        self.unfold.turn(row, is_open, cx);
         self.rebuild(cx);
+        self.unfold.follow(before, self.rows.len());
     }
 
     /// A directory is once all of its files are. An open one with the only file selected looks like more than what it is.
@@ -437,7 +465,7 @@ impl CommitPanel {
             if !message.is_empty() {
                 args.extend(["-m", &message]);
             }
-            model.update(cx, |model, cx| model.git("Stashing…", &args, cx));
+            model.update(cx, |model, cx| model.git(STASHING, &args, cx));
         });
     }
 
@@ -481,7 +509,7 @@ impl CommitPanel {
             .rounded(px(5.))
             .when(is_context, |row| row.bg(rgb(SELECTION)))
             .when(!is_context, |row| row.hover(|style| style.bg(rgb(HOVER))))
-            .child(if count > 0 { chevron(is_open).into_any_element() } else { div().w(px(14.)).into_any_element() })
+            .child(if count > 0 { self.unfold.chevron(index, is_open).into_any_element() } else { div().w(px(14.)).into_any_element() })
             .when(count > 0, |row| {
                 row.child(checkbox(("section", index), is_any, !is_all).on_click(cx.listener(
                     move |this, _, _, cx| {
@@ -500,10 +528,7 @@ impl CommitPanel {
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.context = Some(MenuTarget::Section(list));
                 this.selected.clear();
-                if !this.collapsed.remove(&key) {
-                    this.collapsed.insert(key.clone());
-                }
-                this.rebuild(cx);
+                this.toggle(index, &key, cx);
             }))
             .on_mouse_down(MouseButton::Right, cx.listener(move |this, _, _, cx| {
                 this.context = Some(MenuTarget::Section(list));
@@ -529,7 +554,12 @@ impl CommitPanel {
             .into_any_element()
     }
 
-    fn render_rows(&mut self, range: Range<usize>, _window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn render_rows(&mut self, range: Range<usize>, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let count: usize = self.rows.len();
+        self.unfold.draw(range, count, TREE_ROW_HEIGHT, window, |range| self.draw_rows(range, cx))
+    }
+
+    fn draw_rows(&self, range: Range<usize>, cx: &mut Context<Self>) -> Vec<AnyElement> {
         range
             .filter_map(|index| Some((index, self.rows.get(index)?.clone())))
             .map(|(index, row)| match row {
@@ -565,7 +595,7 @@ impl CommitPanel {
                 let files: Vec<String> = paths.clone();
                 let dragged: Vec<String> = if is_selected { self.selected.iter().cloned().collect() } else { paths.clone() };
                 let workdir: PathBuf = model.workdir.clone();
-                base.child(chevron(is_open))
+                base.child(self.unfold.chevron(index, is_open))
                     .child(checkbox(("directory", index), is_any, !is_all).on_click(cx.listener(
                         move |this, _, _, cx| {
                             cx.stop_propagation();
@@ -642,20 +672,25 @@ impl CommitPanel {
         Some((text, if is_waiting { YELLOW } else { TEXT_FAINT }))
     }
 
-    fn render_toolbar(&self, cx: &mut Context<Self>) -> Div {
+    fn render_toolbar(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         let model: &RepoModel = self.model.read(cx);
         let has_tracked: bool = tracked(&model.status.changes).next().is_some();
         let is_clean: bool = model.has_status && model.status.changes.is_empty();
         let stash_refusal: Option<&'static str> =
             model.in_progress().or(is_clean.then_some("There is nothing to stash"));
         let bar: Div = toolbar()
-            .child(refresh_button("refresh-changes", &self.turn, &self.model))
+            .child(refresh_button("refresh-changes", &self.motion, &self.model))
             .child(icon_button("rollback", "undo-2", if has_tracked { "Rollback" } else { NOTHING_TO_ROLL_BACK }, has_tracked).on_click(cx.listener(
                 |this, _, window, cx| this.rollback(this.selected_changes(cx), window, cx),
             )));
         if is_simple(cx) { return bar; }
+        let stash_name: &str = stash_refusal.unwrap_or("Stash all changes");
+        let stash: Stateful<Div> = match self.stashing.is_on() {
+            true => drawn_button("stash", self.stashing.draw(&STASH, px(15.), rgb(TEXT)), stash_name, false),
+            false => icon_button("stash", "archive", stash_name, stash_refusal.is_none()),
+        };
         bar.child(
-            icon_button("stash", "archive", stash_refusal.unwrap_or("Stash all changes"), stash_refusal.is_none())
+            stash
                 .when(stash_refusal.is_none(), |button| {
                     button.on_click(cx.listener(|this, _, window, cx| this.stash(window, cx)))
                 }),
@@ -668,16 +703,12 @@ impl CommitPanel {
         .child(toggle_button("group-changes", "folder-tree", "Group by directory", !self.was_flat).on_click(
             |_, _, cx| update_layout(cx, |layout| layout.is_changes_flat = !layout.is_changes_flat),
         ))
-        .when(!self.was_flat, |bar| {
-            bar.child(
-                icon_button("expand-changes", "chevrons-up-down", "Expand all", true)
-                    .on_click(cx.listener(|this, _, _, cx| this.toggle_directories(true, cx))),
-            )
-            .child(
-                icon_button("collapse-changes", "chevrons-down-up", "Collapse all", true)
-                    .on_click(cx.listener(|this, _, _, cx| this.toggle_directories(false, cx))),
-            )
-        })
+        .children(tucked(self.folding.toward(!self.was_flat, window, cx), [
+            icon_button("expand-changes", "chevrons-up-down", "Expand all", true)
+                .on_click(cx.listener(|this, _, _, cx| this.toggle_directories(true, cx))),
+            icon_button("collapse-changes", "chevrons-down-up", "Collapse all", true)
+                .on_click(cx.listener(|this, _, _, cx| this.toggle_directories(false, cx))),
+        ]))
         .children(self.link(cx).map(|(text, color)| {
             div().flex().flex_1().justify_end().child(
                 div()
@@ -700,7 +731,7 @@ impl CommitPanel {
         } else {
             format!("{name} in progress")
         };
-        let main: Button = match has_conflicts {
+        let main: TextButton = match has_conflicts {
             true => button("resolve", "Resolve")
                 .outline()
                 .on_click(cx.listener(|this, _, _, cx| operation::resolve(&this.model, cx))),
@@ -716,7 +747,10 @@ impl CommitPanel {
             .px(px(12.))
             .py(px(8.))
             .bg(rgb(0x3d3223))
-            .child(icon("triangle-alert", px(15.), rgb(YELLOW)))
+            .child(match has_conflicts {
+                true => beating("conflicts", icon("triangle-alert", px(15.), rgb(YELLOW))),
+                false => icon("triangle-alert", px(15.), rgb(YELLOW)).into_any_element(),
+            })
             .child(div().flex_1().min_w_0().truncate().child(text))
             .child(main)
             .child(button("abort", "Abort").outline().on_click(
@@ -1037,7 +1071,7 @@ fn section_menu(
 }
 
 impl Render for CommitPanel {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let model: &RepoModel = self.model.read(cx);
         let included: usize = included(model).len();
         let is_busy: bool = model.busy.is_some();
@@ -1053,7 +1087,7 @@ impl Render for CommitPanel {
             () => None,
         };
         let committing = |id: &'static str, label: &'static str| {
-            let button: Button = button(id, label).disabled(refusal.is_some());
+            let button: TextButton = button(id, label).disabled(refusal.is_some());
             if let Some(reason) = refusal { button.tooltip(reason) } else { button }
         };
         let count: usize = self.rows.len();
@@ -1066,7 +1100,7 @@ impl Render for CommitPanel {
             .flex_1()
             .min_w_0()
             .min_h_0()
-            .child(self.render_toolbar(cx))
+            .child(self.render_toolbar(window, cx))
             .children(operation.map(|operation| self.render_operation(operation, cx)))
             .child(
                 div()

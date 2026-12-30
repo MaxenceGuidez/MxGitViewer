@@ -1,16 +1,17 @@
 use super::layout::{is_simple, layout, update_layout};
+use super::motion::{Slide, Unfold, tucked};
 use super::theme::*;
 use super::tree::{Located, Node, TreeRow, flat_rows, tree_rows};
 use super::widgets::{
-    button, checkbox, chevron, closes_from_title_bar, empty_state, icon, icon_button, path_icon, search_field, separator,
-    toggle_button,
+    button, checkbox, closes_from_title_bar, empty_state, icon, icon_button, path_icon, search_field, separator,
+    toggle_button, TextButton,
 };
 use gpui::{
     AnyElement, App, AppContext as _, Context, Div, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Render, Rgba,
     SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Subscription, Task, UniformListScrollHandle, Window, div,
     prelude::FluentBuilder as _, px, rgb, uniform_list,
 };
-use gpui_component::button::{Button, ButtonVariants as _};
+use gpui_component::button::ButtonVariants as _;
 use gpui_component::input::{InputEvent, InputState};
 use gpui_component::scroll::Scrollbar;
 use gpui_component::{Disableable as _, WindowExt as _};
@@ -148,6 +149,8 @@ struct PickerView {
     counts: FxHashMap<String, usize>,
     open: FxHashSet<String>,
     rows: Vec<TreeRow>,
+    folding: Slide,
+    unfold: Unfold,
     is_loading: bool,
     error: Option<SharedString>,
     scroll: UniformListScrollHandle,
@@ -174,6 +177,8 @@ impl PickerView {
             counts: FxHashMap::default(),
             open: FxHashSet::default(),
             rows: Vec::new(),
+            folding: Slide::new(!layout(cx).is_picker_flat),
+            unfold: Unfold::default(),
             is_loading: false,
             error: None,
             scroll: UniformListScrollHandle::new(),
@@ -338,7 +343,7 @@ impl PickerView {
                 let is_all: bool = selected == *count;
                 let is_open: bool = self.open.contains(path) || !self.query(cx).is_empty();
                 let (picked, toggled): (String, String) = (path.clone(), path.clone());
-                base.child(chevron(is_open))
+                base.child(self.unfold.chevron(index, is_open))
                     .child(checkbox(("directory", index), selected > 0, !is_all).on_click(cx.listener(
                         move |this, _, _, cx| {
                             cx.stop_propagation();
@@ -349,10 +354,14 @@ impl PickerView {
                     .child(div().truncate().child(label.clone()))
                     .child(div().flex_none().text_color(rgb(TEXT_FAINT)).child(count.to_string()))
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        if !this.open.remove(&toggled) {
+                        let is_open: bool = !this.open.remove(&toggled);
+                        if is_open {
                             this.open.insert(toggled.clone());
                         }
+                        let before: usize = this.rows.len();
+                        this.unfold.turn(index, is_open, cx);
                         this.rebuild(cx);
+                        this.unfold.follow(before, this.rows.len());
                     }))
                     .into_any_element()
             }
@@ -385,11 +394,16 @@ impl PickerView {
         }
     }
 
-    fn render_rows(&mut self, range: Range<usize>, _window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn render_rows(&mut self, range: Range<usize>, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let count: usize = self.rows.len();
+        self.unfold.draw(range, count, TREE_ROW_HEIGHT, window, |range| self.draw_rows(range, cx))
+    }
+
+    fn draw_rows(&self, range: Range<usize>, cx: &mut Context<Self>) -> Vec<AnyElement> {
         range.filter_map(|index| Some(self.render_row(index, self.rows.get(index)?, cx))).collect()
     }
 
-    fn render_toolbar(&self, cx: &mut Context<Self>) -> Div {
+    fn render_toolbar(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         let is_flat: bool = layout(cx).is_picker_flat;
         let bar: Div = div()
             .flex()
@@ -405,16 +419,12 @@ impl PickerView {
                     this.rebuild(cx);
                 },
             )))
-            .when(!is_flat, |bar| {
-                bar.child(
-                    icon_button("expand-picker", "chevrons-up-down", "Expand all", true)
-                        .on_click(cx.listener(|this, _, _, cx| this.toggle_all(true, cx))),
-                )
-                .child(
-                    icon_button("collapse-picker", "chevrons-down-up", "Collapse all", true)
-                        .on_click(cx.listener(|this, _, _, cx| this.toggle_all(false, cx))),
-                )
-            })
+            .children(tucked(self.folding.toward(!is_flat, window, cx), [
+                icon_button("expand-picker", "chevrons-up-down", "Expand all", true)
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_all(true, cx))),
+                icon_button("collapse-picker", "chevrons-down-up", "Collapse all", true)
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_all(false, cx))),
+            ]))
     }
 
     fn render_footer(&self, cx: &mut Context<Self>) -> Div {
@@ -426,7 +436,7 @@ impl PickerView {
             count => format!("{count} files selected"),
         };
         let view: Entity<Self> = cx.entity();
-        let confirm: Button = button("confirm", self.options.confirm.clone())
+        let confirm: TextButton = button("confirm", self.options.confirm.clone())
             .disabled(!self.can_submit())
             .on_click(move |_, window, cx| Self::submit(&view, window, cx));
         div()
@@ -455,7 +465,7 @@ impl PickerView {
 }
 
 impl Render for PickerView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let count: usize = self.rows.len();
         let notice: Option<SharedString> = match &self.error {
             Some(error) => Some(error.clone()),
@@ -473,7 +483,7 @@ impl Render for PickerView {
             .when_some(self.options.message.clone(), |body, message| {
                 body.child(div().text_color(rgb(TEXT_DIM)).child(message))
             })
-            .child(self.render_toolbar(cx))
+            .child(self.render_toolbar(window, cx))
             .child(
                 div()
                     .relative()

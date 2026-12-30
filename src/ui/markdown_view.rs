@@ -578,14 +578,14 @@ impl Searchable for Page {
 }
 
 impl Render for Page {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .flex()
             .flex_col()
             .size_full()
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_search_key))
-            .children(self.finder.bar().cloned())
+            .children(self.finder.render(window, cx))
             .child(self.render_page(cx))
     }
 }

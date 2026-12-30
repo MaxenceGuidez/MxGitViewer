@@ -1,11 +1,12 @@
 use super::drops;
 use super::layout::{self, Divider, DraggedDivider, GAP, Resize, SharedLayout, is_simple, layout, update_layout};
 use super::model::{Document, ModelEvent, RepoModel};
+use super::motion::{Slide, Unfold, tucked};
 use super::theme::*;
 use super::time;
 use super::tree::{Node, TreeRow, flat_rows, tree_rows};
 use super::widgets::{
-    button, chevron, copy, dragged_label, empty_state, file_label, icon, icon_button, path_icon, path_menus,
+    button, copy, dragged_label, empty_state, file_label, icon, icon_button, path_icon, path_menus,
     ref_label, selectable, toggle_button, toolbar,
     Refusable as _,
 };
@@ -37,6 +38,8 @@ pub struct DetailsPanel {
     collapsed: FxHashSet<String>,
     /// Grouping the rows were made with.
     was_flat: bool,
+    folding: Slide,
+    unfold: Unfold,
     rows: Vec<TreeRow>,
     selected: Option<usize>,
     shown: Option<ObjectId>,
@@ -45,6 +48,8 @@ pub struct DetailsPanel {
     /// Tags of the commit that have a message, and what is known of them.
     tags: Vec<(String, ObjectId)>,
     annotations: Vec<Annotation>,
+    /// Tag whose card was clicked last, unless something else was.
+    pointed_tag: Option<String>,
     annotations_task: Option<Task<()>>,
     /// Height of the panel, given by the one that places it.
     pub height: f32,
@@ -82,12 +87,15 @@ impl DetailsPanel {
             model,
             collapsed: FxHashSet::default(),
             was_flat: false,
+            folding: Slide::new(!layout(cx).is_details_flat),
+            unfold: Unfold::default(),
             rows: Vec::new(),
             selected: None,
             shown: None,
             followed: None,
             tags: Vec::new(),
             annotations: Vec::new(),
+            pointed_tag: None,
             annotations_task: None,
             height: 0.,
             resize: None,
@@ -139,6 +147,7 @@ impl DetailsPanel {
         if self.tags == tags { return; }
         self.tags = tags.clone();
         self.annotations.clear();
+        self.pointed_tag = None;
         cx.notify();
         if tags.is_empty() {
             self.annotations_task = None;
@@ -178,7 +187,12 @@ impl DetailsPanel {
         self.model.update(cx, |_, cx| cx.emit(ModelEvent::Open(document)));
     }
 
-    fn render_rows(&mut self, range: Range<usize>, _window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn render_rows(&mut self, range: Range<usize>, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let count: usize = self.rows.len();
+        self.unfold.draw(range, count, TREE_ROW_HEIGHT, window, |range| self.draw_rows(range, cx))
+    }
+
+    fn draw_rows(&self, range: Range<usize>, cx: &mut Context<Self>) -> Vec<AnyElement> {
         range
             .filter_map(|index| Some((index, self.rows.get(index)?.clone())))
             .map(|(index, row)| {
@@ -196,15 +210,19 @@ impl DetailsPanel {
                     Node::Directory { path, label, count } => {
                         let is_open: bool = !self.collapsed.contains(&path);
                         base.hover(|style| style.bg(rgb(HOVER)))
-                            .child(chevron(is_open))
+                            .child(self.unfold.chevron(index, is_open))
                             .child(icon("folder", px(14.), rgb(FOLDER)))
                             .child(div().truncate().child(label))
                             .child(div().flex_none().text_color(rgb(TEXT_FAINT)).child(count_label(count)))
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                if !this.collapsed.remove(&path) {
+                                let is_open: bool = this.collapsed.remove(&path);
+                                if !is_open {
                                     this.collapsed.insert(path.clone());
                                 }
+                                let before: usize = this.rows.len();
+                                this.unfold.turn(index, is_open, cx);
                                 this.rebuild(cx);
+                                this.unfold.follow(before, this.rows.len());
                             }))
                             .into_any_element()
                     }
@@ -256,15 +274,26 @@ impl DetailsPanel {
         head.into_iter().chain(others).collect()
     }
 
+    /// Puts the buttons in place at once.
+    pub fn settle(&self, cx: &App) {
+        self.folding.snap(!is_simple(cx) && !layout(cx).is_details_flat);
+    }
+
+    fn annotation(&self, tag: &str) -> Option<&Annotation> {
+        self.annotations.iter().find(|annotation| annotation.tag == tag)
+    }
+
     /// Every tag of a commit, with what its annotation tells once it is read.
-    fn tag_cards(&self, id: &ObjectId, cx: &App) -> Vec<Div> {
+    fn tag_cards(&self, id: &ObjectId, cx: &Context<Self>) -> Vec<Div> {
         let refs: &Refs = &self.model.read(cx).snapshot.refs;
         refs.of_kind(RefKind::Tag)
             .filter(|tag| tag.target == *id)
             .enumerate()
             .map(|(index, tag)| {
-                let annotation: Option<&Annotation> = self.annotations.iter().find(|annotation| annotation.tag == tag.name);
-                render_tag(index, &tag.name, annotation)
+                let name: String = tag.name.clone();
+                render_tag(index, &tag.name, self.annotation(&tag.name)).capture_any_mouse_down(
+                    cx.listener(move |this, _, _, _| this.pointed_tag = Some(name.clone())),
+                )
             })
             .collect()
     }
@@ -272,7 +301,7 @@ impl DetailsPanel {
     fn render_information(&self, details: &CommitDetails, cx: &mut Context<Self>) -> Stateful<Div> {
         let (subject, body) = details.message.split_once('\n').unwrap_or((&details.message, ""));
         let hash: String = details.id.to_string();
-        let copied: String = hash.clone();
+        let (copied, whole): (String, String) = (hash.clone(), hash.clone());
         let is_same_person: bool =
             details.author.name == details.committer.name && details.author.email == details.committer.email;
         let parents: Vec<ObjectId> = details.parents.clone();
@@ -328,8 +357,15 @@ impl DetailsPanel {
                             .on_click(move |_, window, cx| {
                                 // the mouse was selecting
                                 if TextSelection::has_selection(window, cx) { return; }
-                                copy(copied.clone(), "Revision number", window, cx);
+                                copy(copied.clone(), "Full hash", window, cx);
                             }),
+                    )
+                    .child(
+                        icon_button("copy-full-hash", "copy", "Copy full hash", true)
+                            .cursor_pointer()
+                            // as thin as the line it is in
+                            .size(px(20.))
+                            .on_click(move |_, window, cx| copy(whole.clone(), "Full hash", window, cx)),
                     ),
             )
             .child(person("Author", &details.author))
@@ -451,7 +487,7 @@ pub fn secondary_label(change: &FileChange, is_flat: bool) -> impl IntoElement {
 }
 
 impl Render for DetailsPanel {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let model: &RepoModel = self.model.read(cx);
         let details: Option<Arc<CommitDetails>> = model.details.clone();
         if details.is_none() && !model.is_on_changes {
@@ -464,7 +500,9 @@ impl Render for DetailsPanel {
         };
         let message: Option<String> = details.as_ref().map(|details| details.message.trim().to_owned());
         let panel: Entity<Self> = cx.entity();
+        let pointed: Entity<Self> = panel.clone();
         let is_simple: bool = is_simple(cx);
+        let folding: f32 = self.folding.toward(!is_simple && !self.was_flat, window, cx);
         let count: usize = self.rows.len();
         let share: f32 = layout(cx).information_share;
         let height: f32 = self.height - f32::from(TOOLBAR_HEIGHT);
@@ -489,22 +527,22 @@ impl Render for DetailsPanel {
                             |_, _, cx| update_layout(cx, |layout| layout.is_details_flat = !layout.is_details_flat),
                         ))
                     })
-                    .when(!is_simple && !self.was_flat, |bar| {
-                        bar.child(icon_button("expand", "chevrons-up-down", "Expand all", true).on_click(cx.listener(
+                    .children(tucked(folding, [
+                        icon_button("expand", "chevrons-up-down", "Expand all", true).on_click(cx.listener(
                             |this, _, _, cx| {
                                 this.collapsed.clear();
                                 this.rebuild(cx);
                             },
-                        )))
-                        .child(icon_button("collapse", "chevrons-down-up", "Collapse all", true).on_click(cx.listener(
+                        )),
+                        icon_button("collapse", "chevrons-down-up", "Collapse all", true).on_click(cx.listener(
                             |this, _, _, cx| {
                                 let directories: Vec<String> =
                                     this.rows.iter().filter_map(TreeRow::directory).map(str::to_owned).collect();
                                 this.collapsed.extend(directories);
                                 this.rebuild(cx);
                             },
-                        )))
-                    }),
+                        )),
+                    ])),
             )
             .child(div().relative().flex().flex_col().flex_1().min_h_0().child(
                 div()
@@ -542,20 +580,32 @@ impl Render for DetailsPanel {
                     .h(relative(share))
                     .border_t_1()
                     .border_color(rgb(BORDER))
+                    // before the cards, which are inside
+                    .capture_any_mouse_down(cx.listener(|this, _, _, _| this.pointed_tag = None))
                     .child(information)
                     .child(Scrollbar::vertical(&self.message_scroll))
                     .context_menu(move |menu, window, cx| {
                         let Some(message) = message.clone() else { return menu.label("Nothing is committed yet") };
                         let selected: String = TextSelection::selected_text(window, cx).trim().to_owned();
                         let refusal: Option<&'static str> = selected.is_empty().then_some("Select some text first");
+                        let state: &Self = pointed.read(cx);
+                        let copied: Option<String> = match &state.pointed_tag {
+                            Some(tag) => {
+                                let annotation: Option<&Annotation> = state.annotation(tag);
+                                annotation.map(|annotation| annotation.message.clone()).filter(|message| !message.is_empty())
+                            }
+                            None => Some(message),
+                        };
+                        let no_message: Option<&'static str> = copied.is_none().then_some("This tag has no message");
                         menu.item(
                             PopupMenuItem::new("Copy")
                                 .on_click(move |_, window, cx| copy(selected.clone(), "Text", window, cx))
                                 .unless(refusal),
                         )
                         .item(PopupMenuItem::new("Copy message").on_click(move |_, window, cx| {
-                            copy(message.clone(), "Message", window, cx);
-                        }))
+                            let Some(copied) = copied.clone() else { return };
+                            copy(copied, "Message", window, cx);
+                        }).unless(no_message))
                     }),
             )
             .child(div().absolute().left_0().right_0().top(px(height * (1. - share) - GAP / 2.)).child(divider)))

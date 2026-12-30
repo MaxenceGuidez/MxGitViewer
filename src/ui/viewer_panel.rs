@@ -118,6 +118,7 @@ impl ViewerPanel {
             let tab: Entity<DiffPanel> = cx.new(|cx| DiffPanel::new(model, document, window, cx));
             cx.observe(&tab, |_, _, cx| cx.notify()).detach();
             self.tabs.insert(position, tab);
+            self.strip.opened(position);
             position
         });
         self.show_active(cx);
@@ -154,6 +155,7 @@ impl ViewerPanel {
             self.keep(index, cx);
             return;
         }
+        self.strip.closed([index]);
         self.tabs.remove(index);
         if index < self.active || self.active == self.tabs.len() {
             self.active = self.active.saturating_sub(1);
@@ -186,7 +188,11 @@ impl ViewerPanel {
             excepted.as_ref() != Some(tab) && tab.update(cx, |tab, cx| tab.save_now(cx))
         };
         let count: usize = self.tabs.len();
-        self.tabs = std::mem::take(&mut self.tabs).into_iter().filter(|tab| !closed(tab, cx)).collect();
+        let mut places: Vec<usize> = Vec::new();
+        for (index, tab) in std::mem::take(&mut self.tabs).into_iter().enumerate() {
+            if closed(&tab, cx) { places.push(index) } else { self.tabs.push(tab) }
+        }
+        self.strip.closed(places);
         self.active = 0;
         if count > 0 && self.tabs.len() > usize::from(excepted.is_some()) {
             let index: usize = self.tabs.iter().position(|tab| Some(tab) != excepted.as_ref()).unwrap_or(0);
@@ -204,7 +210,8 @@ impl ViewerPanel {
     fn tab_menu(menu: PopupMenu, panel: &Entity<Self>, window: &mut Window, cx: &mut Context<PopupMenu>) -> PopupMenu {
         let viewer: &Self = panel.read(cx);
         let Some(tab) = viewer.tabs.get(viewer.context) else { return menu };
-        let document: Document = tab.read(cx).document.clone();
+        let tab: Entity<DiffPanel> = tab.clone();
+        let path: String = tab.read(cx).document.path().to_owned();
         let is_only: bool = viewer.tabs.len() == 1;
         let model: Entity<RepoModel> = viewer.model.clone();
         let entry = |label: &'static str, run: fn(&mut Self, &mut Context<Self>)| {
@@ -217,7 +224,7 @@ impl ViewerPanel {
                 .unless(is_only.then_some("There is no other tab")))
             .item(entry("Close all", |panel, cx| panel.close_all(None, cx)))
             .separator();
-        file_menu(menu, &model, document.path(), Some(&document), window, cx)
+        file_menu(menu, &model, &path, Some(&tab), window, cx)
     }
 
     /// Color of the name of a tab. The files from outside have their own background instead.

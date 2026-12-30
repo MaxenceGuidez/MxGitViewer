@@ -1,13 +1,13 @@
 use super::model::{Line, RepoModel};
 use super::rewriting;
 use super::theme::*;
-use super::widgets::{banner, button, closes_from_title_bar, dragged_label, icon, icon_button};
+use super::widgets::{TextButton, banner, button, closes_from_title_bar, dragged_label, icon, icon_button};
 use gpui::{
     AnyElement, App, AppContext as _, Context, Div, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Render,
     ScrollStrategy, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, UniformListScrollHandle, Window,
     div, prelude::FluentBuilder as _, px, rgb, uniform_list,
 };
-use gpui_component::button::{Button, ButtonVariants as _};
+use gpui_component::button::ButtonVariants as _;
 use gpui_component::input::{InputEvent, Textarea, TextareaState};
 use gpui_component::scroll::Scrollbar;
 use gpui_component::tooltip::Tooltip;
@@ -218,13 +218,13 @@ impl RebaseDialog {
         let is_reworded: bool = step.action == Action::Pick && step.is_reworded();
         let action = |id: &'static str, label: &'static str, tooltip: &'static str, action: Action, cx: &mut Context<Self>| {
             let is_refused: bool = action.joins() && is_last;
-            let button: Button = button(id, label)
+            let button: TextButton = button(id, label)
                 .tooltip(if is_refused { "There is no commit under this one to join" } else { tooltip })
                 .disabled(is_refused)
                 .on_click(cx.listener(move |this, _, window, cx| this.act(action, window, cx)));
             if step.action == action && !is_reworded { button.primary() } else { button.outline() }
         };
-        let reword: Button = button("reword", "Reword")
+        let reword: TextButton = button("reword", "Reword")
             .tooltip("Keep the commit, with the message that you write below")
             .on_click(cx.listener(|this, _, window, cx| this.reword(window, cx)));
         let (selected, count): (usize, usize) = (self.selected, self.steps.len());

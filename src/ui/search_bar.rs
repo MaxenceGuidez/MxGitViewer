@@ -2,6 +2,7 @@
 //! its own, and does the finding with a `SearchMatcher`: it only has to be `Searchable`.
 
 use super::layout::is_simple;
+use super::motion::Slide;
 use super::theme::*;
 use super::widgets::{button, field, field_toggle, icon_button, search_field, toolbar};
 use gpui::{
@@ -69,6 +70,7 @@ pub enum SearchEvent {
 pub struct Finder {
     bar: Option<(Entity<SearchBar>, Subscription)>,
     is_open: bool,
+    slide: Slide,
 }
 
 impl Finder {
@@ -76,13 +78,24 @@ impl Finder {
         self.is_open
     }
 
-    /// Bar on screen.
+    /// Bar to search with.
     pub fn bar(&self) -> Option<&Entity<SearchBar>> {
         self.bar.as_ref().map(|(bar, _)| bar).filter(|_| self.is_open)
     }
 
+    /// Room of the bar, even on its way in and out.
     pub fn height(&self, cx: &App) -> Pixels {
-        self.bar().map_or(px(0.), |bar| TOOLBAR_HEIGHT * if bar.read(cx).has_replacement() { 2. } else { 1. })
+        let part: f32 = self.slide.aim(self.is_open, cx);
+        self.bar.as_ref().map_or(px(0.), |(bar, _)| bar.read(cx).height(cx) * part)
+    }
+
+    /// The bar comes down from the top, and pushes the text.
+    pub fn render(&self, window: &Window, cx: &App) -> Option<Div> {
+        let part: f32 = self.slide.toward(self.is_open, window, cx);
+        let (bar, _) = self.bar.as_ref().filter(|_| part > 0.)?;
+        let height: Pixels = bar.read(cx).height(cx);
+        let place: Div = div().relative().flex_none().w_full().h(height * part).overflow_hidden();
+        Some(place.child(div().absolute().bottom_0().left_0().right_0().h(height).child(bar.clone())))
     }
 }
 
@@ -192,6 +205,7 @@ pub struct SearchBar {
     can_replace: bool,
     /// The second bar was asked for.
     is_replacing: bool,
+    replacing: Slide,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -223,6 +237,7 @@ impl SearchBar {
             found: Found::default(),
             can_replace: false,
             is_replacing: false,
+            replacing: Slide::default(),
             _subscriptions: subscriptions,
         }
     }
@@ -233,6 +248,10 @@ impl SearchBar {
 
     fn has_replacement(&self) -> bool {
         self.can_replace && self.is_replacing
+    }
+
+    fn height(&self, cx: &App) -> Pixels {
+        TOOLBAR_HEIGHT * (1. + self.replacing.aim(self.has_replacement(), cx))
     }
 
     fn replacement(&self, cx: &App) -> String {
@@ -369,7 +388,8 @@ impl SearchBar {
 }
 
 impl Render for SearchBar {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let part: f32 = self.replacing.toward(self.has_replacement(), window, cx);
         div()
             .flex()
             .flex_col()
@@ -377,6 +397,8 @@ impl Render for SearchBar {
             .w_full()
             .font_family(UI_FONT)
             .child(self.render_search(cx))
-            .when(self.has_replacement(), |bars| bars.child(self.render_replace(cx)))
+            .when(part > 0., |bars| {
+                bars.child(div().flex_none().h(TOOLBAR_HEIGHT * part).overflow_hidden().child(self.render_replace(cx)))
+            })
     }
 }

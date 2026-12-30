@@ -1,9 +1,10 @@
+use super::motion::{Glide, Motion};
 use super::theme::*;
-use super::widgets::{Turn, button, empty_state, icon, turning_button};
+use super::widgets::{button, empty_state, icon, running_button};
 use anyhow::{Context as _, Result};
 use gpui::{
     AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement as _, Render, ScrollHandle,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Task, Window, div, prelude::FluentBuilder as _, px, rgb,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Task, WeakEntity, Window, div, prelude::FluentBuilder as _, px, rgb,
 };
 use gpui_component::button::ButtonVariants as _;
 use gpui_component::scroll::Scrollbar;
@@ -62,7 +63,9 @@ pub struct Updates {
     releases: Vec<Release>,
     error: Option<SharedString>,
     is_checking: bool,
-    turn: Turn,
+    motion: Motion,
+    /// Part of the download on screen.
+    filled: Glide,
     selected: Option<Version>,
     /// Bytes received so far.
     download: Option<(Version, u64)>,
@@ -89,7 +92,8 @@ impl Updates {
             releases: Vec::new(),
             error: None,
             is_checking: false,
-            turn: Turn::default(),
+            motion: Motion::default(),
+            filled: Glide::default(),
             selected: None,
             download: None,
             is_installing: false,
@@ -103,7 +107,7 @@ impl Updates {
     fn check(&mut self, is_forced: bool, cx: &mut Context<Self>) {
         if self.is_checking { return; }
         self.is_checking = true;
-        self.turn.follow(true, |this| &mut this.turn, cx);
+        self.motion.follow(true, |this| &mut this.motion, cx);
         cx.notify();
         let product: Product = self.product;
         let read = cx.background_executor().spawn(async move {
@@ -117,7 +121,7 @@ impl Updates {
             let (installed, releases) = read.await;
             let _ = this.update(cx, |this, cx| {
                 this.is_checking = false;
-                this.turn.follow(false, |this| &mut this.turn, cx);
+                this.motion.follow(false, |this| &mut this.motion, cx);
                 this.has_checked = true;
                 this.installed = installed;
                 match releases {
@@ -278,7 +282,7 @@ impl Updates {
             .into_any_element()
     }
 
-    fn render_actions(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_actions(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let release: Option<Release> = self.shown().cloned();
         let page: Option<String> = release.as_ref().map(|release| release.page.clone());
         let target: Option<(Version, Installer)> =
@@ -292,14 +296,26 @@ impl Updates {
             }
             (None, None) => String::new(),
         };
+        // the size on the disk is read a few times a second only
+        let size: Option<u64> = self
+            .download
+            .and_then(|(version, _)| self.releases.iter().find(|release| release.version == version))
+            .and_then(|release| release.installer.as_ref().map(|installer| installer.size));
+        let received: f32 = match (self.download, size) {
+            (Some((_, received)), Some(size)) => received as f32 / size.max(1) as f32,
+            _ => 0.,
+        };
+        let filled: f32 = self.filled.toward(received, window, cx);
+        let view: WeakEntity<Self> = cx.weak_entity();
         let is_disabled: bool = self.download.is_some() || self.is_installing || target.is_none() || is_installed;
         div()
             .flex()
             .items_center()
             .gap(px(8.))
             .child(
-                turning_button("check-updates", &self.turn, "Check for updates")
-                    .on_click(cx.listener(|this, _, _, cx| this.check(true, cx))),
+                running_button("check-updates", &self.motion, "Check for updates", move |_, cx| {
+                    let _ = view.update(cx, |this, cx| this.check(true, cx));
+                }),
             )
             .child(div().flex_1())
             .children(page.map(|page| {
@@ -307,7 +323,7 @@ impl Updates {
             }))
             // older releases have no checksum to verify their installer with
             .when(target.is_some() || self.download.is_some(), |bar| {
-                bar.child(button("install", label).primary().disabled(is_disabled).on_click(cx.listener(
+                bar.child(button("install", label).primary().filled(self.download.map(|_| filled)).disabled(is_disabled).on_click(cx.listener(
                     move |this, _, _, cx| {
                         if let Some((version, installer)) = target.clone() {
                             this.install(version, installer, cx);
@@ -319,7 +335,7 @@ impl Updates {
 }
 
 impl Render for Updates {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let name: &str = self.product.name();
         let installed: String = match self.installed {
             Some(version) => format!("You have {name} {version}"),
@@ -396,6 +412,6 @@ impl Render for Updates {
                     ),
             )
             .children(message.map(|message| div().text_color(rgb(TEXT_DIM)).child(message)))
-            .child(self.render_actions(cx))
+            .child(self.render_actions(window, cx))
     }
 }

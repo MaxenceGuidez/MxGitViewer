@@ -68,6 +68,15 @@ pub struct Appearance {
     #[serde(alias = "is_simple", deserialize_with = "read_interface")]
     pub interface: Interface,
     pub conflicts: ConflictView,
+    pub animations: Animations,
+}
+
+/// Whether the interface moves. Windows can also ask for no animation at all.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Animations {
+    #[default]
+    On,
+    Off,
 }
 
 /// How many options the interface has.
@@ -414,6 +423,7 @@ mod tests {
         assert_eq!(read(r#"{"is_simple":true}"#), Interface::Simple);
         assert_eq!(read(r#"{"is_simple":false}"#), Interface::Complete);
         assert_eq!(read("{}"), Interface::Complete);
+        assert_eq!(serde_json::from_str::<Appearance>("{}").unwrap().animations, Animations::On);
         let expert: Appearance = Appearance { interface: Interface::Expert, ..Appearance::default() };
         assert_eq!(read(&serde_json::to_string(&expert).unwrap()), Interface::Expert);
     }

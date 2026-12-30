@@ -1,6 +1,7 @@
 //! Menu of a file or a folder, the same wherever it is shown. Entries that make no sense in a place are left out, and the
 //! ones that its state does not allow are grayed out.
 
+use super::diff_panel::DiffPanel;
 use super::file_icons::file_icon;
 use super::files_panel::MAX_OPENED;
 use super::layout::is_simple;
@@ -8,7 +9,7 @@ use super::model::{Document, ModelEvent, RepoModel, native_path};
 use super::prompt::{self, Prompt};
 use super::theme::FOLDER;
 use super::widgets::{NOT_ON_DISK, Refusable as _, icon, path_menus};
-use gpui::{AnyElement, App, Context, Entity, IntoElement as _, Window, prelude::FluentBuilder as _, px, rgb};
+use gpui::{AnyElement, App, ClickEvent, Context, Entity, IntoElement as _, Window, prelude::FluentBuilder as _, px, rgb};
 use gpui_component::menu::{PopupMenu, PopupMenuItem};
 use mx_git_viewer::filesystem::shell::{self, Copied};
 use mx_git_viewer::filesystem;
@@ -17,17 +18,18 @@ use mx_git_viewer::git::status::{ChangeKind, FileChange};
 use mx_git_viewer::images::is_image;
 use std::path::PathBuf;
 
-/// `path` ends with a slash for a folder, and is empty for the one of the repository. `shown` is the document of the tab
-/// that the menu is about, missing in the list of files.
+/// `path` ends with a slash for a folder, and is empty for the one of the repository. `tab` is the one that the menu is
+/// about, missing in the list of files.
 pub fn file_menu(
     menu: PopupMenu,
     model: &Entity<RepoModel>,
     path: &str,
-    shown: Option<&Document>,
+    tab: Option<&Entity<DiffPanel>>,
     window: &mut Window,
     cx: &mut Context<PopupMenu>,
 ) -> PopupMenu {
     let state: &RepoModel = model.read(cx);
+    let shown: Option<&Document> = tab.map(|tab| &tab.read(cx).document);
     // opened from somewhere else, so it only is a tab
     if shown.is_some_and(Document::is_outside) { return path_menus(menu, model, vec![path.to_owned()], window, cx); }
     let is_folder: bool = path.is_empty() || path.ends_with('/');
@@ -62,6 +64,7 @@ pub fn file_menu(
         PopupMenuItem::new(label).on_click(move |_, window, cx| run(&model, &path, window, cx)).unless(refusal)
     };
 
+    let blame = tab.and_then(|tab| Some((tab.clone(), tab.read(cx).blame(cx)?)));
     let is_file_shown: bool = matches!(shown, Some(Document::File { .. }));
     let is_in_list: bool = shown.is_none();
     let mut menu: PopupMenu = menu;
@@ -73,11 +76,22 @@ pub fn file_menu(
             .item(entry("Show history", no_history, |model, path, _, cx| {
                 model.update(cx, |model, cx| model.show_history(path.to_owned(), cx));
             }))
-            // the tab of a file has a button for it
-            .when(!is_folder && !is_file_shown && !is_image(path) && !is_simple(cx), |menu| {
-                menu.item(entry("Show blame", missing.or(no_history), |model, path, _, cx| {
+            .map(|menu| match blame {
+                Some((tab, (is_on, refusal))) => {
+                    let model: Entity<RepoModel> = model.clone();
+                    let run = move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+                        let document: Document = tab.read(cx).document.clone();
+                        // the tab can be behind another one
+                        model.update(cx, |_, cx| cx.emit(ModelEvent::Open(document)));
+                        tab.update(cx, |tab, cx| tab.set_blamed(!is_on, cx));
+                    };
+                    let label: &str = if is_on { "Hide blame" } else { "Show blame" };
+                    menu.item(PopupMenuItem::new(label).on_click(run).unless(refusal))
+                }
+                None if is_folder || is_image(path) || is_simple(cx) => menu,
+                None => menu.item(entry("Show blame", missing.or(no_history), |model, path, _, cx| {
                     model.update(cx, |_, cx| cx.emit(ModelEvent::Blame(path.to_owned())));
-                }))
+                })),
             })
             .separator();
     }

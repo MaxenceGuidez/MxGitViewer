@@ -1,18 +1,18 @@
 use super::layout::{SharedLayout, appearance, update_appearance, update_layout};
-use super::paged_dialog;
+use super::{motion, paged_dialog};
 use super::theme::*;
 use super::prompt::{self, Prompt};
 use super::updates::Updates;
-use super::widgets::{button, empty_state, icon};
+use super::widgets::{TextButton, button, empty_state, icon};
 use gpui::{
     AnyElement, App, AppContext as _, Context, Div, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Render, ScrollHandle, Stateful,
     StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, prelude::FluentBuilder as _, px, relative, rgb,
 };
 use gpui_component::WindowExt as _;
-use gpui_component::button::{Button, ButtonVariants as _};
+use gpui_component::button::ButtonVariants as _;
 use gpui_component::input::InputState;
 use gpui_component::scroll::Scrollbar;
-use mx_git_viewer::settings::{ActionsPlace, Appearance, ConflictView, Interface, Layout, RepositorySwitcher};
+use mx_git_viewer::settings::{ActionsPlace, Animations, Appearance, ConflictView, Interface, Layout, RepositorySwitcher};
 use std::rc::Rc;
 
 const ERASE_WARNING: &str = "These are deleted for good:\n\n\
@@ -53,7 +53,7 @@ impl Page {
     /// What the search finds the page by, in lowercase.
     fn keywords(self) -> &'static str {
         match self {
-            Self::Appearance => "appearance design interface simple simplified complete mode layout repositories repository tabs menu dropdown git actions center right panels size shared same own conflicts merge three panes markers",
+            Self::Appearance => "appearance design interface simple simplified complete mode layout repositories repository tabs menu dropdown git actions center right panels size shared same own conflicts merge three panes markers animations motion on off",
             Self::Git => "git version update release installer download",
             Self::Application => "mxgitviewer application version update release installer download new",
             Self::Reset => "reset restore default clear erase delete all data cache settings",
@@ -125,7 +125,7 @@ impl SettingsDialog {
 
     fn render_reset(&self) -> AnyElement {
         let on_erase: Rc<Erase> = self.on_erase.clone();
-        let section = |title: &'static str, text: &'static str, button: Button| {
+        let section = |title: &'static str, text: &'static str, button: TextButton| {
             div()
                 .flex()
                 .flex_col()
@@ -175,7 +175,7 @@ impl SettingsDialog {
 fn render_appearance(scroll: &ScrollHandle, cx: &App) -> AnyElement {
     let (switcher, place): (RepositorySwitcher, ActionsPlace) =
         (appearance(cx).repository_switcher, appearance(cx).actions_place);
-    let Appearance { has_own_layouts, interface, conflicts, .. } = appearance(cx);
+    let Appearance { has_own_layouts, interface, conflicts, animations, .. } = appearance(cx);
     // people who are not developers can do without the markers, unless they are already there
     let has_conflicts: bool = interface != Interface::Simple || conflicts == ConflictView::Markers;
     let block = |width: f32, color: u32| div().flex_none().h(px(8.)).w(px(width)).rounded(px(3.)).bg(rgb(color));
@@ -253,6 +253,21 @@ fn render_appearance(scroll: &ScrollHandle, cx: &App) -> AnyElement {
                 update_appearance(cx, |appearance| appearance.actions_place = ActionsPlace::Right);
             })
             .child(preview(bar().justify_end().child(actions())))
+            .into_any_element(),
+        ]))
+        .child(section("Animations", vec![
+            choice("On", animations == Animations::On, |cx| {
+                update_appearance(cx, |appearance| appearance.animations = Animations::On);
+            })
+            .child(hint(match motion::is_reduced() {
+                true => "Windows turns them off, in its accessibility settings",
+                false => "Panels, menus and buttons move",
+            }))
+            .into_any_element(),
+            choice("Off", animations == Animations::Off, |cx| {
+                update_appearance(cx, |appearance| appearance.animations = Animations::Off);
+            })
+            .child(hint("Nothing moves"))
             .into_any_element(),
         ]))
         .child(section("Open panels and their sizes", vec![
@@ -404,5 +419,6 @@ mod tests {
         assert!(!Page::Git.matches("git theme"));
         assert!(Page::Appearance.matches("repositories drop"));
         assert!(Page::Appearance.matches("conflict marker"));
+        assert!(Page::Appearance.matches("animation"));
     }
 }

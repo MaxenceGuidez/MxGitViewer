@@ -7,6 +7,7 @@ use super::layout::{SharedLayout, appearance, is_simple};
 use super::markdown_view::{Page, Pages, Source, Twins, is_markdown};
 use super::merge_view::{MergeView, MergeViewEvent, view_buttons};
 use super::model::{Document, ModelEvent, RepoModel};
+use super::motion::Glide;
 use super::search_bar::Searchable as _;
 use super::theme::*;
 use super::widgets::{banner, empty_state, icon, icon_button, text_link, toggle_button, weight};
@@ -131,6 +132,8 @@ pub struct DiffPanel {
     view: View,
     /// View that the content was read for.
     drawn: View,
+    /// Mark of the view in the selector.
+    choice: Glide,
     error: Option<String>,
     unmerged: Option<Unmerged>,
     /// How files in conflict were shown last.
@@ -191,6 +194,7 @@ impl DiffPanel {
             visual_error: None,
             view,
             drawn: view,
+            choice: Glide::default(),
             error: None,
             unmerged: None,
             conflicts: appearance(cx).conflicts,
@@ -610,6 +614,26 @@ impl DiffPanel {
         }
     }
 
+    /// Whether the blame is on screen, and why it cannot be. None when what is on screen has no place for it.
+    pub fn blame(&self, cx: &App) -> Option<(bool, Option<&'static str>)> {
+        if self.drawn == View::Preview || !self.model.read(cx).is_repository() || self.document.is_outside() { return None; }
+        let blamed: (bool, Option<&'static str>) = match &self.sheet {
+            Some(Sheet::File(editor)) => (editor.read(cx).is_blamed(), editor.read(cx).blame_refusal()),
+            Some(Sheet::Diff(diff)) => (diff.read(cx).is_blamed(), diff.read(cx).blame_refusal()),
+            _ => return None,
+        };
+        // an option already on stays there to be turned off
+        Some(blamed).filter(|(is_on, _)| *is_on || !is_simple(cx))
+    }
+
+    pub fn set_blamed(&self, is_blamed: bool, cx: &mut Context<Self>) {
+        match &self.sheet {
+            Some(Sheet::File(editor)) => editor.update(cx, |editor, cx| editor.set_blamed(is_blamed, cx)),
+            Some(Sheet::Diff(diff)) => diff.update(cx, |diff, cx| diff.set_blamed(is_blamed, cx)),
+            _ => {}
+        }
+    }
+
     /// End of the bar of tabs: how to see the document another way.
     pub fn render_views(&self, cx: &mut Context<Self>) -> Div {
         let model: &RepoModel = self.model.read(cx);
@@ -629,21 +653,10 @@ impl DiffPanel {
             }
             _ => None,
         };
-        let blamed: Option<(bool, Option<&str>)> = match &self.sheet {
-            _ if self.drawn == View::Preview || !model.is_repository() || self.document.is_outside() => None,
-            Some(Sheet::File(editor)) => Some((editor.read(cx).is_blamed(), editor.read(cx).blame_refusal())),
-            Some(Sheet::Diff(diff)) => Some((diff.read(cx).is_blamed(), diff.read(cx).blame_refusal())),
-            _ => None,
-        };
-        // an option already on stays there to be turned off
-        let blame: Option<Stateful<Div>> = blamed.filter(|(is_on, _)| *is_on || !is_simple(cx)).map(|(is_on, refusal)| match refusal {
-            Some(refusal) => icon_button("blame", "user-round-pen", format!("Blame: {}", refusal.to_lowercase()), false),
-            None => toggle_button("blame", "user-round-pen", "Blame: who wrote each line", is_on)
-                .on_click(cx.listener(move |this, _, _, cx| match &this.sheet {
-                    Some(Sheet::File(editor)) => editor.update(cx, |editor, cx| editor.set_blamed(!is_on, cx)),
-                    Some(Sheet::Diff(diff)) => diff.update(cx, |diff, cx| diff.set_blamed(!is_on, cx)),
-                    _ => {}
-                })),
+        let blame: Option<Stateful<Div>> = self.blame(cx).map(|(is_on, refusal)| match refusal {
+            Some(refusal) => icon_button("blame", "user-round-pen", refusal, false),
+            None => toggle_button("blame", "user-round-pen", if is_on { "Hide blame" } else { "Show blame" }, is_on)
+                .on_click(cx.listener(move |this, _, _, cx| this.set_blamed(!is_on, cx))),
         });
         div()
             .flex()
@@ -661,7 +674,7 @@ impl DiffPanel {
     }
 
     /// Choice of the view, over the corner of the content.
-    fn render_selector(&self, cx: &mut Context<Self>) -> Option<Div> {
+    fn render_selector(&self, window: &Window, cx: &mut Context<Self>) -> Option<Div> {
         if !self.has_views() { return None; }
         // a diff already has two sides
         let is_file: bool = matches!(self.document, Document::File { .. });
@@ -674,22 +687,38 @@ impl DiffPanel {
             }
             _ => px(0.),
         };
-        let choices = View::CHOICES.into_iter().filter(|(view, _, _)| is_file || *view != View::Split);
+        const WIDTH: Pixels = px(30.);
+        const HEIGHT: Pixels = px(22.);
+        const SPACE: Pixels = px(2.);
+        let choices: Vec<(View, &str, &str)> =
+            View::CHOICES.into_iter().filter(|(view, _, _)| is_file || *view != View::Split).collect();
+        let chosen: usize = choices.iter().position(|(view, _, _)| *view == self.view).unwrap_or_default();
+        let place: f32 = self.choice.toward(chosen as f32, window, cx);
         Some(
             div()
                 .absolute()
                 .top(px(6.) + bars)
                 .right(px(14.))
                 .flex()
-                .p(px(2.))
-                .gap(px(2.))
+                .p(SPACE)
+                .gap(SPACE)
                 .rounded(px(8.))
                 .border_1()
                 .border_color(rgb(CONTROL_BORDER))
                 .bg(rgb(RAISED))
                 .shadow_md()
                 .occlude()
-                .children(choices.map(|(view, glyph, name)| {
+                .child(
+                    div()
+                        .absolute()
+                        .top(SPACE)
+                        .left(SPACE + (WIDTH + SPACE) * place)
+                        .w(WIDTH)
+                        .h(HEIGHT)
+                        .rounded(px(5.))
+                        .bg(rgb(CONTROL_ACTIVE)),
+                )
+                .children(choices.into_iter().map(|(view, glyph, name)| {
                     let is_on: bool = self.view == view;
                     let tooltip: SharedString = name.into();
                     div()
@@ -697,10 +726,9 @@ impl DiffPanel {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .w(px(30.))
-                        .h(px(22.))
+                        .w(WIDTH)
+                        .h(HEIGHT)
                         .rounded(px(5.))
-                        .when(is_on, |choice| choice.bg(rgb(CONTROL_ACTIVE)))
                         .when(!is_on, |choice| choice.hover(|style| style.bg(rgb(CONTROL_HOVER))))
                         .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
                         .child(icon(glyph, px(16.), rgb(if is_on { TEXT } else { TEXT_DIM })))
@@ -867,7 +895,7 @@ impl Focusable for DiffPanel {
 }
 
 impl Render for DiffPanel {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let view: Div = div().size_full().track_focus(&self.focus);
         if let Some(error) = &self.error { return view.child(empty_state(error.clone())); }
         let content: AnyElement = match self.drawn {
@@ -885,7 +913,7 @@ impl Render for DiffPanel {
         view.flex()
             .flex_col()
             .children(self.render_banner(cx))
-            .child(div().relative().flex_1().min_h_0().child(content).children(self.render_selector(cx)))
+            .child(div().relative().flex_1().min_h_0().child(content).children(self.render_selector(window, cx)))
     }
 }
 

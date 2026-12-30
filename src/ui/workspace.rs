@@ -3,7 +3,8 @@ use super::clone_dialog::CloneDialog;
 use super::drops::{self, Answer};
 use super::init_dialog::InitDialog;
 use super::layout::{SharedLayout, appearance, chosen_layout, is_expert, is_simple, update_appearance, update_layout};
-use super::model::{Document, ForcePush, ModelEvent, RepoModel};
+use super::model::{CHECKING_OUT, Document, ForcePush, ModelEvent, RepoModel};
+use super::motion::{self, CHECKOUT, Counter, Cue, FETCH, Glyph, Motion, PULL, PUSH, beating, unfolding};
 use super::operation::{self, conflicts};
 use super::repo_view::RepoView;
 use super::help_dialog::HelpDialog;
@@ -12,13 +13,13 @@ use super::settings_dialog::{SettingsDialog, notice_dot};
 use super::tab_strip::{Behavior, TabStrip, move_item};
 use super::theme::*;
 use super::updates::{Product, Updates};
-use super::widgets::{Turn, button, close_button, dragged_label, icon, icon_button, menu_button, notify};
+use super::widgets::{button, close_button, dragged_label, icon, icon_button, menu_button, notify};
 use anyhow::Result;
 use futures::StreamExt as _;
 use futures::channel::mpsc::UnboundedReceiver;
 use gpui::{
     AnyElement, App, AppContext as _, ClickEvent, Context, DismissEvent, Div, DragMoveEvent, Entity, ExternalPaths,
-    Focusable as _, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
+    Focusable as _, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Pixels, Rgba,
     PathPromptOptions, Render, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Subscription, Svg, Task,
     Window, WindowBounds, div, prelude::FluentBuilder as _, px, rgb,
 };
@@ -32,6 +33,7 @@ use rustc_hash::FxHashSet;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+const TITLE_ICON: Pixels = px(14.);
 const SAVE_DELAY: Duration = Duration::from_millis(500);
 
 /// Width of the window buttons, less the space left before the title bar.
@@ -40,6 +42,9 @@ const WINDOW_BUTTONS_WIDTH: f32 = 90.;
 /// Position of the repository being moved.
 #[derive(Clone, Copy)]
 struct DraggedTab(usize);
+
+/// Flight of the arrow once a push is done.
+const PUSHED: &str = "pushed";
 
 struct Tab {
     path: PathBuf,
@@ -70,7 +75,10 @@ pub struct Workspace {
     branch_picker: Option<(Entity<BranchPicker>, Subscription)>,
     is_repository_menu_open: bool,
     /// Of the button that fetches.
-    turn: Turn,
+    fetch: Motion,
+    pull: Motion,
+    push: Motion,
+    checkout: Motion,
     strip: TabStrip<Self>,
     save_task: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
@@ -122,7 +130,10 @@ impl Workspace {
             updates,
             branch_picker: None,
             is_repository_menu_open: false,
-            turn: Turn::default(),
+            fetch: Motion::default(),
+            pull: Motion::default(),
+            push: Motion::default(),
+            checkout: Motion::default(),
             strip: TabStrip::new(Behavior {
                 id: "repository-tabs",
                 background: WINDOW,
@@ -225,7 +236,8 @@ impl Workspace {
                         cx.observe(&model, |_, _, cx| cx.notify()),
                         cx.subscribe_in(&model, window, |this, model, event, window, cx| match event {
                             ModelEvent::RepositoryChanged => this.reopen(model, window, cx),
-                            ModelEvent::Activity => this.follow_turn(cx),
+                            ModelEvent::Activity => this.follow_remotes(cx),
+                            ModelEvent::Pushed => motion::play(PUSHED, Cue::Done, cx.entity_id(), cx),
                             _ => {}
                         }),
                     ];
@@ -250,9 +262,12 @@ impl Workspace {
                 update_layout(cx, |layout| *layout = own);
             }
         }
+        if let Some(view) = self.active_view() {
+            view.read(cx).settle(cx);
+        }
         self.set_active_visible(true, cx);
         self.set_active_focused(window.is_window_active(), cx);
-        self.follow_turn(cx);
+        self.follow_remotes(cx);
         if let Some(view) = self.active_view() {
             view.focus_handle(cx).focus(window, cx);
         }
@@ -261,9 +276,16 @@ impl Workspace {
         cx.notify();
     }
 
-    fn follow_turn(&mut self, cx: &mut Context<Self>) {
-        let is_on: bool = self.active_view().is_some_and(|view| view.read(cx).model.read(cx).is_asking_remotes());
-        self.turn.follow(is_on, |this| &mut this.turn, cx);
+    fn follow_remotes(&mut self, cx: &mut Context<Self>) {
+        let (is_asking, is_pulling, is_pushing, is_moving): (bool, bool, bool, bool) =
+            self.active_view().map_or_default(|view| {
+                let model: &RepoModel = view.read(cx).model.read(cx);
+                (model.is_asking_remotes(), model.is_pulling(), model.is_pushing(), model.is_running(CHECKING_OUT))
+            });
+        self.fetch.follow(is_asking, |this| &mut this.fetch, cx);
+        self.pull.follow(is_pulling, |this| &mut this.pull, cx);
+        self.push.follow(is_pushing, |this| &mut this.push, cx);
+        self.checkout.follow(is_moving, |this| &mut this.checkout, cx);
     }
 
     /// Shows a folder again once it became a repository, or stopped being one.
@@ -291,6 +313,7 @@ impl Workspace {
             Some(index) => index,
             None => {
                 self.tabs.push(Tab::new(path.to_owned()));
+                self.strip.opened(self.tabs.len() - 1);
                 self.tabs.len() - 1
             }
         };
@@ -298,6 +321,7 @@ impl Workspace {
     }
 
     fn close(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.strip.closed([index]);
         self.tabs.remove(index);
         let active: usize = if index < self.active { self.active - 1 } else { self.active };
         self.activate(active.min(self.tabs.len().saturating_sub(1)), window, cx);
@@ -433,7 +457,10 @@ impl Workspace {
                     cx.notify();
                 }))
                 .p(px(6.))
-                .content(move |_, _, cx| workspace.update(cx, |workspace, cx| workspace.render_repositories(has_list, cx))),
+                .content(move |_, window, cx| {
+                    let list: AnyElement = workspace.update(cx, |workspace, cx| workspace.render_repositories(has_list, cx));
+                    unfolding("repositories-menu", list, window, cx)
+                }),
         )
     }
 
@@ -511,12 +538,12 @@ impl Workspace {
             .into_any_element()
     }
 
-    fn render_actions(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn render_actions(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let model: Entity<RepoModel> = self.active_view()?.read(cx).model.clone();
         let state: &RepoModel = model.read(cx);
         if !state.is_repository() {
             let is_idle: bool = state.busy.is_none();
-            let create: Stateful<Div> = title_button("Create repository", title_icon("folder-git-2"), 0, TEXT, is_idle)
+            let create: Stateful<Div> = title_button("Create repository", title_icon("folder-git-2"), TEXT, is_idle, window)
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .when(is_idle, |button| button.on_click(move |_, window, cx| InitDialog::open(model.clone(), window, cx)));
             return Some(create.flex_none().into_any_element());
@@ -537,10 +564,22 @@ impl Workspace {
             .head_target()
             .filter(|_| is_forced)
             .and_then(|head| state.force_push_over(Some(&head)));
-        let action = |name: &'static str, glyph: Svg, count: u32, tooltip: &'static str, refusal: Option<&'static str>, run: fn(&mut RepoModel, &mut Context<RepoModel>)| {
-            let is_enabled: bool = is_idle && refusal.is_none();
+        let flight: Option<f32> = motion::playing(&PUSHED.into(), window).map(|(_, part)| part);
+        let draw = |motion: &Motion, glyph: &'static Glyph, color: Rgba| match flight {
+            Some(part) if std::ptr::eq(glyph, &PUSH) => motion::flight(glyph, TITLE_ICON, color, part),
+            _ => motion.draw(glyph, TITLE_ICON, color),
+        };
+        // each repository has its own numbers, known once its status is read
+        let (repository, is_known): (String, bool) = (state.workdir.to_string_lossy().into_owned(), state.has_status);
+        let counter = |name: &str, count: u32, is_news: bool| {
+            let key: SharedString = format!("{name} {is_known} {repository}").into();
+            Counter { key: key.into(), count, is_news }
+        };
+        let action = |name: &'static str, motion: &Motion, glyph: &'static Glyph, count: u32, tooltip: &'static str, refusal: Option<&'static str>, run: fn(&mut RepoModel, &mut Context<RepoModel>)| {
+            let is_enabled: bool = is_idle && !motion.is_on() && refusal.is_none();
             let (model, asked): (Entity<RepoModel>, Entity<RepoModel>) = (model.clone(), model.clone());
-            title_button(name, glyph, count, TEXT, is_enabled)
+            title_button(name, |color| draw(motion, glyph, color), TEXT, is_enabled, window)
+                .child(counter(name, count, name == "Pull"))
                 .tooltip(move |window, cx| {
                     let text: String = format!("{}\n{}", refusal.unwrap_or(tooltip), freshness(asked.read(cx).fetched_at));
                     Tooltip::new(text).build(window, cx)
@@ -554,15 +593,16 @@ impl Workspace {
                 .items_center()
                 .gap(px(4.))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .child(self.render_branch(branch, operation.is_some(), &model, cx))
-                .children(render_ways_out(&model, operation, conflicts, is_idle))
+                .child(self.render_branch(branch, operation.is_some(), conflicts > 0, &model, cx))
+                .children(render_ways_out(&model, operation, conflicts, is_idle, window))
                 // remotes are checked in the background anyway
                 .when(!is_simple(cx), |bar| {
-                    bar.child(action("Fetch", self.turn.icon(px(14.), rgb(TEXT)), 0, "Fetch every remote", None, RepoModel::fetch))
+                    bar.child(action("Fetch", &self.fetch, &FETCH, 0, "Fetch every remote", None, RepoModel::fetch))
                 })
-                .child(action("Pull", title_icon("arrow-down-left"), behind, "Pull the current branch", in_progress, RepoModel::pull))
+                .child(action("Pull", &self.pull, &PULL, behind, "Pull the current branch", in_progress, RepoModel::pull))
                 .child(match forced {
-                    Some(push) => title_button("Force push", title_icon("arrow-up-right"), ahead, EXPERT, is_idle)
+                    Some(push) => title_button("Force push", |color| draw(&self.push, &PUSH, color), EXPERT, is_idle, window)
+                        .child(counter("Force push", ahead, false))
                         .tooltip(|window, cx| {
                             Tooltip::new("The server has commits that this branch does not. Pull to bring them, or replace them")
                                 .build(window, cx)
@@ -572,21 +612,29 @@ impl Workspace {
                             button.on_click(move |_, window, cx| ask_force_push(&model, push.clone(), window, cx))
                         })
                         .into_any_element(),
-                    None => action("Push", title_icon("arrow-up-right"), ahead, "Push the current branch", rebasing, RepoModel::push)
+                    None => action("Push", &self.push, &PUSH, ahead, "Push the current branch", rebasing, RepoModel::push)
                         .into_any_element(),
                 })
                 .into_any_element(),
         )
     }
 
-    fn render_branch(&self, branch: String, is_busy: bool, model: &Entity<RepoModel>, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn render_branch(
+        &self,
+        branch: String,
+        is_busy: bool,
+        has_conflicts: bool,
+        model: &Entity<RepoModel>,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         let label: Div = div()
             .flex()
             .items_center()
             .gap(px(5.))
             .child(match is_busy {
-                true => icon("triangle-alert", px(14.), rgb(YELLOW)),
-                false => icon("git-branch", px(14.), rgb(TEXT_DIM)),
+                true if has_conflicts => beating("title-conflicts", icon("triangle-alert", px(14.), rgb(YELLOW))),
+                true => icon("triangle-alert", px(14.), rgb(YELLOW)).into_any_element(),
+                false => self.checkout.draw(&CHECKOUT, px(14.), rgb(TEXT_DIM)).into_any_element(),
             })
             .child(
                 div()
@@ -617,7 +665,9 @@ impl Workspace {
             }))
             .p(px(6.))
             .when_some(picker, |popover, picker| {
-                popover.track_focus(&picker.focus_handle(cx)).content(move |_, _, _| picker.clone())
+                popover.track_focus(&picker.focus_handle(cx)).content(move |_, window, cx| {
+                    unfolding("branches-menu", picker.clone(), window, cx)
+                })
             })
     }
 
@@ -671,7 +721,7 @@ impl Workspace {
             }
         };
         let bar: Div = div().flex().items_center().size_full().gap(px(4.));
-        let actions: Option<AnyElement> = self.render_actions(cx);
+        let actions: Option<AnyElement> = self.render_actions(window, cx);
         match appearance(cx).actions_place {
             ActionsPlace::Right => bar
                 .child(repositories)
@@ -755,11 +805,13 @@ fn render_ways_out(
     operation: Option<Operation>,
     conflicts: usize,
     is_idle: bool,
+    window: &Window,
 ) -> Option<Div> {
     if operation.is_none() && conflicts == 0 { return None; }
     let way = |name: &'static str, glyph: &str, count: u32, color: u32, tooltip: String, run: fn(&Entity<RepoModel>, Option<Operation>, &mut Window, &mut App)| {
         let model: Entity<RepoModel> = model.clone();
-        title_button(name, title_icon(glyph), count, color, is_idle)
+        title_button(name, title_icon(glyph), color, is_idle, window)
+            .child(Counter { key: name.into(), count, is_news: false })
             .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
             .when(is_idle, |button| button.on_click(move |_, window, cx| run(&model, operation, window, cx)))
     };
@@ -784,16 +836,25 @@ fn render_ways_out(
     Some(div().flex().flex_none().items_center().gap(px(4.)).child(next).children(abort))
 }
 
-/// Button of a Git action, with the number of commits or of files it is about.
-fn title_icon(name: &str) -> Svg {
-    icon(name, px(14.), rgb(TEXT))
+fn title_icon(name: &str) -> impl FnOnce(Rgba) -> Svg {
+    move |color| icon(name, TITLE_ICON, color)
 }
 
-/// The icon takes the color of the text.
-fn title_button(name: &'static str, glyph: Svg, count: u32, color: u32, is_enabled: bool) -> Stateful<Div> {
-    let color: u32 = if is_enabled { color } else { 0x5a5d63 };
+/// Button of a Git action. The icon takes the color of the text.
+fn title_button<G: IntoElement>(
+    name: &'static str,
+    glyph: impl FnOnce(Rgba) -> G,
+    color: u32,
+    is_enabled: bool,
+    window: &Window,
+) -> Stateful<Div> {
+    let color: u32 = if is_enabled { color } else { DISABLED };
+    let place: gpui::Point<Pixels> = motion::nudge(motion::playing(&name.into(), window));
     div()
         .id(name)
+        .relative()
+        .left(place.x)
+        .top(place.y)
         .flex()
         .items_center()
         .gap(px(5.))
@@ -801,27 +862,10 @@ fn title_button(name: &'static str, glyph: Svg, count: u32, color: u32, is_enabl
         .px(px(8.))
         .rounded(CONTROL_RADIUS)
         .text_color(rgb(color))
+        .child(motion::pressing(name.into(), is_enabled, window))
         .when(is_enabled, |button| button.hover(|style| style.bg(rgb(CONTROL_HOVER))))
-        .child(glyph.text_color(rgb(color)))
+        .child(glyph(rgb(color)))
         .child(name)
-        .when(count > 0, |button| {
-            button.child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .justify_center()
-                    .h(px(16.))
-                    .min_w(px(16.))
-                    .px(px(5.))
-                    .rounded_full()
-                    .bg(rgb(ACCENT))
-                    .text_size(px(11.))
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .text_color(rgb(0xffffff))
-                    .child(count.to_string()),
-            )
-        })
 }
 
 impl Render for Workspace {

@@ -4,9 +4,10 @@ use super::file_menu::{self, entries_menu, file_menu, new_entries};
 use super::file_picker::{FilePicker, Files};
 use super::layout::{SharedLayout, is_simple, layout, update_layout};
 use super::model::{Document, ModelEvent, RepoModel, native_path};
+use super::motion::{Motion, Slide, Unfold, tucked};
 use super::theme::*;
 use super::widgets::{
-    Turn, chevron, dragged_label, icon, icon_button, menu_button, panel_header, refresh_button, selected_row, separator, toggle_button, toolbar,
+    dragged_label, icon, icon_button, menu_button, panel_header, refresh_button, selected_row, separator, toggle_button, toolbar,
 };
 use gpui::{
     AnyElement, App, AppContext as _, ClickEvent, Context, DragMoveEvent, Entity, ExternalPaths, FocusHandle, InteractiveElement as _, IntoElement,
@@ -49,6 +50,7 @@ pub struct FilesPanel {
     files: Vec<String>,
     /// Options the rows were made with.
     was_flat: bool,
+    folding: Slide,
     had_hidden: bool,
     ignored: FxHashSet<String>,
     kinds: FxHashMap<String, ChangeKind>,
@@ -70,7 +72,8 @@ pub struct FilesPanel {
     is_visible: bool,
     is_stale: bool,
     refresh_task: Option<Task<()>>,
-    turn: Turn,
+    motion: Motion,
+    unfold: Unfold,
     scroll: UniformListScrollHandle,
     _subscriptions: Vec<Subscription>,
 }
@@ -82,7 +85,7 @@ impl FilesPanel {
                 ModelEvent::StatusChanged => this.refresh(cx),
                 ModelEvent::Activity => {
                     let is_on: bool = this.model.read(cx).is_refreshing();
-                    this.turn.follow(is_on, |this| &mut this.turn, cx);
+                    this.motion.follow(is_on, |this| &mut this.motion, cx);
                 }
                 ModelEvent::Created(paths) => this.reveal(paths, cx),
                 ModelEvent::Moved { from, to } => this.follow(from, to.as_deref()),
@@ -106,6 +109,7 @@ impl FilesPanel {
             open: FxHashSet::default(),
             files: Vec::new(),
             was_flat: layout(cx).is_files_flat,
+            folding: Slide::new(!layout(cx).is_files_flat),
             had_hidden: layout(cx).has_hidden_files,
             ignored: FxHashSet::default(),
             kinds: FxHashMap::default(),
@@ -121,10 +125,16 @@ impl FilesPanel {
             is_visible: false,
             is_stale: true,
             refresh_task: None,
-            turn: Turn::default(),
+            motion: Motion::default(),
+            unfold: Unfold::default(),
             scroll: UniformListScrollHandle::new(),
             _subscriptions: subscriptions,
         }
+    }
+
+    /// Puts the buttons in place at once.
+    pub fn settle(&self, cx: &App) {
+        self.folding.snap(!is_simple(cx) && !layout(cx).is_files_flat);
     }
 
     pub fn set_visible(&mut self, is_visible: bool, cx: &mut Context<Self>) {
@@ -290,12 +300,16 @@ impl FilesPanel {
     }
 
     fn toggle(&mut self, directory: &str, cx: &mut Context<Self>) {
-        if self.open.remove(directory) {
-            self.rebuild(cx);
-            return;
+        let is_open: bool = !self.open.contains(directory);
+        if let Some(row) = self.rows.iter().position(|row| row.path == directory) {
+            self.unfold.turn(row, is_open, cx);
+        }
+        if !is_open {
+            self.open.remove(directory);
+            return self.unfold_rows(cx);
         }
         self.open.insert(directory.to_owned());
-        self.rebuild(cx);
+        self.unfold_rows(cx);
         let workdir: PathBuf = self.model.read(cx).workdir.clone();
         let directory: String = directory.to_owned();
         let wanted: String = directory.clone();
@@ -309,10 +323,17 @@ impl FilesPanel {
                     }
                     Err(error) => this.model.update(cx, |model, cx| model.notice(format!("{error:#}"), true, cx)),
                 }
-                this.rebuild(cx);
+                this.unfold_rows(cx);
             });
         })
         .detach();
+    }
+
+    /// Makes the rows again after a directory was opened or closed.
+    fn unfold_rows(&mut self, cx: &mut Context<Self>) {
+        let before: usize = self.rows.len();
+        self.rebuild(cx);
+        self.unfold.follow(before, self.rows.len());
     }
 
     /// Opens every directory holding files that are not ignored.
@@ -423,7 +444,12 @@ impl FilesPanel {
         }
     }
 
-    fn render_rows(&mut self, range: Range<usize>, _window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn render_rows(&mut self, range: Range<usize>, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let count: usize = self.rows.len();
+        self.unfold.draw(range, count, TREE_ROW_HEIGHT, window, |range| self.draw_rows(range, cx))
+    }
+
+    fn draw_rows(&self, range: Range<usize>, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let dropped_in: Option<&String> = self.dropped_in.as_ref().filter(|_| cx.has_active_drag());
         let workdir: PathBuf = self.model.read(cx).workdir.clone();
         let is_selected_at = |index: usize| self.rows.get(index).is_some_and(|row| self.selected.contains(&row.path));
@@ -466,7 +492,7 @@ impl FilesPanel {
                 let base = if is_directory {
                     let glyph: &str = if is_open { "folder-open" } else { "folder" };
                     let color: u32 = if row.is_ignored { IGNORED } else { FOLDER };
-                    base.child(chevron(is_open)).child(icon(glyph, px(14.), rgb(color)))
+                    base.child(self.unfold.chevron(index, is_open)).child(icon(glyph, px(14.), rgb(color)))
                 } else {
                     base.when(!self.was_flat, |row| row.child(div().flex_none().w(px(14.)))).child(file_icon(&row.name))
                 };
@@ -519,8 +545,9 @@ pub fn moved(path: String, from: &str, to: Option<&str>) -> Option<String> {
 }
 
 impl Render for FilesPanel {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let is_simple: bool = is_simple(cx);
+        let folding: f32 = self.folding.toward(!is_simple && !self.was_flat, window, cx);
         let count: usize = self.rows.len();
         let panel: Entity<Self> = cx.entity();
         let made: Entity<RepoModel> = self.model.clone();
@@ -534,7 +561,7 @@ impl Render for FilesPanel {
             .child(panel_header("Files"))
             .child(
                 toolbar()
-                    .child(refresh_button("refresh-files", &self.turn, &self.model))
+                    .child(refresh_button("refresh-files", &self.motion, &self.model))
                     .child(
                         menu_button("new-entry", icon("plus", px(16.), rgb(TEXT)))
                             .tooltip("New")
@@ -560,18 +587,16 @@ impl Render for FilesPanel {
                             |_, _, cx| update_layout(cx, |layout| layout.is_files_flat = !layout.is_files_flat),
                         ))
                     })
-                    .when(!is_simple && !self.was_flat, |bar| {
-                        bar.child(
-                            icon_button("expand-files", "chevrons-up-down", "Expand all", true)
-                                .on_click(cx.listener(|this, _, _, cx| this.expand_all(cx))),
-                        )
-                        .child(icon_button("collapse-files", "chevrons-down-up", "Collapse all", true).on_click(
-                            cx.listener(|this, _, _, cx| {
+                    .children(tucked(folding, [
+                        icon_button("expand-files", "chevrons-up-down", "Expand all", true)
+                            .on_click(cx.listener(|this, _, _, cx| this.expand_all(cx))),
+                        icon_button("collapse-files", "chevrons-down-up", "Collapse all", true).on_click(cx.listener(
+                            |this, _, _, cx| {
                                 this.open.clear();
                                 this.rebuild(cx);
-                            }),
-                        ))
-                    }),
+                            },
+                        )),
+                    ])),
             )
             .child(
                 div()

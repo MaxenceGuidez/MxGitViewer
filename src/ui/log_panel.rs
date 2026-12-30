@@ -4,13 +4,14 @@ use super::details_panel::count_label;
 use super::graph_view::{GraphDecoration, Uncommitted, last_lane, rows_around, text_offset};
 use super::layout::{is_simple, layout, update_layout};
 use super::file_picker::{FilePicker, Files};
-use super::model::{Document, ModelEvent, RepoModel};
+use super::model::{CHECKING_OUT, Document, ModelEvent, RepoModel};
+use super::motion::{Arrival, Motion};
 use super::prompt::{self, Prompt};
 use super::rewriting::{ask_drop, ask_reset, ask_reword, entry, open_rebase, refusal, restore, revert_args, undo_commit, NOT_IN_BRANCH};
 use super::tag_dialog::TagDialog;
 use super::theme::*;
 use super::time;
-use super::widgets::{Refusable as _, Turn, close_button, copy, empty_state, field_toggle, icon, menu_button, ref_icons, ref_label, refresh_button, search_field, toggle_button, toolbar};
+use super::widgets::{Refusable as _, close_button, copy, empty_state, field_toggle, icon, menu_button, ref_icons, ref_label, refresh_button, search_field, toggle_button, toolbar};
 use gpui::{
     AnyElement, App, AppContext as _, Context, Div, Entity, FocusHandle, Focusable, InteractiveElement as _, IntoElement,
     KeyDownEvent, MouseButton, MouseDownEvent, ParentElement as _, Pixels, Point, Render, ScrollHandle, ScrollStrategy, SharedString,
@@ -49,7 +50,8 @@ pub struct LogPanel {
     scroll: UniformListScrollHandle,
     focus: FocusHandle,
     since_label: Option<&'static str>,
-    turn: Turn,
+    motion: Motion,
+    arrival: Arrival,
     /// First row, above the commits.
     uncommitted: Option<Uncommitted>,
     /// Shown in a column, where the filters need a row of their own.
@@ -63,10 +65,16 @@ impl LogPanel {
         let subscriptions: Vec<Subscription> = vec![
             cx.observe(&model, |_, _, cx| cx.notify()),
             cx.subscribe_in(&model, window, |this, _, event, window, cx| match event {
-                ModelEvent::LogChanged | ModelEvent::StatusChanged => this.place_changes(cx),
+                ModelEvent::LogChanged => {
+                    let head: Option<ObjectId> = this.model.read(cx).snapshot.refs.head_target();
+                    this.arrival.follow(head);
+                    this.place_changes(cx);
+                }
+                ModelEvent::StatusChanged => this.place_changes(cx),
+                ModelEvent::Committed => this.arrival.expect(),
                 ModelEvent::Activity => {
                     let is_on: bool = this.model.read(cx).is_refreshing();
-                    this.turn.follow(is_on, |this| &mut this.turn, cx);
+                    this.motion.follow(is_on, |this| &mut this.motion, cx);
                 }
                 ModelEvent::Reveal => this.scroll_to_selection(ScrollStrategy::Center, cx),
                 ModelEvent::FilterReplaced => {
@@ -99,7 +107,8 @@ impl LogPanel {
             scroll: UniformListScrollHandle::new(),
             focus: cx.focus_handle(),
             since_label: None,
-            turn: Turn::default(),
+            motion: Motion::default(),
+            arrival: Arrival::default(),
             uncommitted: None,
             is_narrow: false,
             _subscriptions: subscriptions,
@@ -433,7 +442,7 @@ impl LogPanel {
             )
             .children(beside)
             .when(!is_narrow, |bar| bar.child(div().flex_1()))
-            .child(refresh_button("refresh", &self.turn, &self.model));
+            .child(refresh_button("refresh", &self.motion, &self.model));
         let has_below: bool = !below.is_empty();
         div().flex().flex_col().flex_none().child(bar).when(has_below, |bars| {
             bars.child(toolbar().when(!is_simple, |bar| bar.justify_between()).overflow_hidden().children(below))
@@ -454,6 +463,7 @@ impl LogPanel {
         let head: Option<ObjectId> = snapshot.refs.head_target();
         let (graph_start, graph) = if is_filtered { (0, Vec::new()) } else { rows_around(snapshot, &range) };
         let today: jiff::civil::Date = time::today();
+        let arrival: Option<(ObjectId, f32)> = self.arrival.lit(window, cx);
         let list_width: f32 = self.scroll.0.borrow().base_handle.bounds().size.width.into();
         let has_hash: bool = list_width >= HASH_MIN_LIST_WIDTH && !is_simple(cx);
         let commits = range
@@ -485,11 +495,18 @@ impl LogPanel {
                     .text_color(rgb(text))
                     .when_some(background, |row, color| row.bg(rgb(color)))
                     .when(!is_selected, |row| row.hover(|style| style.bg(rgb(hover))))
+                    .children(arrival.filter(|(new, _)| *new == id).map(|(_, light)| {
+                        div().absolute().inset_0().bg(rgb(ACCENT)).opacity(0.55 * light)
+                    }))
                     .child(
                         div()
+                            .relative()
                             .flex_1()
                             .min_w_0()
                             .truncate()
+                            .when_some(arrival.filter(|(new, _)| *new == id), |subject, (_, light)| {
+                                subject.left(px(16. * light.powi(3)))
+                            })
                             .when(head == Some(id), |subject| subject.font_weight(gpui::FontWeight::BOLD))
                             .child(snapshot.subject(commit).to_owned()),
                     )
@@ -780,7 +797,7 @@ fn commit_menu(
     .item(new_branch)
     .when(!is_simple, |menu| {
         menu.item(new_tag)
-            .item(git("Checkout", "Checking out…", &["checkout", "--detach", &hash])
+            .item(git("Checkout", CHECKING_OUT, &["checkout", "--detach", &hash])
                 .unless(in_progress.or(is_head.then_some("You are already on this commit"))))
     })
     .separator()

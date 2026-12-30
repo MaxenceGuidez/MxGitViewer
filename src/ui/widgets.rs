@@ -1,23 +1,23 @@
 use super::file_icons::file_icon;
 use super::model::{RepoModel, native_path};
+use super::motion::{self, Asker, Cue, LiveIcon, Motion, REFRESH};
 use super::properties_dialog::PropertiesDialog;
 use super::theme::*;
 use gpui::{
     AnyElement, App, ClickEvent, ClipboardItem, Context, DispatchPhase, Div, ElementId, Entity, Hsla, InteractiveElement as _, IntoElement,
-    MouseDownEvent, MouseExitEvent, MouseMoveEvent, ParentElement as _, Pixels, Render, SharedString, Stateful,
-    StatefulInteractiveElement as _, Styled, Svg, Task, TimedTransformation, Transformation, WeakEntity, Window, canvas, div, percentage, prelude::FluentBuilder as _, px, rgb,
+    MouseDownEvent, MouseExitEvent, MouseMoveEvent, ParentElement as _, Pixels, Render, RenderOnce, Rgba, SharedString, Stateful,
+    StatefulInteractiveElement as _, Styled, Svg, TimedTransformation, Transformation, WeakEntity, Window, canvas, div, prelude::FluentBuilder as _, px, rgb,
     rgba, svg,
 };
 use gpui_base::SelectableText;
-use gpui_component::button::{Button, ButtonVariants as _};
+use gpui_component::button::{Button, ButtonVariant, ButtonVariants};
 use gpui_component::input::{Input, InputState};
 use gpui_component::menu::{PopupMenu, PopupMenuItem};
 use gpui_component::notification::Notification;
 use gpui_component::tooltip::Tooltip;
-use gpui_component::{IconName, WindowExt as _};
+use gpui_component::{Disableable, IconName, WindowExt as _};
 use mx_git_viewer::git::status::{ChangeKind, FileChange, split_path};
 use std::path::{Path, PathBuf};
-use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
 /// Why nothing can be done with a file.
@@ -25,30 +25,38 @@ pub const NOT_ON_DISK: &str = "It is not on the disk anymore";
 
 const FADE: Duration = Duration::from_millis(220);
 
-/// Close to the start of the clock that every animation shares, which GPUI keeps for itself.
-pub static CLOCK: LazyLock<Instant> = LazyLock::new(Instant::now);
-
 pub fn icon(name: &str, size: impl Into<Pixels>, color: impl Into<Hsla>) -> Svg {
     svg().path(format!("icons/{name}.svg")).size(size.into()).flex_none().text_color(color.into())
 }
 
 pub fn icon_button(id: impl Into<ElementId>, name: &str, tooltip: impl Into<SharedString>, is_enabled: bool) -> Stateful<Div> {
-    let color: u32 = if is_enabled { TEXT } else { 0x55585e };
-    drawn_button(id, icon(name, px(15.), rgb(color)), tooltip, is_enabled)
+    let color: Rgba = rgb(if is_enabled { TEXT } else { DISABLED });
+    let id: ElementId = id.into();
+    let drawing: LiveIcon = LiveIcon { id: id.clone(), name: name.to_owned(), size: px(15.), color, is_enabled };
+    drawn_button(id, drawing, tooltip, is_enabled)
 }
 
 /// Reads the files, the changes and the history again. The same button in every panel.
-pub fn refresh_button(id: &'static str, turn: &Turn, model: &Entity<RepoModel>) -> Stateful<Div> {
+pub fn refresh_button(id: &'static str, motion: &Motion, model: &Entity<RepoModel>) -> Stateful<Div> {
     let model: Entity<RepoModel> = model.clone();
-    turning_button(id, turn, "Refresh files, changes and history (F5)")
-        .on_click(move |_, _, cx| model.update(cx, RepoModel::refresh))
+    running_button(id, motion, "Refresh (F5)", move |_, cx| model.update(cx, RepoModel::refresh))
 }
 
-pub fn turning_button(id: &'static str, turn: &Turn, tooltip: &'static str) -> Stateful<Div> {
-    drawn_button(id, turn.icon(px(15.), rgb(TEXT)), tooltip, true)
+/// Button that is greyed out while what it asks for is on its way, whoever asked.
+pub fn running_button(
+    id: &'static str,
+    motion: &Motion,
+    tooltip: &'static str,
+    run: impl Fn(&mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    let is_enabled: bool = !motion.is_on();
+    let color: u32 = if is_enabled { TEXT } else { DISABLED };
+    drawn_button(id, motion.draw(&REFRESH, px(15.), rgb(color)), tooltip, is_enabled)
+        .when(is_enabled, |button| button.on_click(move |_, window, cx| run(window, cx)))
 }
 
-fn drawn_button(id: impl Into<ElementId>, drawing: Svg, tooltip: impl Into<SharedString>, is_enabled: bool) -> Stateful<Div> {
+/// Button of a drawing that already moves.
+pub fn drawn_button(id: impl Into<ElementId>, drawing: impl IntoElement, tooltip: impl Into<SharedString>, is_enabled: bool) -> Stateful<Div> {
     let tooltip: SharedString = tooltip.into();
     div()
         .id(id)
@@ -68,46 +76,6 @@ fn drawn_button(id: impl Into<ElementId>, drawing: Svg, tooltip: impl Into<Share
 /// Turns by itself, without the view that holds it being drawn again.
 pub fn spinner(size: impl Into<Pixels>, color: impl Into<Hsla>) -> Svg {
     icon("loader", size, color).with_timed_transformation(TimedTransformation::rotation(TURN, Transformation::default()))
-}
-
-/// Arrows that turn while something is read again. They always finish their turn, however short the reading is.
-#[derive(Default)]
-pub struct Turn {
-    since: Option<Instant>,
-    end: Option<Task<()>>,
-}
-
-impl Turn {
-    /// `own` finds this turn in the view that holds it.
-    pub fn follow<V: 'static>(&mut self, is_on: bool, own: fn(&mut V) -> &mut Self, cx: &mut Context<V>) {
-        if is_on {
-            self.end = None;
-            if self.since.is_none() {
-                self.since = Some(Instant::now());
-                cx.notify();
-            }
-            return;
-        }
-        let Some(since) = self.since.filter(|_| self.end.is_none()) else { return };
-        let left: f32 = 1. - (since.elapsed().as_secs_f32() / TURN.as_secs_f32()).fract();
-        self.end = Some(cx.spawn(async move |view, cx| {
-            cx.background_executor().timer(TURN.mul_f32(left)).await;
-            let _ = view.update(cx, |view, cx| {
-                *own(view) = Self::default();
-                cx.notify();
-            });
-        }));
-    }
-
-    /// The window turns the drawing by itself: the view is not drawn again meanwhile.
-    pub fn icon(&self, size: impl Into<Pixels>, color: impl Into<Hsla>) -> Svg {
-        let drawing: Svg = icon("refresh-cw", size, color);
-        let Some(since) = self.since else { return drawing };
-        // the shared clock is somewhere in its turn: start from where the arrows are at rest
-        let phase: f32 = (since.duration_since(*CLOCK).as_secs_f32() / TURN.as_secs_f32()).fract();
-        let start: Transformation = Transformation::rotate(percentage(1. - phase));
-        drawing.with_timed_transformation(TimedTransformation::rotation(TURN, start))
-    }
 }
 
 /// Entries that cannot always be chosen.
@@ -144,13 +112,94 @@ pub fn field_toggle(id: &'static str, name: &str, tooltip: &'static str, is_on: 
 }
 
 /// Text button. Color it with a variant such as `primary` or `outline`.
-pub fn button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Button {
-    let label: SharedString = label.into();
-    Button::new(id)
-        .h(CONTROL_HEIGHT)
-        .px(px(12.))
-        .accessibility_label(label.clone())
-        .child(div().text_size(FONT_SIZE).child(label))
+pub fn button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> TextButton {
+    let (id, label): (ElementId, SharedString) = (id.into(), label.into());
+    let button: Button =
+        Button::new(id.clone()).h(CONTROL_HEIGHT).px(px(0.)).accessibility_label(label.clone());
+    TextButton { id, label, button, filled: None, is_disabled: false }
+}
+
+/// Goes down when it is pressed, shakes its head when it refuses, and shows a check once its work is done.
+#[derive(IntoElement)]
+pub struct TextButton {
+    id: ElementId,
+    label: SharedString,
+    button: Button,
+    /// Part of its work that is done, from 0 to 1.
+    filled: Option<f32>,
+    is_disabled: bool,
+}
+
+impl TextButton {
+    pub fn filled(mut self, part: Option<f32>) -> Self {
+        self.filled = part;
+        self
+    }
+
+    pub fn tooltip(mut self, tooltip: impl Into<SharedString>) -> Self {
+        self.button = self.button.tooltip(tooltip);
+        self
+    }
+
+    pub fn on_click(mut self, run: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        self.button = self.button.on_click(run);
+        self
+    }
+}
+
+impl ButtonVariants for TextButton {
+    fn with_variant(mut self, variant: ButtonVariant) -> Self {
+        self.button = self.button.with_variant(variant);
+        self
+    }
+}
+
+impl TextButton {
+    pub fn outline(mut self) -> Self {
+        self.button = self.button.outline();
+        self
+    }
+}
+
+impl Disableable for TextButton {
+    fn disabled(mut self, is_disabled: bool) -> Self {
+        self.is_disabled = is_disabled;
+        self.button = self.button.disabled(is_disabled);
+        self
+    }
+}
+
+impl RenderOnce for TextButton {
+    fn render(self, window: &mut Window, _cx: &mut App) -> impl IntoElement {
+        let played: Option<(Cue, f32)> = motion::playing(&self.id, window);
+        let place: gpui::Point<Pixels> = motion::nudge(played);
+        let cover = || div().absolute().inset_0().overflow_hidden().rounded(CONTROL_RADIUS);
+        let done: Option<Div> = played.filter(|(cue, _)| *cue == Cue::Done).map(|(_, part)| {
+            // comes from below, waits to be seen, then leaves by the top
+            let top: f32 = if part < 0.5 { (1. - part / 0.16).max(0.).powi(3) } else { -((part - 0.84) / 0.16).max(0.).powi(3) };
+            let check: Div = div().flex().size_full().items_center().justify_center().rounded(CONTROL_RADIUS).bg(rgb(DONE));
+            cover().child(check.relative().top(CONTROL_HEIGHT * top).child(icon("check", px(16.), rgb(0xffffff))))
+        });
+        self.button
+            .children(self.filled.map(|part| {
+                cover().child(div().h_full().w(gpui::relative(part.clamp(0., 1.))).rounded(CONTROL_RADIUS).bg(rgba(0xffffff30)))
+            }))
+            .child(
+                div()
+                    .relative()
+                    .left(place.x)
+                    .top(place.y)
+                    .flex()
+                    .items_center()
+                    // the space around the name is here, so that what covers the button covers all of it
+                    .h(CONTROL_HEIGHT)
+                    .px(px(12.))
+                    .text_size(FONT_SIZE)
+                    .child(self.label),
+            )
+            .child(motion::pressing(self.id, !self.is_disabled, window))
+            .children(done)
+    }
 }
 
 /// Text that does something, in a line too thin for a button.
@@ -236,6 +285,9 @@ pub fn weight(bytes: u64) -> String {
 /// Copies a text and says so. `what` starts the sentence, "Path" for "Path copied".
 pub fn copy(text: String, what: &str, window: &mut Window, cx: &mut App) {
     cx.write_to_clipboard(ClipboardItem::new_string(text));
+    if let Some(asker) = Asker::last() {
+        asker.answer(Cue::Done, cx);
+    }
     notify(format!("{what} copied"), false, window, cx);
 }
 
@@ -266,7 +318,7 @@ impl Presence {
                     let _ = view.update(cx, |view, cx| {
                         let presence: &mut Self = get(view);
                         if presence.is_inside == is_inside { return; }
-                        *presence = Self { is_inside, left_at: (!is_inside).then(Instant::now) };
+                        *presence = Self { is_inside, left_at: (!is_inside && !cx.reduce_motion()).then(Instant::now) };
                         cx.notify();
                     });
                 });
@@ -387,7 +439,6 @@ impl Render for DraggedLabel {
 }
 
 pub fn checkbox(id: impl Into<ElementId>, is_checked: bool, is_partial: bool) -> Stateful<Div> {
-    let glyph: &str = if is_partial { "minus" } else { "check" };
     div()
         .id(id)
         .flex()
@@ -399,7 +450,7 @@ pub fn checkbox(id: impl Into<ElementId>, is_checked: bool, is_partial: bool) ->
         .border_1()
         .border_color(rgb(if is_checked { ACCENT } else { 0x5a5d63 }))
         .bg(rgb(if is_checked { ACCENT } else { RAISED }))
-        .when(is_checked, |field| field.child(icon(glyph, px(11.), rgb(0xffffff))))
+        .when(is_checked, |check| check.child(icon(if is_partial { "minus" } else { "check" }, px(11.), rgb(0xffffff))))
 }
 
 /// Title row of a panel.

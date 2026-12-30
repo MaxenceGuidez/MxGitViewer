@@ -364,7 +364,7 @@ impl Render for BlameColumn {
                     menu.item(PopupMenuItem::new("Show commit").on_click(move |_, _, cx| {
                         model.update(cx, |model, cx| model.reveal_past_filters(id, cx));
                     }))
-                    .item(PopupMenuItem::new("Copy hash").on_click(move |_, window, cx| copy(id.to_string(), "Hash", window, cx)))
+                    .item(PopupMenuItem::new("Copy full hash").on_click(move |_, window, cx| copy(id.to_string(), "Full hash", window, cx)))
                     .separator()
                 })
                 .item(PopupMenuItem::new("Hide blame").on_click(move |_, _, cx| {

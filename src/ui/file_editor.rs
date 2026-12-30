@@ -1334,7 +1334,7 @@ fn paint_mark(kind: LineChangeKind, bounds: Bounds<Pixels>, is_wide: bool, area:
 }
 
 impl Render for FileEditor {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let menu: Option<AnyElement> = self
             .opened
             .zip(self.menu_place)
@@ -1369,7 +1369,7 @@ impl Render for FileEditor {
             .size_full()
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_search_key))
-            .children(self.finder.bar().cloned())
+            .children(self.finder.render(window, cx))
             .when(self.is_conflicted, |view| view.child(self.render_conflict(cx)))
             .children(self.reason().map(|reason| strip(reason).text_color(rgb(TEXT_DIM))))
             .when(self.room > bars, |view| view.child(div().flex_none().h(self.room - bars)))

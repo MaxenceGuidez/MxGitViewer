@@ -1,10 +1,11 @@
 use super::layout::{is_expert, is_simple};
-use super::model::{ForcePush, RepoModel};
+use super::model::{CHECKING_OUT, ForcePush, PUSHING, RepoModel};
+use super::motion::Unfold;
 use super::prompt::{self, Prompt};
 use super::remotes_dialog::RemotesDialog;
 use super::rewriting::{ask_force_push, expert_entry};
 use super::theme::*;
-use super::widgets::{Refusable as _, chevron, copy, icon, icon_button, search_field, toolbar};
+use super::widgets::{Refusable as _, copy, icon, icon_button, search_field, toolbar};
 use gpui::{
     AnyElement, App, AppContext as _, ClickEvent, Context, Entity, InteractiveElement as _, IntoElement, MouseButton,
     ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
@@ -49,6 +50,7 @@ pub struct BranchesPanel {
     collapsed: FxHashSet<String>,
     selected: Option<Target>,
     rows: Vec<Row>,
+    unfold: Unfold,
     scroll: UniformListScrollHandle,
     _subscriptions: Vec<Subscription>,
 }
@@ -70,6 +72,7 @@ impl BranchesPanel {
             collapsed: FxHashSet::from_iter(["Tags".to_owned()]),
             selected: None,
             rows: Vec::new(),
+            unfold: Unfold::default(),
             scroll: UniformListScrollHandle::new(),
             _subscriptions: subscriptions,
         };
@@ -165,15 +168,19 @@ impl BranchesPanel {
         }
     }
 
-    fn click(&mut self, target: &Target, event: &ClickEvent, cx: &mut Context<Self>) {
+    fn click(&mut self, row: usize, target: &Target, event: &ClickEvent, cx: &mut Context<Self>) {
         self.selected = Some(target.clone());
         let is_double: bool = event.click_count() == 2;
         match target {
             Target::Group(key) => {
-                if !self.collapsed.remove(key) {
+                let is_open: bool = self.collapsed.remove(key);
+                if !is_open {
                     self.collapsed.insert(key.clone());
                 }
+                let before: usize = self.rows.len();
+                self.unfold.turn(row, is_open, cx);
                 self.rebuild(cx);
+                self.unfold.follow(before, self.rows.len());
             }
             Target::Head => self.model.update(cx, |model, cx| {
                 if let Some(id) = model.snapshot.refs.head_target() {
@@ -193,7 +200,12 @@ impl BranchesPanel {
         cx.notify();
     }
 
-    fn render_rows(&mut self, range: Range<usize>, _window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn render_rows(&mut self, range: Range<usize>, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let count: usize = self.rows.len();
+        self.unfold.draw(range, count, TREE_ROW_HEIGHT, window, |range| self.draw_rows(range, cx))
+    }
+
+    fn draw_rows(&self, range: Range<usize>, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let scope: Vec<String> = self.model.read(cx).scope.branches.clone();
         range
             .filter_map(|index| Some((index, self.rows.get(index)?.clone())))
@@ -219,7 +231,7 @@ impl BranchesPanel {
                     .when(is_selected, |row| row.bg(rgb(SELECTION)))
                     .when(!is_selected, |row| row.hover(|style| style.bg(rgb(HOVER))))
                     .child(match group {
-                        Some(is_open) => chevron(is_open).into_any_element(),
+                        Some(is_open) => self.unfold.chevron(index, is_open).into_any_element(),
                         None => div().flex_none().w(px(14.)).into_any_element(),
                     })
                     .when_some(row.glyph, |element, (name, color)| element.child(icon(name, px(14.), rgb(color))))
@@ -231,7 +243,7 @@ impl BranchesPanel {
                             .when(is_scoped, |label| label.text_color(rgb(LINK)))
                             .child(row.label),
                     )
-                    .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| this.click(&target, event, cx)))
+                    .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| this.click(index, &target, event, cx)))
                     .on_mouse_down(MouseButton::Right, cx.listener(move |this, _, _, cx| {
                         this.selected = Some(context.clone());
                         cx.notify();
@@ -306,7 +318,7 @@ fn reference_menu(menu: PopupMenu, model: &Entity<RepoModel>, kind: RefKind, nam
     let in_progress: Option<&'static str> = state.in_progress();
     let mut menu: PopupMenu = menu;
     if !is_current {
-        menu = menu.item(git("Checkout".into(), "Checking out…", checkout).unless(in_progress));
+        menu = menu.item(git("Checkout".into(), CHECKING_OUT, checkout).unless(in_progress));
     }
     menu = menu.item({
         let model: Entity<RepoModel> = model.clone();
@@ -427,7 +439,7 @@ fn tag_entries(menu: PopupMenu, model: &Entity<RepoModel>, name: &str, remotes: 
     for Remote { name: remote, .. } in remotes {
         let (model, args): (Entity<RepoModel>, [String; 3]) = (model.clone(), ["push".into(), remote.clone(), reference.clone()]);
         menu = menu.item(PopupMenuItem::new(label("Push tag", "Push tag to", remote)).on_click(move |_, _, cx| {
-            model.update(cx, |model, cx| model.git("Pushing…", &args.each_ref().map(String::as_str), cx));
+            model.update(cx, |model, cx| model.git(PUSHING, &args.each_ref().map(String::as_str), cx));
         }));
     }
     if remotes.is_empty() {

@@ -7,7 +7,7 @@ use super::layout::{is_simple, update_appearance};
 use super::model::RepoModel;
 use super::prompt::{self, Prompt};
 use super::theme::*;
-use super::widgets::{button, icon, icon_button, separator, text_link, toggle_button, toolbar};
+use super::widgets::{TextButton, button, icon, icon_button, separator, text_link, toggle_button, toolbar};
 use crate::memory;
 use gpui::{
     AnyElement, App, AppContext as _, AvailableSpace, Bounds, ContentMask, Context, Div, Entity, EventEmitter, FontWeight,
@@ -16,7 +16,7 @@ use gpui::{
     prelude::FluentBuilder as _, px, rgb, size,
 };
 use gpui_component::Disableable as _;
-use gpui_component::button::{Button, ButtonVariants as _};
+use gpui_component::button::ButtonVariants as _;
 use gpui_component::input::{
     EditorState, LineDecoration, LineDecorationProvider, RangeDecoration, RangeDecorationCollection, RangeDecorationStyle,
     Spacer, SpacerProvider,
@@ -489,7 +489,7 @@ impl MergeView {
             (open, count) if open == count => ("triangle-alert", RED, format!("{count} conflicts")),
             (open, count) => ("triangle-alert", RED, format!("{open} of {count} conflicts left")),
         };
-        let done: Button = button("mark-resolved", "Mark as resolved")
+        let done: TextButton = button("mark-resolved", "Mark as resolved")
             .primary()
             .disabled(open > 0)
             .on_click(cx.listener(|this, _, _, cx| this.mark_as_resolved(cx)));

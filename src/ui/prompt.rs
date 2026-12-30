@@ -1,11 +1,11 @@
 use super::layout::is_expert;
 use super::theme::*;
-use super::widgets::{button, closes_from_title_bar, field, notify};
+use super::widgets::{TextButton, button, closes_from_title_bar, field, notify};
 use gpui::{
     AnyElement, App, AppContext as _, Div, Entity, FocusHandle, InteractiveElement as _, IntoElement as _, ParentElement as _,
     SharedString, Styled as _, Window, div, prelude::FluentBuilder as _, px, rgb,
 };
-use gpui_component::button::{Button, ButtonVariants as _};
+use gpui_component::button::ButtonVariants as _;
 use gpui_component::WindowExt as _;
 use gpui_component::input::{InputState, Textarea, TextareaState};
 use std::ops::Range;
@@ -159,15 +159,15 @@ pub fn open(prompt: Prompt, window: &mut Window, cx: &mut App, on_confirm: impl 
     let tracked: FocusHandle = body.clone();
     window.open_dialog(cx, move |dialog, _, cx| {
         let on_ok = submit.clone();
-        let submitted_by = |button: Button, submit: Rc<Submit>| {
+        let submitted_by = |button: TextButton, submit: Rc<Submit>| {
             button.on_click(move |_, window, cx| {
                 if submit(window, cx) {
                     window.close_dialog(cx);
                 }
             })
         };
-        let confirm: Button = submitted_by(button("confirm", prompt.confirm.clone()), submit.clone());
-        let confirm: Button = if prompt.is_danger { confirm.danger() } else { confirm.primary() };
+        let confirm: TextButton = submitted_by(button("confirm", prompt.confirm.clone()), submit.clone());
+        let confirm: TextButton = if prompt.is_danger { confirm.danger() } else { confirm.primary() };
         dialog
             .title(div().text_size(px(14.)).font_weight(gpui::FontWeight::SEMIBOLD).child(prompt.title.clone()))
             .w(px(if prompt.is_text { 560. } else { 420. }))

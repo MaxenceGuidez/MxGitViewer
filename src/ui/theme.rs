@@ -61,7 +61,12 @@ pub const RESOLVED: u32 = 0x1f3427;
 pub const FOUND: u32 = 0x525865;
 pub const FOUND_CURRENT: u32 = 0x2e4d89;
 
-/// Time that the arrows of a refresh take to go around.
+/// Buttons that cannot be used now.
+pub const DISABLED: u32 = 0x5a5d63;
+/// Behind the check of a button whose work is done.
+pub const DONE: u32 = 0x3f7a45;
+
+/// Time that the arrows of a refresh take to go around, and every other drawing to be back in place.
 pub const TURN: Duration = Duration::from_millis(600);
 
 pub const UI_FONT: &str = "Inter";
