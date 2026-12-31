@@ -49,7 +49,9 @@ fn parse(output: &str, workdir: &Path) -> Vec<Worktree> {
 }
 
 fn is_same(left: &Path, right: &Path) -> bool {
-    left == right || left.to_string_lossy().to_lowercase() == right.to_string_lossy().to_lowercase()
+    let is_alike: bool = left.to_string_lossy().to_lowercase() == right.to_string_lossy().to_lowercase();
+    // Windows has two names for a folder, as RUNNER~1
+    is_alike || left.canonicalize().is_ok_and(|left| right.canonicalize().is_ok_and(|right| left == right))
 }
 
 /// Folder to suggest for a branch, beside the repository.
