@@ -2,6 +2,7 @@ use super::diff::{self, RowSelection};
 use super::status::FileChange;
 use crate::logs::{self, Kind};
 use anyhow::{Context as _, Result, bail};
+use gix::ObjectId;
 use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
@@ -272,6 +273,8 @@ pub struct CommitRequest<'a> {
     /// Files of which only some rows are committed, absent from `paths`.
     pub partial: Vec<(FileChange, RowSelection)>,
     pub merging: bool,
+    /// The last commit takes these changes, in place of a new one.
+    pub is_amending: bool,
 }
 
 pub fn commit(workdir: &Path, request: &CommitRequest<'_>) -> Result<()> {
@@ -283,6 +286,13 @@ pub fn commit(workdir: &Path, request: &CommitRequest<'_>) -> Result<()> {
     message.flush()?;
     let message_path: String = message.path().to_string_lossy().into_owned();
     let mut args: Vec<&str> = vec!["commit", "--quiet", "-F", &message_path];
+    if request.is_amending {
+        args.push("--amend");
+        // nothing but its message changes
+        if request.paths.is_empty() && request.unfollowed.is_empty() && request.partial.is_empty() {
+            args.push("--allow-empty");
+        }
+    }
     if request.merging {
         // git refuses partial commits while a merge is in progress
         run_on_paths(workdir, &["add", "--all"], &request.paths)?;
@@ -294,6 +304,7 @@ pub fn commit(workdir: &Path, request: &CommitRequest<'_>) -> Result<()> {
         return commit_partially(workdir, request, &partial, &args, has_head);
     }
     args.push("--only");
+    if request.paths.is_empty() { return run(workdir, &args).map(drop); }
     run_on_paths(workdir, &args, &request.paths)
 }
 
@@ -345,6 +356,32 @@ pub(super) fn read_changes(workdir: &Path, args: &[&str], paths: &[String]) -> R
     }
     write_paths(workdir, &["add", "--all"], paths, Target::Index(&copy))?;
     check(args, execute(workdir, args, None, Target::Index(&copy))?)
+}
+
+/// Puts a file back on the disk as it was in a commit. Nothing is staged.
+pub fn restore_version(workdir: &Path, commit: &ObjectId, path: &str) -> Result<()> {
+    run_on_paths(workdir, &["restore", &format!("--source={commit}"), "--worktree"], &[path.to_owned()])
+}
+
+/// Whether what is on the disk is in the last commit, so that writing over it loses nothing.
+pub fn is_committed(workdir: &Path, path: &str) -> Result<bool> {
+    let args: [&str; 7] = ["--literal-pathspecs", "status", "--porcelain", "--ignored", "--untracked-files=all", "--", path];
+    Ok(read(workdir, &args)?.is_empty())
+}
+
+/// Writes a tree with these files as they are on the disk, over the ones of the last commit or alone. The real index is
+/// left alone.
+pub(super) fn tree_with(workdir: &Path, is_over_head: bool, added: &[String], removed: &[String]) -> Result<String> {
+    let directory: tempfile::TempDir = tempfile::tempdir()?;
+    let copy: PathBuf = directory.path().join("index");
+    if is_over_head {
+        copy_index(workdir, &copy)?;
+    }
+    write_paths(workdir, &["add", "--all"], added, Target::Index(&copy))?;
+    write_paths(workdir, &["rm", "--cached", "--quiet", "--force"], removed, Target::Index(&copy))?;
+    let write: [&str; 1] = ["write-tree"];
+    let tree: Vec<u8> = check(&write, execute(workdir, &write, None, Target::Index(&copy))?)?;
+    Ok(String::from_utf8_lossy(&tree).trim().to_owned())
 }
 
 /// Writes the selected content of each file, as input for `update-index`.

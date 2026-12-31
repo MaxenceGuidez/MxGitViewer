@@ -1,9 +1,9 @@
-use super::layout::{is_simple, layout, update_layout};
+use super::layout::{appearance, is_simple, layout, update_appearance, update_layout};
 use super::motion::{Slide, Unfold, tucked};
 use super::theme::*;
 use super::tree::{Located, Node, TreeRow, flat_rows, tree_rows};
 use super::widgets::{
-    button, checkbox, empty_state, icon, icon_button, path_icon, search_field, separator,
+    button, checkbox, empty_state, field, icon, icon_button, ignored_toggle, path_icon, running_search_field, separator,
     toggle_button, TextButton,
 };
 use gpui::{
@@ -24,6 +24,10 @@ use mx_git_viewer::logs;
 use std::ops::Range;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::Arc;
+
+/// A search among more files than this one would hold the interface for a while.
+const MANY_FILES: usize = 10_000;
 
 type Answer = dyn Fn(Selection, &mut Window, &mut App);
 
@@ -32,6 +36,7 @@ type Answer = dyn Fn(Selection, &mut Window, &mut App);
 pub struct Entry {
     pub path: String,
     pub kind: Option<ChangeKind>,
+    pub is_ignored: bool,
 }
 
 impl Located for Entry {
@@ -42,7 +47,7 @@ impl Located for Entry {
 
 impl From<&FileChange> for Entry {
     fn from(change: &FileChange) -> Self {
-        Self { path: change.path.clone(), kind: Some(change.kind) }
+        Self { path: change.path.clone(), kind: Some(change.kind), is_ignored: false }
     }
 }
 
@@ -57,6 +62,8 @@ pub struct Selection {
     pub files: Vec<String>,
     /// Same files, where a directory selected as a whole is one path with a trailing slash.
     pub paths: Vec<String>,
+    /// What is written in the field, without the spaces around it.
+    pub text: String,
 }
 
 /// Dialog that lists files in a tree with a box for each file and directory.
@@ -67,6 +74,10 @@ pub struct FilePicker {
     /// Enter takes the first file found when none is selected.
     takes_first: bool,
     allows_none: bool,
+    /// A button adds the files that Git ignores.
+    offers_ignored: bool,
+    /// Hint of the field over the files, for the ones that need a text too.
+    field: Option<&'static str>,
     files: Files,
     /// Files, or directories with a trailing slash, selected at first.
     selected: Vec<String>,
@@ -80,6 +91,8 @@ impl FilePicker {
             is_danger: false,
             takes_first: false,
             allows_none: false,
+            offers_ignored: false,
+            field: None,
             files,
             selected: Vec::new(),
         }
@@ -110,6 +123,16 @@ impl FilePicker {
         self
     }
 
+    pub fn offer_ignored(mut self) -> Self {
+        self.offers_ignored = true;
+        self
+    }
+
+    pub fn field(mut self, hint: &'static str) -> Self {
+        self.field = Some(hint);
+        self
+    }
+
     pub fn open(
         self,
         title: impl Into<SharedString>,
@@ -119,7 +142,7 @@ impl FilePicker {
     ) {
         let title: SharedString = title.into();
         let view: Entity<PickerView> = cx.new(|cx| PickerView::new(self, Rc::new(on_confirm), window, cx));
-        let search: Entity<InputState> = view.read(cx).search.clone();
+        let first: Entity<InputState> = view.read(cx).text.as_ref().unwrap_or(&view.read(cx).search).clone();
         window.open_dialog(cx, move |dialog, _, _| {
             let confirmed: Entity<PickerView> = view.clone();
             dialog
@@ -136,17 +159,22 @@ impl FilePicker {
                 })
                 .child(view.clone())
         });
-        search.update(cx, |search, cx| search.focus(window, cx));
+        first.update(cx, |first, cx| first.focus(window, cx));
     }
 }
 
 struct PickerView {
     options: FilePicker,
+    /// Working tree to read again when the choice of ignored files changes.
+    worktree: Option<(PathBuf, Vec<FileChange>)>,
     on_confirm: Rc<Answer>,
     search: Entity<InputState>,
-    entries: Vec<Entry>,
+    text: Option<Entity<InputState>>,
+    entries: Arc<Vec<Entry>>,
     /// Entries left by the search.
     found: Vec<usize>,
+    /// Search that is running, only among many files.
+    finding: Option<Task<()>>,
     selected: FxHashSet<usize>,
     /// Found and selected files under every directory.
     counts: FxHashMap<String, usize>,
@@ -166,16 +194,22 @@ impl PickerView {
         let search: Entity<InputState> = cx.new(|cx| InputState::new(window, cx).placeholder(tr("Search files")));
         let subscriptions: Vec<Subscription> = vec![cx.subscribe(&search, |this, _, event, cx| {
             if matches!(event, InputEvent::Change) {
+                this.scroll.scroll_to_item(0, gpui::ScrollStrategy::Top);
                 this.find(cx);
             }
         })];
+        let text: Option<Entity<InputState>> =
+            options.field.map(|hint| cx.new(|cx| InputState::new(window, cx).placeholder(hint)));
         let source: Files = std::mem::replace(&mut options.files, Files::Listed(Vec::new()));
         let mut view: Self = Self {
             options,
+            worktree: None,
             on_confirm,
             search,
-            entries: Vec::new(),
+            text,
+            entries: Arc::default(),
             found: Vec::new(),
+            finding: None,
             selected: FxHashSet::default(),
             counts: FxHashMap::default(),
             open: FxHashSet::default(),
@@ -189,29 +223,54 @@ impl PickerView {
             _subscriptions: subscriptions,
         };
         match source {
-            Files::Listed(entries) => {
+            Files::Listed(mut entries) => {
+                sort(&mut entries);
                 // short lists are easier to read open
                 view.open = directories(&entries);
                 view.set_entries(entries, cx);
             }
-            Files::Worktree { workdir, changes } => view.load(workdir, changes, cx),
+            Files::Worktree { workdir, changes } => {
+                view.worktree = Some((workdir, changes));
+                view.load(cx);
+            }
         }
         view
     }
 
-    fn load(&mut self, workdir: PathBuf, changes: Vec<FileChange>, cx: &mut Context<Self>) {
+    fn load(&mut self, cx: &mut Context<Self>) {
+        let Some((workdir, changes)) = self.worktree.clone() else { return };
+        let has_ignored: bool = self.options.offers_ignored && appearance(cx).finds_ignored;
         self.is_loading = true;
+        let folder: PathBuf = workdir.clone();
         let read: Task<anyhow::Result<Vec<Entry>>> = cx.background_executor().spawn(async move {
             let kinds: FxHashMap<&str, ChangeKind> =
                 changes.iter().map(|change| (change.path.as_str(), change.kind)).collect();
             let files: Vec<String> = files::read_files(&workdir)?;
-            Ok(files.into_iter().map(|path| Entry { kind: kinds.get(path.as_str()).copied(), path }).collect())
+            let mut entries: Vec<Entry> = files
+                .into_iter()
+                .map(|path| Entry { kind: kinds.get(path.as_str()).copied(), path, is_ignored: false })
+                .collect();
+            sort(&mut entries);
+            Ok(entries)
         });
         self._load = Some(cx.spawn(async move |this, cx| {
-            let entries: anyhow::Result<Vec<Entry>> = read.await;
+            let mut read: anyhow::Result<Vec<Entry>> = read.await;
+            if let (true, Ok(entries)) = (has_ignored, &mut read) {
+                // they can take seconds: the others do not wait for them
+                let mut all: Vec<Entry> = entries.clone();
+                let shown: Vec<Entry> = std::mem::take(entries);
+                if this.update(cx, |this, cx| this.set_entries(shown, cx)).is_err() { return; }
+                let ignored: Task<anyhow::Result<Vec<Entry>>> = cx.background_executor().spawn(async move {
+                    let ignored: Vec<String> = files::read_ignored_files(&folder)?;
+                    all.extend(ignored.into_iter().map(|path| Entry { path, kind: None, is_ignored: true }));
+                    sort(&mut all);
+                    Ok(all)
+                });
+                read = ignored.await;
+            }
             let _ = this.update(cx, |this, cx| {
                 this.is_loading = false;
-                match entries {
+                match read {
                     Ok(entries) => this.set_entries(entries, cx),
                     Err(error) => this.error = Some(tr_error(&format!("{error:#}")).into()),
                 }
@@ -220,10 +279,12 @@ impl PickerView {
         }));
     }
 
-    fn set_entries(&mut self, mut entries: Vec<Entry>, cx: &mut Context<Self>) {
-        // the order of the tree, so that it does not have to be sorted again
-        entries.sort_by(|left, right| left.path.split('/').cmp(right.path.split('/')));
+    /// Entries come in the order of the tree. The ones that were selected stay so.
+    fn set_entries(&mut self, entries: Vec<Entry>, cx: &mut Context<Self>) {
+        let is_first: bool = self.entries.is_empty();
+        let kept: FxHashSet<&str> = self.selected.iter().map(|&index| self.entries[index].path.as_str()).collect();
         let is_selected = |entry: &Entry| {
+            if !is_first { return kept.contains(entry.path.as_str()); }
             self.options.selected.iter().any(|path| {
                 let inside: Option<&str> = entry.path.strip_prefix(path.trim_end_matches('/'));
                 inside.is_some_and(|inside| inside.is_empty() || inside.starts_with('/'))
@@ -233,7 +294,9 @@ impl PickerView {
         self.open.extend(
             self.selected.iter().flat_map(|&index| files::directories_of(&entries[index].path)).map(str::to_owned),
         );
-        self.entries = entries;
+        self.entries = Arc::new(entries);
+        // they point into the entries that were there before
+        (self.found, self.rows) = Default::default();
         self.find(cx);
     }
 
@@ -241,17 +304,37 @@ impl PickerView {
         self.search.read(cx).value().trim().to_lowercase()
     }
 
-    /// Applies the search: every word has to be in the path.
     fn find(&mut self, cx: &mut Context<Self>) {
-        let query: String = self.query(cx);
-        let words: Vec<&str> = query.split_whitespace().collect();
-        let matches = |entry: &Entry| {
-            if words.is_empty() { return true; }
-            let path: String = entry.path.to_lowercase();
-            words.iter().all(|word| path.contains(word))
-        };
-        self.found = (0..self.entries.len()).filter(|&index| matches(&self.entries[index])).collect();
-        self.scroll.scroll_to_item(0, gpui::ScrollStrategy::Top);
+        self.finding = None;
+        if self.entries.len() <= MANY_FILES || self.query(cx).is_empty() {
+            self.find_now(cx);
+            return;
+        }
+        let (entries, query): (Arc<Vec<Entry>>, String) = (self.entries.clone(), self.query(cx));
+        let is_flat: bool = layout(cx).is_picker_flat;
+        let search: Task<(Vec<usize>, Vec<TreeRow>)> = cx.background_executor().spawn(async move {
+            let found: Vec<usize> = matching(&entries, &query);
+            let rows: Vec<TreeRow> = if is_flat { flat_rows(&found) } else { tree_rows(&entries, &found, &|_| true) };
+            (found, rows)
+        });
+        self.finding = Some(cx.spawn(async move |this, cx| {
+            let (found, rows): (Vec<usize>, Vec<TreeRow>) = search.await;
+            let _ = this.update(cx, |this, cx| {
+                this.finding = None;
+                (this.found, this.rows) = (found, rows);
+                this.count();
+                if layout(cx).is_picker_flat != is_flat {
+                    this.rebuild(cx);
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    fn find_now(&mut self, cx: &mut Context<Self>) {
+        self.finding = None;
+        self.found = matching(&self.entries, &self.query(cx));
         self.count();
         self.rebuild(cx);
     }
@@ -298,21 +381,26 @@ impl PickerView {
         self.rebuild(cx);
     }
 
-    fn selection(&self) -> Selection {
+    fn selection(&self, cx: &App) -> Selection {
         let mut indexes: Vec<usize> = self.selected.iter().copied().collect();
         indexes.sort_unstable();
         let files: Vec<String> = indexes.iter().map(|&index| self.entries[index].path.clone()).collect();
         let paths: Vec<String> = merged(&self.entries, &self.selected);
-        Selection { files, paths }
+        let text: String = self.text.as_ref().map(|text| text.read(cx).value().trim().to_owned()).unwrap_or_default();
+        Selection { files, paths, text }
     }
 
     fn can_submit(&self) -> bool {
-        !self.is_loading && (self.options.allows_none || !self.selected.is_empty())
+        (!self.is_loading || !self.entries.is_empty()) && (self.options.allows_none || !self.selected.is_empty())
     }
 
     fn submit(view: &Entity<Self>, window: &mut Window, cx: &mut App) {
         view.update(cx, |view, cx| {
             if !view.options.takes_first || !view.selected.is_empty() || view.query(cx).is_empty() { return; }
+            // enter comes with what is written, not with what was found before
+            if view.finding.is_some() {
+                view.find_now(cx);
+            }
             let query: String = view.query(cx);
             let word: &str = query.split_whitespace().last().unwrap_or_default();
             // a file found by its name comes before one found by its directory
@@ -324,7 +412,7 @@ impl PickerView {
         });
         let state: &Self = view.read(cx);
         if !state.can_submit() { return; }
-        let (selection, on_confirm): (Selection, Rc<Answer>) = (state.selection(), state.on_confirm.clone());
+        let (selection, on_confirm): (Selection, Rc<Answer>) = (state.selection(cx), state.on_confirm.clone());
         window.close_dialog(cx);
         on_confirm(selection, window, cx);
     }
@@ -374,7 +462,8 @@ impl PickerView {
                 let entry: &Entry = &self.entries[file];
                 let is_selected: bool = self.selected.contains(&file);
                 let (directory, name): (&str, &str) = split_path(&entry.path);
-                let color: Rgba = entry.kind.map_or(rgb(TEXT), |kind| change_color(kind, cx));
+                let plain: Color = if entry.is_ignored { IGNORED } else { TEXT };
+                let color: Rgba = entry.kind.map_or(rgb(plain), |kind| change_color(kind, cx));
                 let is_flat: bool = layout(cx).is_picker_flat;
                 base.when(!is_flat, |row| row.child(div().flex_none().w(px(14.))))
                     .child(checkbox(("file", index), is_selected, false))
@@ -414,7 +503,15 @@ impl PickerView {
             .flex_none()
             .items_center()
             .gap(px(4.))
-            .child(div().flex_1().min_w_0().child(search_field(&self.search)));
+            .child(div().flex_1().min_w_0().child(running_search_field(&self.search, self.is_loading || self.finding.is_some(), cx)));
+        let has_ignored: bool = appearance(cx).finds_ignored;
+        let bar: Div = bar.when(self.options.offers_ignored && (has_ignored || !is_simple(cx)), |bar| {
+            bar.child(ignored_toggle(has_ignored).on_click(cx.listener(move |this, _, _, cx| {
+                update_appearance(cx, |appearance| appearance.finds_ignored = !has_ignored);
+                this.load(cx);
+                cx.notify();
+            })))
+        });
         if is_simple(cx) { return bar; }
         bar.child(separator())
             .child(toggle_button("group-picker", "folder-tree", tr("Group by directory"), !is_flat).on_click(cx.listener(
@@ -473,7 +570,8 @@ impl Render for PickerView {
         let count: usize = self.rows.len();
         let notice: Option<SharedString> = match &self.error {
             Some(error) => Some(error.clone()),
-            None if self.is_loading => Some(tr("Reading files…").into()),
+            None if self.is_loading && count == 0 => Some(tr("Reading files…").into()),
+            None if count == 0 && self.finding.is_some() => Some(tr("Searching…").into()),
             None if count == 0 => Some(tr("No files found").into()),
             None => None,
         };
@@ -486,6 +584,7 @@ impl Render for PickerView {
             .when_some(self.options.message.clone(), |body, message| {
                 body.child(div().text_color(rgb(TEXT_DIM)).child(message))
             })
+            .children(self.text.as_ref().map(field))
             .child(self.render_toolbar(window, cx))
             .child(
                 div()
@@ -509,6 +608,22 @@ impl Render for PickerView {
             )
             .child(self.render_footer(cx))
     }
+}
+
+/// Entries whose path has every word of a query in lowercase.
+fn matching(entries: &[Entry], query: &str) -> Vec<usize> {
+    let words: Vec<&str> = query.split_whitespace().collect();
+    if words.is_empty() { return (0..entries.len()).collect(); }
+    let is_found = |entry: &Entry| {
+        let path: String = entry.path.to_lowercase();
+        words.iter().all(|word| path.contains(word))
+    };
+    (0..entries.len()).filter(|&index| is_found(&entries[index])).collect()
+}
+
+/// The order of the tree, so that it does not have to be sorted again. It costs little once it is done.
+fn sort(entries: &mut [Entry]) {
+    entries.sort_by(|left, right| left.path.split('/').cmp(right.path.split('/')));
 }
 
 fn directories(entries: &[Entry]) -> FxHashSet<String> {
@@ -539,7 +654,7 @@ mod tests {
     #[test]
     fn whole_directories_are_one_path() {
         let entries: Vec<Entry> = ["app/a.rs", "app/ui/b.rs", "app/ui/c.rs", "docs/d.md", "e.md"]
-            .map(|path| Entry { path: path.to_owned(), kind: None })
+            .map(|path| Entry { path: path.to_owned(), kind: None, is_ignored: false })
             .into();
         let merged = |selected: &[usize]| merged(&entries, &selected.iter().copied().collect());
         assert_eq!(merged(&[1, 2, 4]), ["app/ui/", "e.md"]);

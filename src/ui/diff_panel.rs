@@ -295,6 +295,11 @@ impl DiffPanel {
         self.follow_worktree(cx);
     }
 
+    /// What is selected in the text that has the cursor.
+    pub fn selected_words(&self, cx: &App) -> Option<String> {
+        self.editor(cx)?.read(cx).selected_words(cx)
+    }
+
     /// Editor of the file, when there is one.
     fn editor(&self, cx: &App) -> Option<Entity<FileEditor>> {
         match self.sheet.as_ref()? {

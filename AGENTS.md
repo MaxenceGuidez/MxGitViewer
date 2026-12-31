@@ -36,6 +36,10 @@ Speed is the main feature: judge every change by its cost at startup, on refresh
     `.git/mx-git-viewer/rewrites.json`
   - `squash.rs`: merges a branch as a single commit, computed in memory, so that a conflict touches nothing
   - `compare.rs`: what two branches have of their own, and the files that changed since both parted
+  - `pull.rs`: joins the commits of the server to the ones made here, with `PullMode`
+  - `draft.rs`: message of the next commit, in `.git/mx-git-viewer/draft.txt` until it is made
+  - `stash.rs`: lists the stashes, reads their files and writes them: see "Stashes"
+  - `cleanup.rs`: branches whose changes are all in the main one, and what the reflog of HEAD tells of the lost ones
   - `patches.rs`: writes, reads and applies patches, with or without their commits
   - `worktrees.rs`: other folders of the repository
   - `submodules.rs`: repositories inside of this one, the commits that they go through, and how to get the missing ones
@@ -48,6 +52,8 @@ Speed is the main feature: judge every change by its cost at startup, on refresh
     cached for a day
 - `src/filesystem/`: files of the user, no interface code: create, rename, paste
   - `text.rs`: reads and saves a text without changing its encoding or line endings, and tells when the disk changed
+  - `search.rs`: finds a text in every file, on several threads. The ones that Git ignores come last, when asked for.
+    `Listing` keeps their names while the window is open, since Git can take seconds to tell them
   - `shell.rs`: clipboard of files and recycle bin of Windows, and installers that ask for permissions
   - `properties.rs`: what the "Properties" dialog tells about a file or a folder
 - `src/images/`: decodes pictures, no interface code; `EXTENSIONS` tells which files are some
@@ -73,6 +79,10 @@ Speed is the main feature: judge every change by its cost at startup, on refresh
   - `motion.rs`: every animation, and nothing else has one: see "Animations"
   - `widgets.rs`: shared buttons, fields and checkboxes; `CONTROL_HEIGHT` in `theme.rs` gives them all the same height
   - `repo_view.rs`: arranges the panels from `Layout`; `layout.rs` holds the current one and moves borders
+  - `scale.rs`: size of the whole interface: GPUI is told that the screen has another scale
+  - `shortcuts.rs`: every shortcut, in `Shortcut`, the ones that the user turned off, and the keys that they have now
+  - `text_search.rs`: window that searches in every file
+  - `branch_care.rs`: windows that clean up merged branches and recover lost commits
   - `status_bar.rs`: the repository and the path of the file on screen, which can be clicked, and what is running. It never
     changes its height: the panels would move. Every folder of the path that is a repository has its icon, and the
     path of a file from outside is orange
@@ -94,9 +104,11 @@ Speed is the main feature: judge every change by its cost at startup, on refresh
   - `tab_strip.rs`: row of tabs that scrolls, shared by the title bar and the viewer
   - `workspace.rs`: title bar and open projects; `branch_picker.rs`: its list of branches
   - `branch_actions.rs`: what this list and the toolbar of the history both offer
+  - `reset_dialog.rs`: what the user changed in the settings, to choose what goes back
   - `settings_dialog.rs`: pages of the settings; add one to `Page`. Themes are drawn there in their own colors, as windows
   - `updates.rs`: page of the versions of a `Product`, Git or the application, and their installation
-  - `help_dialog.rs`: words of Git, icons, colors and shortcuts. Every new one goes there too. `paged_dialog.rs`
+  - `shortcuts_page.rs`: page of the settings that lists them, and changes their keys. Every new one goes there too
+  - `help_dialog.rs`: words of Git, icons and colors. Every new one goes there too. `paged_dialog.rs`
     is the frame that it shares with the settings
   - `logs_page.rs`: page of the help with the logs, which follows the file while it is open
   - `licenses_page.rs`: page of the help with the licenses of everything that the application is made of
@@ -132,7 +144,8 @@ Speed is the main feature: judge every change by its cost at startup, on refresh
 - The arrangement of the interface belongs to `Layout`, never to `RepoModel`: `Settings` keeps one for the application,
   and one per repository when the user asks for it
 - Anything that takes time shows in the status bar, through `RepoModel::activity`, and nowhere else. The simple
-  interface has no bar: `StatusBar` draws the activity over the corner of the panels
+  interface has no bar: `StatusBar` draws the activity over the corner of the panels. Only a search shows it in its own
+  window, with `widgets::running_search_field`: the user wants to know exactly when it is over
 - Everything that moves goes through `motion.rs`: see "Animations"
 - Three actions read what is new, agreed with the user, and each keeps its own name everywhere:
   - Refresh reads the repository on this computer again, and never fetches. A click, `F5`, and by itself when something
@@ -169,6 +182,15 @@ Speed is the main feature: judge every change by its cost at startup, on refresh
   keeps the pages otherwise
 - Ask for confirmation before any action that loses work, or that takes back what is pushed: `RepoModel::pushed` and
   `Snapshot::holds` tell
+- What cannot be undone is red: `PopupMenuItem::destructive` for an entry, `.danger()` for the button that confirms, the
+  "All data" of the settings too. Nothing else is, and what only rewrites pushed commits stays pink
+- A shortcut is a value of `Shortcut`, asked with `is_pressed`, never a key compared by hand: the settings list
+  them with a box to turn each one off, and the user can give them other keys. Show `shown_keys`, never `keys`: a tooltip
+  written with the first ones, "Refresh (F5)", follows by itself through `with_keys`
+- A new setting goes in `reset_dialog.rs` too, which lists the ones that are not as at first. Its tests fail otherwise
+- A patch is exported and imported, everywhere: neither saved, nor applied
+- A button that opens a menu gets its tooltip from `widgets::explained`, since the one of `gpui-component` has no description
+- A panel that had the focus can go away: `workspace.rs` gives it back to the repository, or no shortcut would work
 - Name actions after the words of Git, the same everywhere, with the ones of JetBrains only where Git has none
 - One window for the installed application. Development builds open beside it, with the same settings
 - The executable stands alone: `.cargo/config.toml` links the C runtime in it
@@ -304,6 +326,14 @@ What they all follow:
 - A force push names the commit that the user saw on the server, `--force-with-lease=branch:id`. Never without it, except
   for a tag
 
+- Amending goes through `rewrite::amend`: the last commit when no remote has it, a pushed one in the expert interface only
+
+## Stashes
+
+- `stash::push` writes the stash itself, for the chosen files only. `git stash push` refuses renames, takes along what is
+  staged, and loses files that Git stopped following. `git stash` still lists, applies, pops and drops them
+- A stash on screen is a `CommitDetails` with its `stash`: its new files are in a commit of their own, `new_files`
+
 ## Conflicts
 
 - The disk is the only record of a merge: a conflict without an answer keeps its markers there, so that both views, other
@@ -351,6 +381,8 @@ What they all follow:
 - `Ctrl+F` and `Ctrl+R` act on the section that has the focus, the one that can be edited otherwise
 - The cursor of a diff never goes away: `DiffView::side` is the last side that had the focus. The arrows depend on its line
   and move it on that side. The focus of a `DiffPanel` goes to it, and `paint_caret` draws it while the focus is elsewhere
+- Ignoring spaces is off by default. It only takes the color off the lines where spaces changed: they keep their key and
+  their box, since they are committed all the same. The user insists on it
 - `keep_level` scrolls a side after the other. A scroll that the editors were asked for only shows once they are drawn: set
   `followed` along with it, as `show_row` does, or the old place of a side comes back to the other
 - A diff without any change still shows both sides, under a banner. `widgets::banner` draws every one of them
@@ -421,6 +453,7 @@ What they all follow:
 - MINOR for something new, or something taken away. PATCH for a fix, a faster or a nicer version of what is there.
   Nothing for documentation, tests and tools
 - MAJOR stays 0 until the user decides that 1.0.0 is ready: never on your own
+- Tests must also pass where the temporary folder has a short name, `RUNNER~1`, as on GitHub: Git answers the long one
 - Pushing a tag publishes it for everyone: only when the user asks
 - A published version never changes: a fix is a new one
 - Every published version works on its own, since anyone can download any of them. Never publish one with a known bug

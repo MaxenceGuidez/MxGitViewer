@@ -13,6 +13,8 @@ use super::help_dialog::HelpDialog;
 use super::push_dialog::ask_push;
 use super::rewriting::ask_force_push;
 use super::settings_dialog::{SettingsDialog, notice_dot};
+use super::scale;
+use super::shortcuts::{ChosenShortcuts, Shortcut};
 use super::tab_strip::{Behavior, TabStrip, move_item};
 use super::theme::*;
 use super::tips::{is_explained, tip, tip_with};
@@ -34,14 +36,14 @@ use gpui::{
 use gpui_component::button::ButtonVariants as _;
 use gpui_component::popover::Popover;
 use gpui_component::tooltip::Tooltip;
-use gpui_component::TitleBar;
+use gpui_component::{TitleBar, WindowExt as _};
 use mx_git_viewer::git::releases::Version;
 use mx_git_viewer::git::status::Operation;
 use mx_git_viewer::git::trust::Untrusted;
 use mx_git_viewer::language::{english, tr};
 use mx_git_viewer::text;
 use mx_git_viewer::logs;
-use mx_git_viewer::settings::{ActionsPlace, Appearance, Interface, Layout, RepositorySwitcher, Settings};
+use mx_git_viewer::settings::{ActionsPlace, Appearance, Interface, Layout, RepositorySwitcher, Scale, Settings};
 use rustc_hash::FxHashSet;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -141,6 +143,11 @@ impl Workspace {
             }),
             cx.observe(&updates[1], |_, _, cx| cx.notify()),
             cx.observe_global::<SharedLayout>(Self::keep_layout),
+            cx.observe_global::<ChosenShortcuts>(|this, cx| {
+                let ChosenShortcuts { disabled, keys } = cx.global::<ChosenShortcuts>().clone();
+                (this.settings.disabled_shortcuts, this.settings.shortcuts) = (disabled, keys);
+                this.remember_tabs();
+            }),
             // works on the page without any repository, where nothing has the focus
             cx.intercept_keystrokes(|event, _, _| {
                 if let Some(name) = shortcut_name(event) {
@@ -149,11 +156,20 @@ impl Workspace {
             }),
             cx.observe_keystrokes(|_, event, window, cx| {
                 let keystroke: &gpui::Keystroke = &event.keystroke;
-                if keystroke.key == "f1" {
-                    HelpDialog::open(window, cx);
+                match Shortcut::ALL.into_iter().find(|shortcut| shortcut.is_pressed(keystroke, cx)) {
+                    Some(Shortcut::Help) => HelpDialog::open(window, cx),
+                    Some(Shortcut::SwitchInterface) => switch_interface(window, cx),
+                    Some(Shortcut::Larger) => update_appearance(cx, |appearance| appearance.scale = appearance.scale.step(true)),
+                    Some(Shortcut::Smaller) => update_appearance(cx, |appearance| appearance.scale = appearance.scale.step(false)),
+                    Some(Shortcut::ActualSize) => update_appearance(cx, |appearance| appearance.scale = Scale::default()),
+                    _ => {}
                 }
-                if keystroke.key == "m" && keystroke.modifiers.shift && keystroke.modifiers.secondary(cx) {
-                    switch_interface(window, cx);
+            }),
+            // what had the focus is gone, as a menu that opened a dialog: the shortcuts need it somewhere
+            cx.on_focus_lost(window, |this, window, cx| {
+                if window.has_active_dialog(cx) { return; }
+                if let Some(view) = this.active_view() {
+                    view.focus_handle(cx).focus(window, cx);
                 }
             }),
             cx.observe_window_activation(window, |this, window, cx| {
@@ -300,7 +316,7 @@ impl Workspace {
         let bounds: WindowBounds = window.window_bounds();
         let (WindowBounds::Windowed(area) | WindowBounds::Maximized(area) | WindowBounds::Fullscreen(area)) = bounds;
         self.settings.window = Some(
-            [area.origin.x, area.origin.y, area.size.width, area.size.height].map(f32::from),
+            [area.origin.x, area.origin.y, area.size.width, area.size.height].map(|length| scale::unscaled(length.into())),
         );
         self.settings.maximized = !matches!(bounds, WindowBounds::Windowed(_));
         self.remember_tabs();

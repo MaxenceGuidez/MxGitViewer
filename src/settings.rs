@@ -2,7 +2,7 @@ use crate::language::Language;
 use crate::logs::Noted as _;
 use anyhow::{Context as _, Result};
 use serde::{Deserialize, Deserializer, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 const MAX_KNOWN: usize = 200;
@@ -145,6 +145,14 @@ pub struct Appearance {
     pub title_bar: TitleBarPress,
     pub logs: LogsLife,
     pub copy_names: CopyNames,
+    pub scale: Scale,
+    pub pull: PullMode,
+    /// Diffs show lines whose spaces changed as if nothing did.
+    pub ignores_spaces: bool,
+    /// Files that Git ignores are there too when one is looked for by its name.
+    pub finds_ignored: bool,
+    /// Same for a text in every file.
+    pub searches_ignored: bool,
 }
 
 impl Appearance {
@@ -200,6 +208,50 @@ impl CopyNames {
             Self::UnderscoreWord => format!("_copy_{rank}"),
         }
     }
+}
+
+/// Size of the interface, in percent of the one that Windows asks for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "u16")]
+pub struct Scale(u16);
+
+impl Default for Scale {
+    fn default() -> Self {
+        Self(100)
+    }
+}
+
+impl From<u16> for Scale {
+    /// The closest one that can be chosen.
+    fn from(percent: u16) -> Self {
+        Self::ALL.into_iter().min_by_key(|scale| scale.0.abs_diff(percent)).unwrap_or_default()
+    }
+}
+
+impl Scale {
+    /// The panels do not fit in a small screen beyond these.
+    pub const ALL: [Self; 8] = [Self(80), Self(90), Self(100), Self(110), Self(120), Self(130), Self(140), Self(150)];
+
+    pub fn percent(self) -> u16 {
+        self.0
+    }
+
+    /// Next one, larger or smaller, or itself at the end.
+    pub fn step(self, is_larger: bool) -> Self {
+        let place: usize = Self::ALL.iter().position(|scale| *scale == self).unwrap_or(2);
+        let place: usize = if is_larger { place + 1 } else { place.saturating_sub(1) };
+        Self::ALL[place.min(Self::ALL.len() - 1)]
+    }
+}
+
+/// How a pull joins commits made on both sides.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PullMode {
+    /// As the settings of Git say, which is a merge when they say nothing.
+    #[default]
+    Git,
+    Merge,
+    Rebase,
 }
 
 /// How long the logs of a day are kept.
@@ -450,6 +502,10 @@ pub struct Settings {
     pub layouts: BTreeMap<PathBuf, Layout>,
     /// Repositories allowed to start programs.
     pub trusted: Vec<PathBuf>,
+    /// Shortcuts of the keyboard that the user turned off.
+    pub disabled_shortcuts: BTreeSet<String>,
+    /// Keys of the ones that the user gave others to.
+    pub shortcuts: BTreeMap<String, String>,
     /// The first question was answered.
     pub is_welcomed: bool,
 }

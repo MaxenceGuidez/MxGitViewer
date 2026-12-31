@@ -440,6 +440,10 @@ fn show(chosen: Palette, cx: &mut App) {
         colors.danger_hover = color(DANGER_HOVER);
         colors.danger_active = color(DANGER_ACTIVE);
         colors.danger_foreground = color(ON_ACCENT);
+        colors.button_danger = colors.danger;
+        colors.button_danger_hover = colors.danger_hover;
+        colors.button_danger_active = colors.danger_active;
+        colors.button_danger_foreground = colors.danger_foreground;
         colors.title_bar = color(WINDOW);
         colors.title_bar_border = color(WINDOW);
         colors.scrollbar = gpui::transparent_black();

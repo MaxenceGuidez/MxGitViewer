@@ -1,6 +1,6 @@
 //! Rewrites the last commits of the current branch, and remembers where it was before.
 
-use super::command;
+use super::command::{self, CommitRequest};
 use super::storage_in;
 use anyhow::{Context as _, Result, bail, ensure};
 use gix::ObjectId;
@@ -249,6 +249,26 @@ pub fn reset(workdir: &Path, git_dir: &Path, mode: &str, target: ObjectId) -> Re
         Ok(Outcome::Done)
     })
     .map(drop)
+}
+
+/// Whole message of a commit.
+pub fn message(workdir: &Path, id: ObjectId) -> Result<String> {
+    let message: Vec<u8> = command::read(workdir, &["log", "-1", "--no-show-signature", "--format=%B", &id.to_string()])?;
+    Ok(String::from_utf8_lossy(&message).trim().to_owned())
+}
+
+/// Puts changes in the last commit, `expected`, which `request` has to ask for.
+pub fn amend(
+    workdir: &Path,
+    git_dir: &Path,
+    request: &CommitRequest<'_>,
+    expected: ObjectId,
+    includes_pushed: bool,
+) -> Result<()> {
+    ensure!(request.is_amending && !request.merging, "Only the last commit can be amended");
+    ensure_head(workdir, expected)?;
+    ensure!(includes_pushed || !is_on_a_remote(workdir, &expected)?, "These commits are already pushed");
+    with_backup(workdir, git_dir, true, || command::commit(workdir, request).map(|()| Outcome::Done)).map(drop)
 }
 
 /// Puts the branch back where it was. Doing it twice changes nothing.

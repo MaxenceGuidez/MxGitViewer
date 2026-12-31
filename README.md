@@ -34,12 +34,14 @@ Git for Windows is needed too: MxGitViewer offers to install it when it is missi
 - Changelists as in JetBrains IDEs, shared with them, even live with a plugin
 - Side-by-side diffs with word-level changes, where the current version is edited in place
 - What is rolled back goes to the recycle bin
+- Stashes of the files you choose, with their content one click away
 
 ### Read the history
 
 - Graph of every branch, with a search and filters by branch, author, date and path
 - Blame beside a file or both sides of a diff
 - History of a file, followed through its renames
+- Any file taken back from an old commit
 
 ### Solve conflicts
 
@@ -52,8 +54,8 @@ Yours, the result and theirs, level with each other. Accept a side, both, or wri
 
 ### Rewrite commits safely
 
-Reword, edit, squash, fixup, drop and move commits with the mouse. **Undo last rewrite** brings the old ones back, and a force
-push never replaces the work of someone else.
+Amend, reword, edit, squash, fixup, drop and move commits with the mouse. **Undo last rewrite** brings the old ones back,
+and a force push never replaces the work of someone else.
 
 <picture>
   <source media="(prefers-color-scheme: light)" srcset="docs/images/rebase-light.png">
@@ -64,8 +66,9 @@ push never replaces the work of someone else.
 
 - Two branches compared: the commits that only one has, and the files that changed since both parted
 - A branch merged as a single commit, with a squash
+- Merged branches cleaned up at once, deleted branches and lost commits brought back
 - Worktrees: another branch in its own folder and its own tab, while yours stays as it is
-- Patches, to send commits or changes without a server, and to apply the ones of others
+- Patches, to export commits or changes without a server, and to import the ones of others
 
 ### Work with servers
 
@@ -85,7 +88,7 @@ push never replaces the work of someone else.
 - Dark and light themes, all named after minerals
 - A simple interface for those who only commit, pull and push, a complete one, and an expert one
 - Tooltips and a help that explain the words of Git, and its errors in plain words
-- Shortcuts for everything common, listed in the help with `F1`
+- Shortcuts for everything common, listed in the settings, where they can be changed
 - In English or in French
 - Panels that are placed where you want them
 

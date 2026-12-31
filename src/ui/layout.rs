@@ -72,6 +72,7 @@ pub fn update_appearance(cx: &mut App, update: impl FnOnce(&mut Appearance)) {
         *shared = SharedLayout::new(shared.chosen.clone(), shared.appearance);
     });
     motion::apply(appearance(cx).animations, cx);
+    super::scale::apply(appearance(cx).scale);
     super::theme::apply(appearance(cx).theme, cx);
     let language: Language = appearance(cx).language;
     if language != before {

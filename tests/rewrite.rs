@@ -1,5 +1,5 @@
 use mx_git_viewer::git::ObjectId;
-use mx_git_viewer::git::command;
+use mx_git_viewer::git::command::{self, CommitRequest};
 use mx_git_viewer::git::log::{LogLoader, Scope, Snapshot};
 use mx_git_viewer::git::rewrite::{self, Action, Backup, Outcome, Plan, Step};
 use mx_git_viewer::git::status::{self, Operation};
@@ -347,4 +347,57 @@ fn stops_at_several_commits_and_gives_up() {
     repository.git(&["rebase", "--abort"]);
     assert_eq!(repository.head(), before);
     assert_eq!(rewrite::settle_backups(repository.path(), &repository.git_dir()).len(), 0);
+}
+
+#[test]
+fn amends_the_last_commit() {
+    let repository: Repository = Repository::new();
+    let before: ObjectId = repository.head();
+    repository.write("four.txt", "changed");
+    repository.write("new.txt", "new");
+    repository.write("one.txt", "left out");
+    let request: CommitRequest = CommitRequest {
+        message: "last",
+        paths: vec!["four.txt".into(), "new.txt".into()],
+        untracked: vec!["new.txt".into()],
+        unfollowed: Vec::new(),
+        partial: Vec::new(),
+        merging: false,
+        is_amending: true,
+    };
+    // the branch moved since it was asked for
+    let other: ObjectId = ObjectId::from_hex(repository.git(&["rev-parse", "HEAD~1"]).as_bytes()).unwrap();
+    assert!(rewrite::amend(repository.path(), &repository.git_dir(), &request, other, false).is_err());
+    rewrite::amend(repository.path(), &repository.git_dir(), &request, before, false).unwrap();
+    assert_eq!(repository.log(), ["one", "two", "three", "last"]);
+    assert_eq!(repository.git(&["show", "HEAD:four.txt"]), "changed");
+    assert_eq!(repository.git(&["show", "HEAD:new.txt"]), "new");
+    assert_eq!(repository.git(&["diff", "--name-only", "HEAD"]), "one.txt");
+
+    rewrite::restore(repository.path(), &repository.git_dir(), repository.head()).unwrap();
+    assert_eq!(repository.head(), before);
+    assert_eq!(std::fs::read_to_string(repository.path().join("four.txt")).unwrap(), "changed");
+    assert_eq!(std::fs::read_to_string(repository.path().join("new.txt")).unwrap(), "new");
+}
+
+#[test]
+fn amends_the_message_alone_and_a_pushed_commit_only_when_asked() {
+    let (repository, _remote): (Repository, tempfile::TempDir) = Repository::new().with_remote();
+    repository.write("new.txt", "staged");
+    repository.git(&["add", "new.txt"]);
+    let request: CommitRequest = CommitRequest {
+        message: "last",
+        paths: Vec::new(),
+        untracked: Vec::new(),
+        unfollowed: Vec::new(),
+        partial: Vec::new(),
+        merging: false,
+        is_amending: true,
+    };
+    assert!(rewrite::amend(repository.path(), &repository.git_dir(), &request, repository.head(), false).is_err());
+    assert_eq!(repository.log(), ["one", "two", "three", "four"]);
+    rewrite::amend(repository.path(), &repository.git_dir(), &request, repository.head(), true).unwrap();
+    assert_eq!(repository.log(), ["one", "two", "three", "last"]);
+    // what is staged stays out of it
+    assert_eq!(repository.git(&["diff", "--cached", "--name-only"]), "new.txt");
 }

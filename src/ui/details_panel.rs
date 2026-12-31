@@ -2,13 +2,14 @@ use super::drops;
 use super::layout::{self, Divider, DraggedDivider, GAP, Resize, SharedLayout, is_simple, layout, update_layout};
 use super::model::{Document, ModelEvent, RepoModel};
 use super::motion::{Slide, Unfold, tucked};
+use super::prompt::{self, Prompt};
 use super::theme::*;
 use super::time;
 use super::tree::{Node, TreeRow, flat_rows, tree_rows};
 use super::widgets::{
     button, copy, dragged_label, empty_state, file_label, icon, icon_button, change_icon, path_menus,
     ref_label, selectable, toggle_button, toolbar,
-    MenuEntry as _,
+    MenuEntry as _, TextButton,
 };
 use gpui::{
     AnyElement, App, AppContext as _, Context, Div, DragMoveEvent, ElementId, Entity, FocusHandle, HighlightStyle, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
@@ -17,9 +18,12 @@ use gpui::{
 };
 use gpui_base::TextSelection;
 use gpui_component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
+use gpui_component::Disableable as _;
 use gpui_component::scroll::Scrollbar;
-use mx_git_viewer::git::ObjectId;
-use mx_git_viewer::language::{counted, tr};
+use anyhow::{Context as _, Result};
+use mx_git_viewer::filesystem::shell;
+use mx_git_viewer::git::{ObjectId, command};
+use mx_git_viewer::language::{counted, later, tr};
 use mx_git_viewer::text;
 use mx_git_viewer::logs;
 use mx_git_viewer::settings::Panel;
@@ -27,12 +31,13 @@ use mx_git_viewer::git::compare::{Comparison, Own, Place};
 use mx_git_viewer::git::details::{CommitDetails, Person};
 use mx_git_viewer::git::diff::DiffSource;
 use mx_git_viewer::git::refs::{RefKind, Refs};
-use mx_git_viewer::git::status::FileChange;
+use mx_git_viewer::git::stash::Stash;
+use mx_git_viewer::git::status::{ChangeKind, FileChange, split_path};
 use mx_git_viewer::git::submodules::SubmoduleChange;
 use mx_git_viewer::git::tags::Annotation;
 use rustc_hash::FxHashSet;
 use std::ops::Range;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 /// File dragged to another application, as it is in the commit on screen.
@@ -192,6 +197,13 @@ impl DetailsPanel {
 
     fn document_of(&self, change: &FileChange, cx: &App) -> Document {
         let model: &RepoModel = self.model.read(cx);
+        let new_files: Option<ObjectId> =
+            model.details.as_ref().and_then(|details| details.stash?.new_files).filter(|_| change.kind == ChangeKind::Untracked);
+        if let Some(id) = new_files {
+            // Git keeps them apart, in a commit without any parent
+            let change: FileChange = FileChange { kind: ChangeKind::Added, ..change.clone() };
+            return Document::Diff { source: DiffSource::Commit { id, parent: None }, change };
+        }
         let source: DiffSource = match (&model.compared, &model.details) {
             (Some(comparison), _) => DiffSource::Commit { id: comparison.to.id, parent: Some(comparison.base) },
             (_, Some(details)) => DiffSource::Commit { id: details.id, parent: details.parents.first().copied() },
@@ -424,6 +436,54 @@ impl DetailsPanel {
 }
 
 impl DetailsPanel {
+    fn render_stash(&self, details: &CommitDetails, cx: &mut Context<Self>) -> Stateful<Div> {
+        let model: &RepoModel = self.model.read(cx);
+        let refusal: Option<&'static str> = model.in_progress();
+        let stash: Option<&Stash> = model.stashes.iter().find(|stash| stash.id == details.id);
+        let action = |id: &'static str, label: &'static str, running: &'static str, command: &'static str| {
+            let reference: Option<String> = stash.map(|stash| stash.reference.clone());
+            let button: TextButton = button(id, tr(label)).outline().disabled(refusal.is_some() || reference.is_none());
+            let button: TextButton = match refusal {
+                Some(refusal) => button.tooltip(refusal),
+                None => button,
+            };
+            button.on_click(cx.listener(move |this, _, _, cx| {
+                let Some(reference) = &reference else { return };
+                this.model.update(cx, |model, cx| model.git(running, &["stash", command, reference], cx));
+            }))
+        };
+        div()
+            .id(ElementId::Name(details.id.to_string().into()))
+            .track_focus(&self.focus)
+            .cursor_text()
+            .size_full()
+            .overflow_y_scroll()
+            .track_scroll(&self.message_scroll)
+            .p(px(14.))
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .child(
+                div()
+                    .font_family(MONO_FONT)
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .child(selectable("subject", details.message.clone())),
+            )
+            .child(
+                div()
+                    .text_color(rgb(TEXT_DIM))
+                    .child(selectable("time", text!("Put aside {value}", value = time::at(details.author.time)))),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap(px(8.))
+                    .child(action("pop-stash", later("Pop"), later("Unstashing…"), "pop"))
+                    .child(action("apply-stash", later("Apply"), later("Applying…"), "apply")),
+            )
+    }
+
     /// What each side of a comparison has of its own. A click on a commit goes to it.
     fn render_comparison(&self, comparison: &Comparison, cx: &mut Context<Self>) -> Stateful<Div> {
         let (from, to): (&str, &str) = (&comparison.from.name, &comparison.to.name);
@@ -490,6 +550,65 @@ impl DetailsPanel {
                 .when(hidden > 0, |list| list.child(div().text_color(rgb(TEXT_DIM)).child(text!("and {hidden} more", hidden)))),
         )
     }
+}
+
+/// Entries that put a file back as it was in a commit, or before it.
+fn version_entries(
+    menu: PopupMenu,
+    model: &Entity<RepoModel>,
+    id: ObjectId,
+    parent: Option<ObjectId>,
+    change: &FileChange,
+    cx: &App,
+) -> PopupMenu {
+    if change.submodule.is_some() { return menu; }
+    let refusal: Option<&'static str> = model.read(cx).in_progress();
+    let entry = |label: &'static str, commit: ObjectId, path: String| {
+        let model: Entity<RepoModel> = model.clone();
+        PopupMenuItem::new(tr(label))
+            .on_choose(move |_, window, cx| ask_version(&model, commit, path.clone(), window, cx))
+            .unless(refusal)
+    };
+    let before: Option<ObjectId> = parent.filter(|_| change.kind != ChangeKind::Added);
+    menu.when(change.kind != ChangeKind::Deleted, |menu| {
+        menu.item(entry(later("Take this version"), id, change.path.clone()))
+    })
+    .when_some(before, |menu, before| {
+        let path: String = change.old_path.as_ref().unwrap_or(&change.path).clone();
+        menu.item(entry(later("Take the version before"), before, path))
+    })
+}
+
+/// Asks first when the file has changes that are not committed.
+fn ask_version(model: &Entity<RepoModel>, commit: ObjectId, path: String, window: &mut Window, cx: &mut App) {
+    let name: String = split_path(&path).1.to_owned();
+    let is_changed: bool = model.read(cx).change_of(&path).is_some_and(|change| change.kind != ChangeKind::Deleted);
+    let model: Entity<RepoModel> = model.clone();
+    let title: String = text!("Replace your version of {name}?", name);
+    let take = move |cx: &mut App| {
+        let (path, done): (String, String) = (path.clone(), text!("{name} is back as it was", name));
+        model.update(cx, |model, cx| {
+            let job = move |workdir: &Path| take_version(workdir, &commit, &path);
+            model.execute(later("Restoring…"), Some(done.into()), job, cx).detach();
+        });
+    };
+    if !is_changed {
+        take(cx);
+        return;
+    }
+    let prompt: Prompt = Prompt::new(title, tr("Replace"))
+        .message(tr("It has changes that are not committed. Your version goes to the recycle bin."))
+        .danger();
+    prompt::open(prompt, window, cx, move |_, _, cx| take(cx));
+}
+
+fn take_version(workdir: &Path, commit: &ObjectId, path: &str) -> Result<()> {
+    let file: PathBuf = workdir.join(path).components().collect();
+    // the list of changes can be late, and has none of the ignored files
+    if file.is_file() && !command::is_committed(workdir, path)? {
+        shell::recycle(&[file]).context(later("Your version could not be kept in the recycle bin: nothing was replaced"))?;
+    }
+    command::restore_version(workdir, commit, path)
 }
 
 /// Card of a tag: its name, then who made it and its message when it has them.
@@ -598,6 +717,7 @@ impl Render for DetailsPanel {
         let changed: usize = self.changes(cx).len();
         let information: Stateful<Div> = match (&compared, &details) {
             (Some(comparison), _) => self.render_comparison(comparison, cx),
+            (_, Some(details)) if details.stash.is_some() => self.render_stash(details, cx),
             (_, Some(details)) => self.render_information(details, cx),
             _ => render_uncommitted(changed),
         };
@@ -677,9 +797,14 @@ impl Render for DetailsPanel {
                         let filter_path: String = change.path.clone();
                         let menu: PopupMenu = menu.item(PopupMenuItem::new(tr("Show history")).on_choose(move |_, _, cx| {
                             model.update(cx, |model, cx| model.show_history(filter_path.clone(), cx));
-                        }))
-                        .separator();
-                        path_menus(menu, &state.model.clone(), vec![change.path], window, cx)
+                        }));
+                        let menu: PopupMenu = match state.document_of(&change, cx) {
+                            Document::Diff { source: DiffSource::Commit { id, parent }, change } if !is_simple => {
+                                version_entries(menu, &state.model, id, parent, &change, cx)
+                            }
+                            _ => menu,
+                        };
+                        path_menus(menu.separator(), &state.model.clone(), vec![change.path], window, cx)
                     }),
             )
             .child(

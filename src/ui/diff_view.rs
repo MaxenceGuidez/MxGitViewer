@@ -3,10 +3,10 @@
 
 use super::file_editor::{FileEditor, FileEditorEvent, NOT_COMMITTED, Role, SMALL_TEXT};
 use super::inclusion::Inclusion;
-use super::layout::is_simple;
+use super::layout::{SharedLayout, appearance, is_simple, update_appearance};
 use super::model::RepoModel;
 use super::theme::*;
-use super::widgets::{empty_state, icon_button, labelled_checkbox, separator, toolbar};
+use super::widgets::{empty_state, icon_button, labelled_checkbox, separator, toggle_button, toolbar};
 use crate::memory;
 use anyhow::{Result, bail};
 use gpui::{
@@ -377,6 +377,9 @@ pub struct DiffView {
     column: Rc<Cell<Bounds<Pixels>>>,
     /// Both sides tell who wrote their lines.
     is_blamed: bool,
+    ignores_spaces: bool,
+    /// Only spaces changed, and they are left out.
+    has_only_spaces: bool,
     /// The choice of the view covers the end of the bar.
     pub has_selector: bool,
     _release: Subscription,
@@ -395,6 +398,13 @@ impl DiffView {
     ) -> Self {
         cx.observe(&model, |_, _, cx| cx.notify()).detach();
         on_change(cx, Self::color);
+        cx.observe_global::<SharedLayout>(|this, cx| {
+            let ignores_spaces: bool = appearance(cx).ignores_spaces;
+            if this.ignores_spaces == ignores_spaces { return; }
+            this.ignores_spaces = ignores_spaces;
+            this.compare(cx);
+        })
+        .detach();
         let release: Subscription = cx.on_release(|this, cx| give_back(this.shown.take(), cx));
         let mut view: Self = Self {
             model,
@@ -410,6 +420,8 @@ impl DiffView {
             anchor: None,
             column: Rc::default(),
             is_blamed: false,
+            ignores_spaces: appearance(cx).ignores_spaces,
+            has_only_spaces: false,
             has_selector: false,
             _release: release,
         };
@@ -442,6 +454,7 @@ impl DiffView {
     pub fn sameness(&self) -> Option<&'static str> {
         let has_both: bool = self.panes.iter().all(Option::is_some);
         if !has_both || !self.shown.borrow().diff.blocks.is_empty() { return None; }
+        if self.has_only_spaces { return Some(tr("Only spaces changed")); }
         Some(match self.change.old_path {
             Some(_) => tr("File was renamed, its contents are identical"),
             None => tr("Contents are identical"),
@@ -491,6 +504,7 @@ impl DiffView {
         // the text can be ahead of the disk
         let is_ahead: bool = self.editor(1).is_some_and(|editor| !is_taken || editor.read(cx).is_edited(cx));
         if is_ahead {
+            self.shown.borrow_mut().diff.is_divisible = diff.is_divisible;
             self.compare(cx);
             give_back(Shown { diff, ..Shown::default() }, cx);
             return is_taken;
@@ -606,10 +620,14 @@ impl DiffView {
         }));
     }
 
-    fn set_diff(&mut self, diff: FileDiff, cx: &mut Context<Self>) {
+    fn set_diff(&mut self, mut diff: FileDiff, cx: &mut Context<Self>) {
+        if self.ignores_spaces {
+            diff.ignore_spaces();
+        }
         let lines: [usize; 2] =
             self.panes.each_ref().map(|pane| pane.as_ref().map_or(0, |pane| pane.state.read(cx).text().lines_len()));
         let path: Option<String> = (self.source == DiffSource::Worktree).then(|| self.change.path.clone());
+        self.has_only_spaces = diff.blocks.is_empty() && diff.hides_spaces();
         let old: Shown = self.shown.replace(Shown { path, ..Shown::new(diff, lines) });
         give_back(old, cx);
         self.color(cx);
@@ -894,6 +912,12 @@ impl DiffView {
                 )
             })
             .child(div().flex_1())
+            // an option already on stays visible, so that it can be turned off
+            .when(self.ignores_spaces || !is_simple(cx), |bar| {
+                bar.child(toggle_button("ignore-spaces", "space", tr("Ignore spaces"), self.ignores_spaces).on_click(|_, _, cx| {
+                    update_appearance(cx, |appearance| appearance.ignores_spaces = !appearance.ignores_spaces);
+                }))
+            })
             .child(
                 div()
                     .flex_none()

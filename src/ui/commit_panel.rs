@@ -2,30 +2,33 @@ use super::details_panel::{count_label, secondary_label};
 use super::inclusion::Inclusion;
 use super::drops;
 use super::file_picker::{Entry, FilePicker, Files};
-use super::layout::{self, Divider, DraggedDivider, GAP, Resize, SharedLayout, appearance, is_simple, layout, update_layout};
-use super::model::{Document, ModelEvent, RepoModel, native_path};
+use super::layout::{self, Divider, DraggedDivider, GAP, Resize, SharedLayout, appearance, is_expert, is_simple, layout, update_layout};
+use super::model::{Document, ForcePush, ModelEvent, RepoModel, native_path};
 use super::motion::{Asker, Cue, Motion, STASH, Slide, Unfold, beating, tucked};
 use super::operation::{self, HAS_CONFLICTS};
 use super::patching;
 use super::prompt::{self, Prompt};
 use super::push_dialog::ask_push;
+use super::rewriting::offer_force_push;
+use super::shortcuts::Shortcut;
+use super::tips::tip;
 use super::git_dialog::{GitDialog, is_git_missing};
 use super::theme::*;
 use super::tree::{Node, TreeRow, flat_rows, tree_rows};
 use super::widgets::{
     hinted_text,
     DraggedLabel, MenuEntry as _, NOT_ON_DISK, button, checkbox, clicks, dragged_label, drawn_button, empty_state, file_label, icon, icon_button, panel_header,
-    change_icon, close_button, labelled_checkbox, path_menus, refresh_button, selected_row, separator, toggle_button, toolbar, TextButton,
+    change_icon, close_button, explained, labelled_checkbox, menu_button, path_menus, refresh_button, selected_row, separator, toggle_button, toolbar, TextButton,
 };
 use anyhow::{Context as _, Result};
 use gpui::{
-    AnyElement, App, AppContext as _, ClickEvent, Context, Div, DragMoveEvent, Entity, InteractiveElement as _, IntoElement, MouseButton,
+    AnyElement, App, AppContext as _, ClickEvent, Context, Div, DragMoveEvent, Entity, InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton,
     MouseDownEvent, ParentElement as _, Render, SharedString, Size, Stateful, StatefulInteractiveElement as _, Styled as _, Subscription, Task,
     UniformListScrollHandle, Window, div, prelude::FluentBuilder as _, px, relative, uniform_list,
 };
 use gpui_component::button::ButtonVariants as _;
-use gpui_component::input::{InputEvent, Textarea, TextareaState};
-use gpui_component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
+use gpui_component::input::{Enter, InputEvent, Textarea, TextareaState};
+use gpui_component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_component::scroll::Scrollbar;
 use gpui_component::tooltip::Tooltip;
 use gpui_component::Disableable as _;
@@ -34,8 +37,10 @@ use mx_git_viewer::filesystem::shell;
 use mx_git_viewer::git::command::{self, CommitRequest};
 use mx_git_viewer::git::diff::DiffSource;
 use mx_git_viewer::git::ignore::ignore;
+use mx_git_viewer::git::log::{Commit, Snapshot};
 use mx_git_viewer::git::status::{ChangeKind, FileChange, Operation, split_path};
-use mx_git_viewer::git::submodules;
+use mx_git_viewer::git::rewrite::{self, Outcome};
+use mx_git_viewer::git::{ObjectId, stash, submodules};
 use mx_git_viewer::language::{counted, later, tr};
 use mx_git_viewer::text;
 use mx_git_viewer::logs;
@@ -44,12 +49,17 @@ use rustc_hash::FxHashSet;
 use std::cmp::Ordering;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 /// Why entries and buttons are greyed out.
 const NO_NEW_FILE: &str = later("There is no new file");
 const NOTHING_TO_ROLL_BACK: &str = later("There is nothing to roll back");
 
-const FORM_MIN_HEIGHT: f32 = 120.;
+const FORM_MIN_HEIGHT: f32 = 150.;
+const DRAFT_DELAY: Duration = Duration::from_millis(600);
+/// Messages to take back.
+const LAST_MESSAGES: usize = 15;
+const PUSHED: &str = later("The server already has the last commit. Only the expert interface can amend it.");
 const STASHING: &str = later("Stashing…");
 
 #[derive(Clone, Debug)]
@@ -75,6 +85,14 @@ struct DraggedList {
     index: usize,
 }
 
+/// Last commit, while the changes are about to go in it.
+struct Amending {
+    id: ObjectId,
+    is_pushed: bool,
+    /// What was written before, which comes back after.
+    draft: String,
+}
+
 pub struct CommitPanel {
     model: Entity<RepoModel>,
     message: Entity<TextareaState>,
@@ -87,6 +105,9 @@ pub struct CommitPanel {
     stashing: Motion,
     /// Set while a commit runs, with whether it is pushed next.
     committing: Option<bool>,
+    amending: Option<Amending>,
+    /// Writes the message a moment after the last key.
+    drafting: Option<Task<()>>,
     /// The user does not want these submodules.
     is_missing_hidden: bool,
     unfold: Unfold,
@@ -104,6 +125,10 @@ pub struct CommitPanel {
 impl CommitPanel {
     pub fn new(model: Entity<RepoModel>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let message: Entity<TextareaState> = cx.new(|cx| hinted_text(later("Commit message"), window, cx));
+        let draft: String = model.read(cx).draft.clone();
+        if !draft.is_empty() {
+            message.update(cx, |message, cx| message.set_value(draft, window, cx));
+        }
         let subscriptions: Vec<Subscription> = vec![
             cx.subscribe(&model, |this, _, event, cx| {
                 match event {
@@ -117,16 +142,33 @@ impl CommitPanel {
                     _ => {}
                 }
             }),
-            cx.observe(&model, |_, _, cx| cx.notify()),
+            cx.observe_in(&model, window, |this, model, window, cx| {
+                // another commit took its place
+                let head: Option<ObjectId> = model.read(cx).snapshot.refs.head_target();
+                let is_over: bool = this.committing.is_none()
+                    && this.amending.as_ref().is_some_and(|amending| model.read(cx).in_progress().is_some() || head != Some(amending.id));
+                if is_over {
+                    this.stop_amending(window, cx);
+                }
+                cx.notify();
+            }),
+            cx.on_release(|this, cx| this.keep_draft(cx)),
+            cx.on_app_quit(|this, cx| {
+                this.keep_draft(cx);
+                async {}
+            }),
             cx.observe_global::<SharedLayout>(|this, cx| {
                 if this.was_flat != layout(cx).is_changes_flat || this.was_simple != is_simple(cx) {
                     this.rebuild(cx);
                 }
             }),
-            cx.subscribe(&message, |_, _, event, cx| {
-                if matches!(event, InputEvent::Change) {
-                    cx.notify();
-                }
+            cx.subscribe(&message, |this, _, event, cx| {
+                if !matches!(event, InputEvent::Change) { return; }
+                this.drafting = Some(cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(DRAFT_DELAY).await;
+                    let _ = this.update(cx, |this, cx| this.keep_draft(cx));
+                }));
+                cx.notify();
             }),
         ];
         let mut panel: Self = Self {
@@ -140,6 +182,8 @@ impl CommitPanel {
             motion: Motion::default(),
             stashing: Motion::default(),
             committing: None,
+            amending: None,
+            drafting: None,
             is_missing_hidden: false,
             unfold: Unfold::default(),
             was_flat: false,
@@ -236,6 +280,98 @@ impl CommitPanel {
         self.committing
     }
 
+    fn keep_draft(&mut self, cx: &mut App) {
+        self.drafting = None;
+        let draft: String = match &self.amending {
+            Some(amending) => amending.draft.clone(),
+            None => self.message.read(cx).value().to_string(),
+        };
+        self.model.update(cx, |model, _| model.keep_draft(draft));
+    }
+
+    /// Why the last commit cannot take the changes, as far as the status tells.
+    fn amend_refusal(&self, cx: &App) -> Option<&'static str> {
+        let model: &RepoModel = self.model.read(cx);
+        if !model.has_head() { return Some(tr("There is no commit yet")); }
+        if let Some(reason) = model.in_progress() { return Some(tr(reason)); }
+        let is_sent: bool = model.status.upstream.is_some() && model.status.ahead == 0;
+        (is_sent && !is_expert(cx)).then(|| tr(PUSHED))
+    }
+
+    fn toggle_amend(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        logs::action(format_args!("Amend is {}", if self.amending.is_some() { "off" } else { "on" }));
+        if self.amending.is_some() { return self.stop_amending(window, cx); }
+        let model: &RepoModel = self.model.read(cx);
+        let Some(id) = model.snapshot.refs.head_target() else { return };
+        let is_pushed: bool = model.is_pushed(&id);
+        if is_pushed && !is_expert(cx) {
+            return self.model.update(cx, |model, cx| model.notice(tr(PUSHED), true, cx));
+        }
+        self.keep_draft(cx);
+        let draft: String = self.message.read(cx).value().to_string();
+        self.amending = Some(Amending { id, is_pushed, draft: draft.clone() });
+        if draft.trim().is_empty() {
+            self.take_message(id, window, cx);
+        }
+        cx.notify();
+    }
+
+    fn stop_amending(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(amending) = self.amending.take() else { return };
+        self.message.update(cx, |message, cx| message.set_value(amending.draft, window, cx));
+        cx.notify();
+    }
+
+    /// Writes the message of a commit in the field. `Ctrl+Z` brings back what was there.
+    fn take_message(&self, id: ObjectId, window: &mut Window, cx: &mut Context<Self>) {
+        let workdir: PathBuf = self.model.read(cx).workdir.clone();
+        let read: Task<Result<String>> = cx.background_executor().spawn(async move { rewrite::message(&workdir, id) });
+        cx.spawn_in(window, async move |this, cx| {
+            let message: Result<String> = read.await;
+            let _ = this.update_in(cx, |this, window, cx| match message {
+                Ok(text) => this.message.update(cx, |message, cx| message.replace_all(text, window, cx)),
+                Err(error) => this.model.update(cx, |model, cx| model.fail(&error, true, cx)),
+            });
+        })
+        .detach();
+    }
+
+    /// Box to amend, and the messages to take back.
+    fn render_options(&self, cx: &mut Context<Self>) -> Div {
+        let refusal: Option<&'static str> = self.amend_refusal(cx).filter(|_| self.amending.is_none());
+        let is_on: bool = self.amending.is_some();
+        let is_pushed: bool = self.amending.as_ref().is_some_and(|amending| amending.is_pushed);
+        let color: Color = match () {
+            () if refusal.is_some() => TEXT_FAINT,
+            () if is_pushed => EXPERT,
+            () => TEXT,
+        };
+        let label: Div = div().text_color(rgb(color)).child(tr("Amend the last commit"));
+        let amend: Stateful<Div> = labelled_checkbox("amend", is_on, true, label)
+            .ml(px(-8.))
+            .tooltip(move |window, cx| match refusal {
+                Some(reason) => Tooltip::new(reason).build(window, cx),
+                None => tip(tr("Amend the last commit"), window, cx),
+            })
+            .when(refusal.is_none(), |amend| {
+                amend.on_click(cx.listener(|this, _, window, cx| this.toggle_amend(window, cx)))
+            });
+        let panel: Entity<Self> = cx.entity();
+        let messages = menu_button("last-messages", icon("rotate-ccw-clock", px(15.), rgb(TEXT_DIM)))
+            .dropdown_menu(move |menu, _, cx| {
+                let messages: Vec<(ObjectId, String)> = panel.read(cx).model.read(cx).snapshot.last_subjects(LAST_MESSAGES);
+                if messages.is_empty() { return menu.label(tr("There is no commit yet")); }
+                messages.into_iter().fold(menu.max_w(px(420.)), |menu, (id, subject)| {
+                    let panel: Entity<Self> = panel.clone();
+                    let entry: PopupMenuItem = PopupMenuItem::element(move |_, _| div().truncate().child(subject.clone()));
+                    menu.item(entry.on_choose(move |_, window, cx| {
+                        panel.update(cx, |panel, cx| panel.take_message(id, window, cx));
+                    }))
+                })
+            });
+        div().flex().flex_none().items_center().child(amend).child(div().flex_1()).child(explained(tr("Last messages"), messages))
+    }
+
     pub fn commit(&mut self, then_push: bool, window: &mut Window, cx: &mut Context<Self>) {
         let message: String = self.message.read(cx).value().trim().to_owned();
         let model: &RepoModel = self.model.read(cx);
@@ -243,11 +379,21 @@ impl CommitPanel {
             .into_iter()
             .map(|change| (change.clone(), model.inclusion(&change.path).clone()))
             .collect();
-        if message.is_empty() || changes.is_empty() || operation::has_conflicts(&model.status) { return; }
+        let amended: Option<(ObjectId, bool)> = self.amending.as_ref().map(|amending| (amending.id, amending.is_pushed));
+        let has_nothing: bool = message.is_empty() || (changes.is_empty() && amended.is_none());
+        if has_nothing || model.busy.is_some() || operation::has_conflicts(&model.status) { return; }
+        // what the server loses, once the commit has another one in its place
+        let push: Option<ForcePush> = amended.filter(|(_, is_pushed)| *is_pushed).and_then(|(id, _)| {
+            let snapshot: &Snapshot = &model.snapshot;
+            let commit: &Commit = snapshot.commit_at(snapshot.row_of(&id)?);
+            let parent: Option<ObjectId> =
+                commit.parents(&snapshot.extra_parents).first().map(|&parent| snapshot.commits[parent as usize].id);
+            model.force_push_over(parent.as_ref())
+        });
         let is_merging: bool = model.status.operation.is_some();
         let count: usize = changes.len();
         let committed: Vec<(FileChange, Inclusion)> = changes.clone();
-        let job = move |workdir: &Path| -> Result<()> {
+        let job = move |workdir: &Path, git_dir: Option<&Path>| -> Result<()> {
             let mut request: CommitRequest<'_> = CommitRequest {
                 message: &message,
                 paths: Vec::new(),
@@ -255,6 +401,7 @@ impl CommitPanel {
                 unfollowed: Vec::new(),
                 partial: Vec::new(),
                 merging: is_merging,
+                is_amending: amended.is_some(),
             };
             for (change, inclusion) in changes {
                 if let Inclusion::Rows(selection) = inclusion {
@@ -271,11 +418,22 @@ impl CommitPanel {
                 }
                 request.paths.extend(change.all_paths().cloned());
             }
-            command::commit(workdir, &request)
+            match amended.zip(git_dir) {
+                Some(((id, is_pushed), git_dir)) => rewrite::amend(workdir, git_dir, &request, id, is_pushed),
+                None => command::commit(workdir, &request),
+            }
         };
         let success: String = text!("Committed {value}", value = count_label(count));
         let asker: Option<Asker> = Asker::last();
-        let task = self.model.update(cx, |model, cx| model.execute(later("Committing…"), Some(success.into()), job, cx));
+        let task: Task<bool> = self.model.update(cx, |model, cx| match amended {
+            Some(_) => model.rewrite_with(
+                later("Amending…"),
+                Some(tr("The last commit has your changes")),
+                move |workdir, git_dir| job(workdir, Some(git_dir)).map(|()| Outcome::Done),
+                cx,
+            ),
+            None => model.execute(later("Committing…"), Some(success.into()), move |workdir| job(workdir, None), cx),
+        });
         self.committing = Some(then_push);
         cx.spawn_in(window, async move |this, cx| {
             let is_done: bool = task.await;
@@ -286,8 +444,13 @@ impl CommitPanel {
                     asker.answer(Cue::Done, cx);
                 }
                 this.model.update(cx, |model, cx| model.forget_committed(&committed, cx));
+                // what was written before the amend was its message
+                this.amending = None;
                 this.message.update(cx, |message, cx| message.set_value("", window, cx));
-                if then_push {
+                this.keep_draft(cx);
+                if push.is_some() {
+                    offer_force_push(&this.model, push, Task::ready(true), window, cx);
+                } else if then_push {
                     ask_push(&this.model, None, Vec::new(), window, cx);
                 }
                 cx.notify();
@@ -490,17 +653,27 @@ impl CommitPanel {
 
     fn stash(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let model: Entity<RepoModel> = self.model.clone();
-        let prompt: Prompt = Prompt::new(tr("Stash all changes"), tr("Stash"))
-            .message(tr("Every change, unversioned files included, moves to a stash. Find it in the branches panel."))
-            .input(tr("Message (optional)"), "")
-            .allow_empty();
-        prompt::open(prompt, window, cx, move |message, _, cx| {
-            let mut args: Vec<&str> = vec!["stash", "push", "--include-untracked"];
-            if !message.is_empty() {
-                args.extend(["-m", &message]);
-            }
-            model.update(cx, |model, cx| model.git(STASHING, &args, cx));
-        });
+        let entries: Vec<Entry> = stashable(&model.read(cx).status.changes).map(Entry::from).collect();
+        if entries.is_empty() { return; }
+        let picked: Vec<FileChange> = self.selected_changes(cx);
+        let mut selected: Vec<String> = stashable(&picked).map(|change| change.path.clone()).collect();
+        if selected.is_empty() {
+            selected = entries.iter().map(|entry| entry.path.clone()).collect();
+        }
+        FilePicker::new(Files::Listed(entries), tr("Stash"))
+            .message(tr("The selected files go back to the last commit, and their changes to a stash. Find it in the branches panel."))
+            .field(tr("Message (optional)"))
+            .selected(selected)
+            .open(tr("Stash changes"), window, cx, move |selection, _, cx| {
+                model.update(cx, |model, cx| {
+                    let chosen: FxHashSet<&String> = selection.files.iter().collect();
+                    let is_chosen = |change: &&FileChange| chosen.contains(&change.path);
+                    let changes: Vec<FileChange> =
+                        stashable(&model.status.changes).filter(is_chosen).cloned().collect();
+                    let message: String = selection.text;
+                    model.execute(STASHING, None, move |workdir| stash::push(workdir, &changes, &message), cx).detach();
+                });
+            });
     }
 
     fn new_changelist(&mut self, moved: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
@@ -739,7 +912,7 @@ impl CommitPanel {
                 |this, _, window, cx| this.rollback(this.selected_changes(cx), window, cx),
             )));
         if is_simple(cx) { return bar.children(self.render_pick_all(cx)); }
-        let stash_name: &str = stash_refusal.unwrap_or(tr("Stash all changes"));
+        let stash_name: &str = stash_refusal.unwrap_or(tr("Stash changes"));
         let stash: Stateful<Div> = match self.stashing.is_on() {
             true => drawn_button("stash", self.stashing.draw(&STASH, px(15.), rgb(TEXT)), stash_name, false),
             false => icon_button("stash", "archive", stash_name, stash_refusal.is_none()),
@@ -754,10 +927,7 @@ impl CommitPanel {
             icon_button("new-changelist", "list-plus", tr("New changelist"), true)
                 .on_click(cx.listener(|this, _, window, cx| this.new_changelist(Vec::new(), window, cx))),
         )
-        .child(
-            icon_button("apply-patch", "file-input", tr("Apply patch"), true)
-                .on_click(cx.listener(|this, _, window, cx| patching::pick(&this.model, window, cx))),
-        )
+        .child(patch_menu(self.selected_changes(cx), &self.model))
         .child(separator())
         .child(toggle_button("group-changes", "folder-tree", tr("Group by directory"), !self.was_flat).on_click(
             |_, _, cx| update_layout(cx, |layout| layout.is_changes_flat = !layout.is_changes_flat),
@@ -902,7 +1072,7 @@ pub fn everything_entries(menu: PopupMenu, model: &Entity<RepoModel>, cx: &App) 
     let has_new: bool = new_files(changes).next().is_some();
     let entry = |label: &'static str, refusal: Option<&'static str>, ask: fn(&Entity<RepoModel>, &mut Window, &mut App)| {
         let model: Entity<RepoModel> = model.clone();
-        PopupMenuItem::new(label).on_choose(move |_, window, cx| ask(&model, window, cx)).unless(refusal)
+        PopupMenuItem::destructive(label).on_choose(move |_, window, cx| ask(&model, window, cx)).unless(refusal)
     };
     menu.item(entry(tr("Rollback"), (!has_tracked).then_some(NOTHING_TO_ROLL_BACK), ask_roll_back_all))
         .item(entry(tr("Delete new files"), (!has_new).then_some(NO_NEW_FILE), ask_delete_new))
@@ -956,6 +1126,11 @@ fn ask_delete_files(model: &Entity<RepoModel>, paths: &[String], window: &mut Wi
     prompt::open(Prompt::new(title, tr("Delete")).message(message).danger(), window, cx, move |_, _, cx| {
         model.update(cx, |model, cx| model.delete_files(paths.clone(), cx));
     });
+}
+
+/// Git leaves the repositories inside of this one out of its stashes.
+fn stashable(changes: &[FileChange]) -> impl Iterator<Item = &FileChange> {
+    changes.iter().filter(|change| change.submodule.is_none() && !change.is_repository())
 }
 
 /// Files that Git does not know. Repositories inside of this one are listed too, as folders: they are left alone.
@@ -1082,7 +1257,7 @@ fn files_menu(
     if new_files(&changes).count() == changes.len() {
         let (model, paths): (Entity<RepoModel>, Vec<String>) = (model.clone(), paths.clone());
         menu = menu
-            .item(PopupMenuItem::new(tr("Delete")).on_choose(move |_, window, cx| ask_delete_files(&model, &paths, window, cx)));
+            .item(PopupMenuItem::destructive(tr("Delete")).on_choose(move |_, window, cx| ask_delete_files(&model, &paths, window, cx)));
     }
     menu = changes_actions(menu, panel, changes.clone(), None, window, cx);
     let has_submodule: bool = changes.iter().any(|change| change.submodule.is_some());
@@ -1123,20 +1298,20 @@ fn changes_actions(
         .filter(|list| current != Some(list.id.as_str()))
         .cloned()
         .collect();
-    let saving: Entity<RepoModel> = panel.read(cx).model.clone();
-    let saved: Vec<FileChange> = changes.clone();
+    let exporting: Entity<RepoModel> = panel.read(cx).model.clone();
+    let exported: Vec<FileChange> = changes.clone();
     let has_conflicts: bool = changes.iter().any(|change| change.kind == ChangeKind::Conflicted);
     let rolling_back: Entity<CommitPanel> = panel.clone();
     let panel: Entity<CommitPanel> = panel.clone();
     let menu: PopupMenu = menu.when(has_tracked, |menu| {
-        menu.item(PopupMenuItem::new(tr("Rollback")).on_choose(move |_, window, cx| {
+        menu.item(PopupMenuItem::destructive(tr("Rollback")).on_choose(move |_, window, cx| {
             rolling_back.update(cx, |panel, cx| panel.rollback(changes.clone(), window, cx));
         }))
     });
     if is_simple(cx) { return menu; }
     let menu: PopupMenu = menu.item(
-        PopupMenuItem::new(tr("Save as patch"))
-            .on_choose(move |_, window, cx| patching::save_changes(&saving, &saved, name.as_deref(), window, cx))
+        PopupMenuItem::new(tr("Export as patch"))
+            .on_choose(move |_, window, cx| patching::export_changes(&exporting, &exported, name.as_deref(), window, cx))
             .unless(has_conflicts.then_some(tr(HAS_CONFLICTS))),
     );
     menu.submenu(tr("Move to another changelist…"), window, cx, move |menu, _, _| {
@@ -1159,6 +1334,25 @@ fn changes_actions(
     })
 }
 
+/// Button that opens both ways of a patch. Everything is exported when nothing is selected.
+fn patch_menu(selected: Vec<FileChange>, model: &Entity<RepoModel>) -> impl IntoElement {
+    let model: Entity<RepoModel> = model.clone();
+    let menu = menu_button("patch", icon("file-diff", px(15.), rgb(TEXT))).dropdown_menu(move |menu, _, cx| {
+        let changes: Vec<FileChange> = match selected.is_empty() {
+            true => model.read(cx).status.changes.clone(),
+            false => selected.clone(),
+        };
+        let is_empty: bool = patching::exportable(&model.read(cx).status.changes).next().is_none();
+        let (exporting, importing): (Entity<RepoModel>, Entity<RepoModel>) = (model.clone(), model.clone());
+        let export = PopupMenuItem::new(tr("Export"))
+            .on_choose(move |_, window, cx| patching::export_changes(&exporting, &changes, None, window, cx))
+            .unless(is_empty.then_some(tr("There is no change to export")));
+        menu.item(export)
+            .item(PopupMenuItem::new(tr("Import")).on_choose(move |_, window, cx| patching::pick(&importing, window, cx)))
+    });
+    explained(tr("Patch…"), menu)
+}
+
 fn background_menu(menu: PopupMenu, panel: &Entity<CommitPanel>, cx: &App) -> PopupMenu {
     if is_simple(cx) { return everything_entries(menu, &panel.read(cx).model, cx); }
     let model: Entity<RepoModel> = panel.read(cx).model.clone();
@@ -1166,7 +1360,7 @@ fn background_menu(menu: PopupMenu, panel: &Entity<CommitPanel>, cx: &App) -> Po
     menu.item(PopupMenuItem::new(tr("New changelist")).on_choose(move |_, window, cx| {
         panel.update(cx, |panel, cx| panel.new_changelist(Vec::new(), window, cx));
     }))
-    .item(PopupMenuItem::new(tr("Apply patch")).on_choose(move |_, window, cx| patching::pick(&model, window, cx)))
+    .item(PopupMenuItem::new(tr("Import patch")).on_choose(move |_, window, cx| patching::pick(&model, window, cx)))
 }
 
 fn section_menu(
@@ -1182,7 +1376,7 @@ fn section_menu(
     let Some(changelist) = list.and_then(|list| lists.get(list)).cloned() else {
         let has_new: bool = new_files(&changes).next().is_some();
         let menu: PopupMenu = menu.item(
-            PopupMenuItem::new(tr("Delete new files"))
+            PopupMenuItem::destructive(tr("Delete new files"))
                 .on_choose(move |_, window, cx| ask_delete_new(&model, window, cx))
                 .unless((!has_new).then_some(NO_NEW_FILE)),
         );
@@ -1236,12 +1430,14 @@ impl Render for CommitPanel {
         let operation: Option<Operation> = model.status.operation;
         let is_clean: bool = model.has_status && model.status.changes.is_empty();
         let is_unreadable: bool = !model.has_status && is_git_missing(cx);
+        let is_amending: bool = self.amending.is_some();
+        let is_amending_pushed: bool = self.amending.as_ref().is_some_and(|amending| amending.is_pushed);
         let has_message: bool = !self.message.read(cx).value().trim().is_empty();
         let has_conflicts: bool = operation::has_conflicts(&model.status);
         let refusal: Option<&'static str> = match () {
             () if is_busy => Some(tr("Wait for the end of what is running")),
             () if has_conflicts => Some(tr(HAS_CONFLICTS)),
-            () if included == 0 => Some(tr("Check one file at least")),
+            () if included == 0 && !is_amending => Some(tr("Check one file at least")),
             () if !has_message => Some(tr("Write a message first")),
             () => None,
         };
@@ -1328,6 +1524,19 @@ impl Render for CommitPanel {
                     .font_family(MONO_FONT)
                     .child(Textarea::new(&self.message).h(relative(1.)).text_size(FONT_SIZE)),
             )
+            .capture_action(cx.listener(|this, enter: &Enter, window, cx| {
+                // the field takes these keys for itself, before they are a shortcut
+                if !enter.secondary || !Shortcut::Commit.is_on(cx) || Shortcut::Commit.is_changed(cx) { return; }
+                cx.stop_propagation();
+                logs::action(format_args!("Shortcut to commit"));
+                this.commit(false, window, cx);
+            }))
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                if !Shortcut::Commit.is_pressed(&event.keystroke, cx) { return; }
+                cx.stop_propagation();
+                this.commit(false, window, cx);
+            }))
+            .when(!is_simple(cx), |form| form.child(self.render_options(cx)))
             .child(
                 div()
                     .flex()
@@ -1335,15 +1544,19 @@ impl Render for CommitPanel {
                     .items_center()
                     .gap(px(8.))
                     .child(
-                        committing("commit", tr("Commit"))
+                        committing("commit", if is_amending { tr("Amend") } else { tr("Commit") })
                             .primary()
                             .on_click(cx.listener(|this, _, window, cx| this.commit(false, window, cx))),
                     )
-                    .child(
-                        committing("commit-push", tr("Commit and push"))
-                            .outline()
-                            .on_click(cx.listener(|this, _, window, cx| this.commit(true, window, cx))),
-                    )
+                    // a force push is offered once it is amended
+                    .when(!is_amending_pushed, |bar| {
+                        let label: &str = if is_amending { tr("Amend and push") } else { tr("Commit and push") };
+                        bar.child(
+                            committing("commit-push", label)
+                                .outline()
+                                .on_click(cx.listener(|this, _, window, cx| this.commit(true, window, cx))),
+                        )
+                    })
                     .child(div().flex_1())
                     .when(included > 0, |bar| {
                         bar.child(div().text_color(rgb(TEXT_FAINT)).child(count_label(included)))

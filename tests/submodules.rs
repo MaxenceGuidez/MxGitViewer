@@ -85,6 +85,13 @@ fn a_clone_has_its_submodules() -> Result<()> {
     assert!(submodules::missing(&copy).is_empty() && changes(&copy)?.is_empty());
     std::fs::write(copy.join(MODULE).join("new.txt"), "")?;
     assert_eq!(files::read_files(&copy)?, [".gitmodules", "a.txt", "vendor/lib/a.txt", "vendor/lib/new.txt"]);
+    // each one ignores its own files
+    std::fs::write(copy.join(".git/info/exclude"), "/built/\n")?;
+    std::fs::create_dir(copy.join("built"))?;
+    std::fs::write(copy.join("built/app.txt"), "")?;
+    std::fs::write(copy.join(MODULE).join(".gitignore"), "new.txt\n")?;
+    assert_eq!(files::read_ignored_files(&copy)?, ["built/app.txt", "vendor/lib/new.txt"]);
+    assert!(!files::read_files(&copy)?.iter().any(|path| path.ends_with("app.txt") || path.ends_with("new.txt")));
     Ok(())
 }
 

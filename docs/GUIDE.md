@@ -13,8 +13,8 @@ list there, without changelists, and new files are green. Hidden files are not l
 ## Expert interface
 
 **Settings > Appearance** only: `Ctrl+Shift+M` never leads to it. It allows what the complete interface refuses on commits
-that a remote already has: undo, reword, drop and interactive rebase, then **Force push**. Tags can be moved and deleted
-on the server too. All of it is written in pink, and the other interfaces do not show it.
+that a remote already has: undo, amend, reword, drop and interactive rebase, then **Force push**. Tags can be moved and
+deleted on the server too. All of it is written in pink, and the other interfaces do not show it.
 
 A force push first lists the commits that leave the server, and is refused when someone pushed there meanwhile.
 
@@ -63,6 +63,50 @@ conflicts. **Undo last rewrite**, in the menu of the new commit, takes it back.
 
 Git does not link this commit to the branch, which still looks as if it was not merged. Delete it once you do not need it.
 
+## The message of a commit
+
+It is kept while the commit is not made, even when the application closes, and `Ctrl+Enter` commits. The clock beside
+**Amend the last commit** takes back one of the last messages. Amending puts the checked changes in the last commit, or
+only changes its message when nothing is checked.
+
+## Pull when both sides have commits
+
+The commits of the server are joined to yours as the settings of Git say, or with a merge when they say nothing.
+**Settings > Git** can choose a merge or a rebase instead, for this application only.
+
+## Stashes
+
+**Stash changes** asks which files to put aside, the new ones included. Click a stash in the list of branches to look at
+its files, then take everything back, or one file with **Take this version** in its menu. This entry is there for the
+files of every commit too. When the file has changes that are not committed, your version goes to the recycle bin first.
+
+## Search in every file
+
+`Ctrl+Shift+F`, or the button above the files, looks for a text in the files as they are on the disk. Those that are not
+text and very large ones are left out. **Include ignored files**, the eye beside the field, adds the ones that Git ignores,
+here and in the search of files by their name, `Ctrl+P`: libraries and builds can make it slower. The magnifying glass
+turns into a spinner until the search is over.
+
+## Merged branches and lost commits
+
+The **…** button above the branches has both. **Clean up merged branches** lists the branches whose changes are all in the
+main one, even when they came there as a single commit, and deletes the checked ones. Those of the servers stay.
+
+**Recover lost commits** lists the branches that were deleted and the commits that no branch has anymore. It reads what
+Git remembers of the branches that were checked out here, a few weeks back: what was never on this computer is not there.
+
+## Ignore spaces in a diff
+
+The button above a diff takes the color off the lines where only spaces changed. They keep their box: they are committed all
+the same, unless it is unchecked. It is off by default.
+
+## Size and shortcuts
+
+`Ctrl++`, `Ctrl+-` and `Ctrl+0` change the size of the whole interface, on top of the scale of Windows. **Shortcuts**,
+in the settings, lists every shortcut and can turn each one off. Click on its keys to give it others.
+
+**Reset to defaults**, in the settings, lists what is not as at first any more, and only resets what is checked.
+
 ## Edit a commit
 
 **Edit**, in the interactive rebase, stops after a commit. Change its files, then **Continue**: every change goes in the
@@ -78,8 +122,9 @@ Git refuses when something there is not committed.
 
 ## Patches
 
-A patch is a file with changes, to send in a message or to keep. **Save as patch** writes one from a commit, a changelist or
-some files. **Apply patch**, above the changes or in the menu of a `.patch` or `.diff` file, tells what it changes first.
+A patch is a file with changes, to send in a message or to keep. **Export as patch** writes one from a commit, a changelist or
+some files, that you choose. The **Patch…** button above the changes exports and imports, as does the menu of a `.patch`
+or `.diff` file. Importing one tells what it changes first.
 
 The patch of a commit keeps its author and its message: it can be added as a commit, or only change your files. A patch
 that does not fit changes nothing at all.

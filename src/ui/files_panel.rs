@@ -5,6 +5,7 @@ use super::file_picker::{FilePicker, Files};
 use super::layout::{SharedLayout, is_simple, layout, update_layout};
 use super::model::{Document, ModelEvent, RepoModel, native_path};
 use super::motion::{Motion, Slide, Unfold, tucked};
+use super::shortcuts::Shortcut;
 use super::theme::*;
 use super::widgets::{
     clicks, dragged_label, icon, icon_button, menu_button, panel_header, refresh_button, selected_row, separator, toggle_button, toolbar,
@@ -281,23 +282,24 @@ impl FilesPanel {
     }
 
     fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let is_secondary: bool = event.keystroke.modifiers.secondary(cx);
+        let keystroke: &gpui::Keystroke = &event.keystroke;
+        let Some(shortcut) = Shortcut::ALL.into_iter().find(|shortcut| shortcut.is_pressed(keystroke, cx)) else { return };
         let selected: Vec<String> = self.selection();
         let has_selection: bool = !selected.is_empty();
-        match event.keystroke.key.as_str() {
-            "a" if is_secondary => {
+        match (shortcut, keystroke.key.as_str()) {
+            (Shortcut::SelectAll, _) => {
                 self.selected = self.rows.iter().map(|row| row.path.clone()).collect();
                 cx.notify();
             }
-            "v" if is_secondary => {
+            (Shortcut::Clipboard, "v") => {
                 let place: &str = self.anchor.as_deref().filter(|_| has_selection).unwrap_or_default();
                 file_menu::paste(&self.model, place, cx);
             }
-            "c" if is_secondary && has_selection => file_menu::copy(&self.model, &selected, false, cx),
-            "x" if is_secondary && has_selection => file_menu::copy(&self.model, &selected, true, cx),
-            "d" if is_secondary && has_selection => file_menu::duplicate(&self.model, &selected, cx),
-            "delete" if has_selection => file_menu::ask_delete(&self.model, &selected, window, cx),
-            "f2" if selected.len() == 1 => file_menu::ask_rename(&self.model, &selected[0], window, cx),
+            (Shortcut::Clipboard, "c") if has_selection => file_menu::copy(&self.model, &selected, false, cx),
+            (Shortcut::Clipboard, "x") if has_selection => file_menu::copy(&self.model, &selected, true, cx),
+            (Shortcut::Duplicate, _) if has_selection => file_menu::duplicate(&self.model, &selected, cx),
+            (Shortcut::Delete, _) if has_selection => file_menu::ask_delete(&self.model, &selected, window, cx),
+            (Shortcut::Rename, _) if selected.len() == 1 => file_menu::ask_rename(&self.model, &selected[0], window, cx),
             _ => return,
         }
         cx.stop_propagation();
@@ -569,7 +571,7 @@ pub fn find_files(model: &Entity<RepoModel>, window: &mut Window, cx: &mut App) 
     let state: &RepoModel = model.read(cx);
     let files: Files = Files::Worktree { workdir: state.workdir.clone(), changes: state.status.changes.clone() };
     let model: Entity<RepoModel> = model.clone();
-    FilePicker::new(files, tr("Open")).take_first().open(tr("Find files"), window, cx, move |selection, _, cx| {
+    FilePicker::new(files, tr("Open")).take_first().offer_ignored().open(tr("Find files"), window, cx, move |selection, _, cx| {
         model.update(cx, |_, cx| {
             for path in selection.files.into_iter().take(MAX_OPENED) {
                 cx.emit(ModelEvent::Open(Document::File { path }));
@@ -611,6 +613,13 @@ impl Render for FilesPanel {
                     .child(icon_button("find-files", "search", tr("Find files (Ctrl+P)"), true).on_click(cx.listener(
                         |this, _, window, cx| find_files(&this.model, window, cx),
                     )))
+                    .when(!is_simple, |bar| {
+                        let button: gpui::Stateful<gpui::Div> =
+                            icon_button("search-text", "text-search", tr("Search in every file (Ctrl+Shift+F)"), true);
+                        bar.child(button.on_click(cx.listener(|this, _, _, cx| {
+                            this.model.update(cx, |_, cx| cx.emit(ModelEvent::TextSearch));
+                        })))
+                    })
                     .child(separator())
                     .child(toggle_button("hidden-files", "eye", tr("Show hidden files"), self.had_hidden).on_click(
                         move |_, _, cx| {

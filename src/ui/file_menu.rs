@@ -80,7 +80,7 @@ pub fn file_menu(
         let file: PathBuf = native_path(&state.workdir, path);
         let model: Entity<RepoModel> = model.clone();
         menu = menu
-            .item(PopupMenuItem::new(tr("Apply this patch")).on_choose(move |_, window, cx| patching::open(&model, file.clone(), window, cx)).unless(missing))
+            .item(PopupMenuItem::new(tr("Import this patch")).on_choose(move |_, window, cx| patching::open(&model, file.clone(), window, cx)).unless(missing))
             .separator();
     }
     if !is_root {
@@ -129,9 +129,13 @@ pub fn file_menu(
             .separator();
     }
     if !is_root {
+        let (deleted, target): (Entity<RepoModel>, [String; 1]) = (model.clone(), [path.to_owned()]);
+        let delete: PopupMenuItem = PopupMenuItem::destructive(tr("Delete"))
+            .on_choose(move |_, window, cx| ask_delete(&deleted, &target, window, cx))
+            .unless(missing);
         menu = menu
             .item(entry(tr("Rename"), missing, ask_rename))
-            .item(entry(tr("Delete"), missing, |model, path, window, cx| ask_delete(model, &[path.to_owned()], window, cx)))
+            .item(delete)
             .separator();
     }
     path_menus(menu, model, vec![path.to_owned()], window, cx)
@@ -152,6 +156,10 @@ pub fn entries_menu(
         let (model, paths): (Entity<RepoModel>, Vec<String>) = (model.clone(), paths.clone());
         PopupMenuItem::new(label).on_choose(move |_, window, cx| run(&model, &paths, window, cx)).unless(missing)
     };
+    let (deleted, targets): (Entity<RepoModel>, Vec<String>) = (model.clone(), paths.clone());
+    let delete: PopupMenuItem = PopupMenuItem::destructive(tr("Delete"))
+        .on_choose(move |_, window, cx| ask_delete(&deleted, &targets, window, cx))
+        .unless(missing);
     let has_files: bool = paths.iter().any(|path| !path.ends_with('/'));
     let menu: PopupMenu = menu
         .when(has_files, |menu| menu.item(entry(tr("Open"), |model, paths, _, cx| open_files(model, paths, cx))).separator())
@@ -159,7 +167,7 @@ pub fn entries_menu(
         .item(entry(tr("Copy"), |model, paths, _, cx| copy(model, paths, false, cx)))
         .item(entry(tr("Duplicate"), |model, paths, _, cx| duplicate(model, paths, cx)))
         .separator()
-        .item(entry(tr("Delete"), ask_delete))
+        .item(delete)
         .separator();
     path_menus(menu, model, paths, window, cx)
 }

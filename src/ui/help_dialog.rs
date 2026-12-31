@@ -13,7 +13,8 @@ use super::widgets::{checkbox, empty_state, icon, ref_label};
 use gpui::{
     AnyElement, App, AppContext as _, Context, Div, Entity, Hsla, InteractiveElement as _, IntoElement,
     ParentElement as _, Pixels, Point, Render, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Subscription, UniformListScrollHandle, Window, canvas, div, px, uniform_list,
+    Subscription, UniformListScrollHandle, Window, canvas, div, px,
+    uniform_list,
 };
 use gpui_component::WindowExt as _;
 use gpui_component::input::InputState;
@@ -44,7 +45,6 @@ enum Page {
     Editor,
     Git,
     Files,
-    Shortcuts,
     Logs,
     Licenses,
 }
@@ -69,7 +69,6 @@ enum Sample {
     Mark(LineChangeKind),
     Guide,
     Box { is_checked: bool, is_partial: bool },
-    Keys(&'static [&'static str]),
     /// What does it outside of the application.
     Command(&'static str),
     Nothing,
@@ -254,6 +253,16 @@ const GIT: &[Section] = &[
                 Sample::Command("git revert"),
                 "Revert",
                 "Adds a commit that does the opposite of another one. Only that one is undone, the later ones stay",
+            ),
+            topic(
+                Sample::Command("git commit --amend"),
+                "Amend",
+                "Puts your changes in the last commit, or changes its message, in place of a new commit",
+            ),
+            topic(
+                Sample::Command("git reflog"),
+                "Lost commits",
+                "Git remembers for a few weeks where you were. Deleted branches and commits that no branch has come back from there",
             ),
             topic(
                 Sample::Command("git reset --soft HEAD~1"),
@@ -494,51 +503,13 @@ const EDITOR: &[Section] = &[
     },
 ];
 
-const SHORTCUTS: &[Section] = &[
-    Section {
-        title: "Everywhere",
-        topics: &[
-            topic(Sample::Keys(&["F1"]), "Help", ""),
-            topic(Sample::Keys(&["Alt+1"]), "Files", "Show or hide them"),
-            topic(Sample::Keys(&["Alt+0"]), "Changes", "Show or hide them"),
-            topic(Sample::Keys(&["Alt+9"]), "History", "Show or hide it"),
-            topic(Sample::Keys(&["Ctrl+P"]), "Find files", ""),
-            topic(Sample::Keys(&["F5"]), "Refresh", "Reads the files, the changes and the history on this computer again, as every Refresh button does. It runs by itself when something changes there. Only Fetch asks the server"),
-            topic(Sample::Keys(&["Ctrl+Shift+M"]), "Switch interface", "Between the simple and the complete one. The expert one is in the settings"),
-        ],
-    },
-    Section {
-        title: "Open file or diff",
-        topics: &[
-            topic(Sample::Keys(&["Ctrl+F"]), "Search", "In the history when it has the focus, or when no file is open"),
-            topic(Sample::Keys(&["F3", "Shift+F3"]), "Next or previous result", ""),
-            topic(Sample::Keys(&["Ctrl+R"]), "Replace", ""),
-            topic(Sample::Keys(&["Ctrl+S"]), "Save now", "Edits are saved by themselves after a short pause"),
-            topic(Sample::Keys(&["Ctrl+W"]), "Close", "A middle click on a tab closes it too"),
-        ],
-    },
-    Section {
-        title: "Files and history",
-        topics: &[
-            topic(Sample::Keys(&["Ctrl", "Shift"]), "Select several files", "With a click, in the files and in the changes"),
-            topic(Sample::Keys(&["Ctrl+A"]), "Select everything", "In the files"),
-            topic(Sample::Keys(&["F2"]), "Rename", "In the files"),
-            topic(Sample::Keys(&["Delete"]), "Delete", "In the files. They go to the recycle bin"),
-            topic(Sample::Keys(&["Ctrl+C", "Ctrl+X", "Ctrl+V"]), "Copy, cut or paste", "In the files, also from and to the Explorer"),
-            topic(Sample::Keys(&["Ctrl+D"]), "Duplicate", "In the files. The copy goes beside the original"),
-            topic(Sample::Keys(&["Enter"]), "Open the change", "In the history of a file"),
-        ],
-    },
-];
-
 impl Page {
-    const ALL: [Self; 8] = [
+    const ALL: [Self; 7] = [
         Self::Branches,
         Self::Git,
         Self::Colors,
         Self::Editor,
         Self::Files,
-        Self::Shortcuts,
         Self::Logs,
         Self::Licenses,
     ];
@@ -550,7 +521,6 @@ impl Page {
             Self::Colors => tr("Colors"),
             Self::Files => tr("File types"),
             Self::Editor => tr("Editor and diffs"),
-            Self::Shortcuts => tr("Shortcuts"),
             Self::Logs => tr("Logs"),
             Self::Licenses => tr("Licenses"),
         }
@@ -563,7 +533,6 @@ impl Page {
             Self::Colors => "palette",
             Self::Files => "files",
             Self::Editor => "square-pen",
-            Self::Shortcuts => "keyboard",
             Self::Logs => "scroll-text",
             Self::Licenses => "scale",
         }
@@ -576,14 +545,13 @@ impl Page {
             Self::Colors => COLORS,
             Self::Files | Self::Logs | Self::Licenses => &[],
             Self::Editor => EDITOR,
-            Self::Shortcuts => SHORTCUTS,
         }
     }
 
     /// Width of the samples.
     fn sample_width(self) -> Pixels {
         match self {
-            Self::Shortcuts | Self::Git => px(190.),
+            Self::Git => px(190.),
             _ => px(90.),
         }
     }
@@ -600,7 +568,6 @@ impl Section {
 impl Topic {
     fn matches(&self, title: &str, query: &str) -> bool {
         let keys: &[&str] = match &self.sample {
-            Sample::Keys(keys) => keys,
             Sample::Command(command) => std::slice::from_ref(command),
             _ => &[],
         };
@@ -771,43 +738,31 @@ fn render_sample(sample: Sample, index: usize, cx: &App) -> AnyElement {
         Sample::Box { is_checked, is_partial } => {
             checkbox(("help-box", index), is_checked, is_partial).into_any_element()
         }
-        Sample::Keys(keys) => div()
-            .flex()
-            .gap(px(5.))
-            .children(keys.iter().map(|key| {
-                div()
-                    .px(px(6.))
-                    .py(px(1.))
-                    .rounded(px(4.))
-                    .bg(rgb(CONTROL_HOVER))
-                    .text_size(SMALL_FONT_SIZE)
-                    .child(*key)
-            }))
-            .into_any_element(),
+        Sample::Nothing => div().into_any_element(),
         Sample::Command(command) => div()
             .font_family(MONO_FONT)
             .text_size(SMALL_FONT_SIZE)
             .text_color(rgb(LINK))
             .child(command)
             .into_any_element(),
-        Sample::Nothing => div().into_any_element(),
     }
 }
 
-fn render_page(page: Page, query: &str, scroll: &ScrollHandle, cx: &App) -> AnyElement {
+fn render_page(scroll: &ScrollHandle, page: Page, query: &str, cx: &mut Context<HelpDialog>) -> AnyElement {
     let sections = page.sections().iter().filter_map(|section| {
         let topics: Vec<&Topic> = section.matching(query);
         if topics.is_empty() { return None; }
-        let rows = topics.into_iter().enumerate().map(|(index, topic)| {
+        let rows: Vec<Div> = topics.into_iter().enumerate().map(|(index, topic)| {
+            let sample: AnyElement = render_sample(topic.sample, index, cx);
             div()
                 .flex()
                 .items_center()
                 .min_h(px(26.))
                 .gap(px(12.))
-                .child(div().flex().flex_none().items_center().w(page.sample_width()).child(render_sample(topic.sample, index, cx)))
+                .child(div().flex().flex_none().items_center().w(page.sample_width()).child(sample))
                 .child(div().flex_none().w(px(160.)).child(tr(topic.name)))
                 .child(div().flex_1().min_w_0().text_color(rgb(TEXT_DIM)).child(tr(topic.text)))
-        });
+        }).collect();
         Some(
             div()
                 .flex()
@@ -854,7 +809,7 @@ impl Render for HelpDialog {
                 None => empty_state(tr("There is no folder for the logs")).into_any_element(),
             },
             Page::Licenses => self.licenses.clone().map_or_else(|| div().into_any_element(), IntoElement::into_any_element),
-            page => render_page(page, query, &self.page_scroll, cx),
+            page => render_page(&self.page_scroll, page, query, cx),
         };
         let entries: Vec<AnyElement> = found
             .into_iter()
@@ -894,6 +849,5 @@ mod tests {
         assert_eq!(found("gitignore"), 1);
         assert_eq!(found("diff green"), 1);
         assert_eq!(found("nothing like this"), 0);
-        assert_eq!(SHORTCUTS[1].matching("shift+f3").len(), 1);
     }
 }

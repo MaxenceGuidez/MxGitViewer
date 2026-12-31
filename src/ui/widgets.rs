@@ -9,7 +9,7 @@ use super::tips::{self, Hint};
 use gpui::{
     AnyElement, App, ClickEvent, ClipboardItem, Context, DispatchPhase, Div, ElementId, Entity, Hsla, InteractiveElement as _, IntoElement,
     MouseDownEvent, MouseExitEvent, MouseMoveEvent, ParentElement as _, Pixels, Render, RenderOnce, Rgba, SharedString, Stateful,
-    StatefulInteractiveElement as _, Styled, Svg, TimedTransformation, Transformation, WeakEntity, Window, canvas, div, prelude::FluentBuilder as _, px,
+    StatefulInteractiveElement as _, Styled, Svg, TimedTransformation, Transformation, WeakEntity, Window, canvas, div, prelude::FluentBuilder as _, px, rems,
     svg,
 };
 use gpui_base::SelectableText;
@@ -111,6 +111,9 @@ pub trait MenuEntry {
 
     /// Greys the entry out when there is a reason, and tells it to the mouse that stays over it.
     fn unless(self, reason: Option<&'static str>) -> Self;
+
+    /// In red, as everything that loses something for good, or that is hard to take back.
+    fn destructive(label: impl Into<SharedString>) -> Self;
 }
 
 impl MenuEntry for PopupMenuItem {
@@ -128,7 +131,10 @@ impl MenuEntry for PopupMenuItem {
 
     fn unless(self, reason: Option<&'static str>) -> Self {
         let Some(reason) = reason else { return self };
-        let Self::Item { label, .. } = self else { return self.disabled(true) };
+        let label: SharedString = match self {
+            Self::Item { label, .. } | Self::ElementItem { accessibility_label: Some(label), .. } => label,
+            other => return other.disabled(true),
+        };
         let name: SharedString = label.clone();
         Self::element(move |_, _| {
             div()
@@ -140,6 +146,37 @@ impl MenuEntry for PopupMenuItem {
         .accessibility_label(name)
         .disabled(true)
     }
+
+    fn destructive(label: impl Into<SharedString>) -> Self {
+        let label: SharedString = label.into();
+        let name: SharedString = label.clone();
+        Self::element(move |window, cx| {
+            // the text cannot follow the background with a style alone
+            let is_hovered: Entity<bool> = window.use_keyed_state(label.clone(), cx, |_, _| false);
+            let is_on: bool = *is_hovered.read(cx);
+            div()
+                .id(label.clone())
+                .flex()
+                .flex_1()
+                .items_center()
+                .min_h(rems(1.625))
+                // over the sides of the row too, that the menu keeps for itself
+                .mx(rems(-0.5))
+                .px(rems(0.5))
+                .rounded(px(5.))
+                .text_color(rgb(if is_on { ON_ACCENT } else { RED }))
+                .when(is_on, |entry| entry.bg(rgb(DANGER)))
+                .on_hover(move |is_on, _, cx| is_hovered.write(cx, *is_on))
+                .child(label.clone())
+        })
+        .accessibility_label(name)
+    }
+}
+
+/// Entry of a menu whose color warns.
+pub fn colored_entry(label: SharedString, color: Color) -> PopupMenuItem {
+    let name: SharedString = label.clone();
+    PopupMenuItem::element(move |_, _| div().flex_1().text_color(rgb(color)).child(label.clone())).accessibility_label(name)
 }
 
 /// How something was clicked, for the logs.
@@ -304,12 +341,50 @@ pub fn menu_button(id: impl Into<ElementId>, content: impl IntoElement) -> Butto
     Button::new(id).ghost().h(CONTROL_HEIGHT).min_w(CONTROL_HEIGHT).px(px(6.)).child(content)
 }
 
+/// Tooltip with the words of Git explained, for what has none of its own, as the buttons that open a menu.
+pub fn explained(title: &'static str, content: impl IntoElement) -> ExplainedButton {
+    ExplainedButton { title, content: content.into_any_element() }
+}
+
+#[derive(IntoElement)]
+pub struct ExplainedButton {
+    title: &'static str,
+    content: AnyElement,
+}
+
+impl RenderOnce for ExplainedButton {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let title: &'static str = self.title;
+        // it would be over the menu that a click opens
+        let is_quiet: Entity<bool> = window.use_keyed_state(title, cx, |_, _| false);
+        let (pressed, left): (Entity<bool>, Entity<bool>) = (is_quiet.clone(), is_quiet.clone());
+        div()
+            .id(title)
+            .flex_none()
+            .capture_any_mouse_down(move |_, _, cx| pressed.write(cx, true))
+            .on_hover(move |is_hovered, _, cx| {
+                if !is_hovered && *left.read(cx) {
+                    left.write(cx, false);
+                }
+            })
+            .when(!*is_quiet.read(cx), |button| button.tooltip(move |window, cx| tips::tip(title, window, cx)))
+            .child(self.content)
+    }
+}
+
 pub fn field(state: &Entity<InputState>) -> Input {
     Input::new(state).h(CONTROL_HEIGHT).text_size(FONT_SIZE)
 }
 
 pub fn search_field(state: &Entity<InputState>) -> Input {
     field(state).cleanable(true).prefix(icon("search", px(14.), rgb(TEXT_DIM)))
+}
+
+/// Its magnifying glass turns into a spinner for as long as something is being looked for.
+pub fn running_search_field(state: &Entity<InputState>, is_running: bool, cx: &App) -> Input {
+    // without animations, a spinner would look stuck
+    if !is_running || cx.reduce_motion() { return search_field(state); }
+    search_field(state).prefix(spinner(px(14.), rgb(LINK)))
 }
 
 /// A label of each color, one over the other.
@@ -654,6 +729,11 @@ pub fn labelled_checkbox(id: &'static str, is_any: bool, is_all: bool, label: im
         .hover(|style| style.bg(rgb(CONTROL_HOVER)))
         .child(checkbox((id, 0_usize), is_any, !is_all))
         .child(label)
+}
+
+/// Same choice for every search of files, beside its field.
+pub fn ignored_toggle(is_on: bool) -> Stateful<Div> {
+    toggle_button("ignored-files", "eye-off", tr("Include ignored files"), is_on)
 }
 
 /// Title row of a panel.

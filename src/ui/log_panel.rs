@@ -10,6 +10,7 @@ use super::patching;
 use super::prompt::{self, Prompt};
 use super::rewriting::{ask_drop, ask_reset, ask_reword, entry, open_rebase, refusal, restore, revert_args, undo_commit, NOT_IN_BRANCH};
 use super::tag_dialog::TagDialog;
+use super::shortcuts::Shortcut;
 use super::theme::*;
 use super::time;
 use super::widgets::{MenuEntry as _, clicks, close_button, copy, empty_state, field_toggle, icon, menu_button, ref_icons, ref_label, refresh_button, hinted, search_field, toggle_button, toolbar};
@@ -212,7 +213,7 @@ impl LogPanel {
     fn on_key(&mut self, event: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
         let count: isize = (self.model.read(cx).row_count() + self.shift()) as isize;
         if count == 0 { return; }
-        if event.keystroke.key == "enter" {
+        if Shortcut::OpenChange.is_pressed(&event.keystroke, cx) {
             match self.model.read(cx).is_on_changes {
                 true => open_changes(cx),
                 false => self.open_filtered_file(cx),
@@ -770,11 +771,11 @@ fn commit_menu(
         let model: Entity<RepoModel> = model.clone();
         PopupMenuItem::new(tr("New tag")).on_choose(move |_, window, cx| TagDialog::open(model.clone(), id, window, cx))
     };
-    let save_patch: PopupMenuItem = {
+    let export: PopupMenuItem = {
         let model: Entity<RepoModel> = model.clone();
         let subject: String = commit.map(|commit| state.snapshot.subject(commit).to_owned()).unwrap_or_default();
-        PopupMenuItem::new(tr("Save as patch"))
-            .on_choose(move |_, window, cx| patching::save_commit(&model, id, &subject, window, cx))
+        PopupMenuItem::new(tr("Export as patch"))
+            .on_choose(move |_, window, cx| patching::export_commit(&model, id, &subject, window, cx))
             .unless(is_merge.then_some(tr("A merge has no changes of its own to write")))
     };
     let reset: PopupMenuItem = {
@@ -823,7 +824,7 @@ fn commit_menu(
             _ => None,
         };
         menu.item(git(tr("Cherry-pick"), later("Cherry-picking…"), &["cherry-pick", &hash]).unless(in_progress.or(refusal)))
-            .item(save_patch)
+            .item(export)
     })
     .item(git(tr("Revert this commit"), later("Reverting…"), &revert_args(&hash, is_merge))
         .unless(in_progress.or((!in_head).then_some(NOT_IN_BRANCH))))

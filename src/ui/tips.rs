@@ -1,6 +1,7 @@
 //! Tooltips of the actions. The interface keeps the words of Git, and explains them there.
 
 use super::theme::*;
+use super::shortcuts::with_keys;
 use gpui::{AnyView, App, Div, ParentElement as _, SharedString, Styled as _, Window, div, prelude::FluentBuilder as _, px};
 use gpui_component::tooltip::Tooltip;
 use mx_git_viewer::language::{english, later, tr};
@@ -17,9 +18,14 @@ const DESCRIPTIONS: &[(&str, &str)] = &[
     ("Commit", later("Saves the checked changes in the history, under your message. They stay on this computer until you push.")),
     ("Commit and push", later("Saves the checked changes in the history, then shows what goes to the server before it leaves.")),
     ("Fetch every remote", later("Asks the servers for new commits, without touching your files.")),
-    ("Stash all changes", later("Puts your changes aside, and your files go back to the last commit. Pop the stash to get them back.")),
+    ("Stash changes", later("Puts your changes aside, and your files go back to the last commit. Pop the stash to get them back.")),
+    ("Amend the last commit", later("Your changes go in the last commit, in place of a new one. Its message can change too.")),
+    ("Last messages", later("Takes back a message that you already wrote.")),
+    ("Ignore spaces", later("Lines where only the spaces changed lose their color. They are committed all the same.")),
+    ("Search in every file (Ctrl+Shift+F)", later("Finds a text in the files of the repository, and opens the one that you click.")),
+    ("Clean up and recover", later("Deletes the branches that are merged, or brings back deleted ones and lost commits.")),
     ("New changelist", later("A group of changes, to commit them apart from the others.")),
-    ("Apply patch", later("Brings here the changes or the commits that somebody wrote in a file.")),
+    ("Patch…", later("A file with changes. Export yours to send them, or import the ones that somebody sent you.")),
     ("New branch", later("Starts another line of work from the current commit.")),
     ("Pull requests", REQUESTS),
     ("Merge requests", REQUESTS),
@@ -31,6 +37,7 @@ const DESCRIPTIONS: &[(&str, &str)] = &[
     ("Changes (Alt+0)", later("What you changed since the last commit, and where the next one is made.")),
     ("History (Alt+9)", later("Every commit of the repository, the latest first.")),
     ("Show hidden files", later("Files that Windows or other programs hide, such as settings whose name starts with a dot.")),
+    ("Include ignored files", later("Also looks in what a .gitignore leaves out, such as what is built or downloaded. It can take longer.")),
     ("Open the next file in conflict", later("You and somebody else changed the same lines. Choose what to keep.")),
     ("Finish the merge", later("Every conflict has its answer: makes the commit that joins both sides.")),
     ("Finish the rebase", later("Every conflict has its answer: goes on with the next commits.")),
@@ -100,6 +107,7 @@ pub fn tip(title: impl Into<SharedString>, window: &mut Window, cx: &mut App) ->
 pub fn tip_with(title: impl Into<SharedString>, state: Option<String>, window: &mut Window, cx: &mut App) -> AnyView {
     let title: SharedString = title.into();
     let description: Option<&'static str> = description(&title);
+    let title: SharedString = with_keys(&title, cx).into_owned().into();
     if description.is_none() && state.is_none() { return Tooltip::new(title).build(window, cx); }
     let line = |text: SharedString| -> Div { div().text_color(rgb(TEXT_DIM)).child(text) };
     Tooltip::element(move |_, _| {

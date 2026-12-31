@@ -1,13 +1,16 @@
 use super::help_dialog::HelpDialog;
 use super::identity_dialog::IdentityDialog;
-use super::layout::{SharedLayout, appearance, update_appearance, update_layout};
+use super::layout::{SharedLayout, appearance, update_appearance};
 use super::{motion, paged_dialog};
 use super::theme::*;
 use super::prompt::{self, Prompt};
+use super::reset_dialog::ResetDialog;
+use super::shortcuts::with_keys;
+use super::shortcuts_page::{self, ShortcutsPage};
 use super::updates::Updates;
 use super::widgets::{MenuEntry as _, TextButton, button, empty_state, hinted, icon, menu_button, open_folder, weight};
 use gpui::{
-    AnyElement, App, AppContext as _, Context, Div, Entity, Global, InteractiveElement as _, IntoElement, ParentElement as _, Render, ScrollHandle, Stateful,
+    AnyElement, App, AppContext as _, Context, Div, Entity, Global, InteractiveElement as _, IntoElement, ParentElement as _, Render, ScrollHandle, SharedString, Stateful,
     StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div, prelude::FluentBuilder as _, px, relative,
 };
 use gpui_component::WindowExt as _;
@@ -19,7 +22,7 @@ use mx_git_viewer::git::identity::Identity;
 use mx_git_viewer::language::{Language, english, later, tr};
 use mx_git_viewer::text;
 use mx_git_viewer::logs;
-use mx_git_viewer::settings::{ActionsPlace, Animations, Appearance, ConflictView, CopyNames, Interface, Layout, LogsLife, RepositorySwitcher, Theme, TitleBarPress};
+use mx_git_viewer::settings::{ActionsPlace, Animations, Appearance, ConflictView, CopyNames, Interface, LogsLife, PullMode, RepositorySwitcher, Scale, Theme, TitleBarPress};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -34,6 +37,7 @@ const ERASE_WARNING: &str = later("These are deleted for good:\n\n\
 enum Page {
     Appearance,
     Themes,
+    Shortcuts,
     Git,
     Application,
     Logs,
@@ -41,12 +45,21 @@ enum Page {
 }
 
 impl Page {
-    const ALL: [Self; 6] = [Self::Appearance, Self::Themes, Self::Git, Self::Application, Self::Logs, Self::Reset];
+    const ALL: [Self; 7] = [
+        Self::Appearance,
+        Self::Themes,
+        Self::Shortcuts,
+        Self::Git,
+        Self::Application,
+        Self::Logs,
+        Self::Reset,
+    ];
 
     fn name(self) -> &'static str {
         match self {
             Self::Appearance => tr("Appearance"),
             Self::Themes => tr("Themes"),
+            Self::Shortcuts => tr("Shortcuts"),
             Self::Git => "Git",
             Self::Application => tr("Updates"),
             Self::Logs => tr("Logs"),
@@ -58,6 +71,7 @@ impl Page {
         match self {
             Self::Appearance => "app-window",
             Self::Themes => "palette",
+            Self::Shortcuts => "keyboard",
             Self::Git => "git-branch",
             Self::Application => "download",
             Self::Logs => "scroll-text",
@@ -68,9 +82,11 @@ impl Page {
     /// What the search finds the page by, in lowercase.
     fn keywords(self) -> &'static str {
         match self {
-            Self::Appearance => later("appearance design interface simple simplified complete mode layout repositories repository tabs menu dropdown git actions center right panels size shared same own conflicts merge three panes markers animations motion on off title bar click dialog close move window name copy duplicate paste file number language english french"),
+            Self::Appearance => later("appearance design interface simple simplified complete mode layout repositories repository tabs menu dropdown git actions center right panels size shared same own conflicts merge three panes markers animations motion on off title bar click dialog close move window name copy duplicate paste file number language english french scale zoom percent bigger larger smaller text"),
             Self::Themes => later("themes colors light dark appearance minerals"),
-            Self::Git => later("git version update release installer download name e-mail email author identity commits signed user"),
+            // it looks for them in its own lines
+            Self::Shortcuts => "",
+            Self::Git => later("git version update release installer download name e-mail email author identity commits signed user pull merge rebase"),
             Self::Application => later("mxgitviewer application version update release installer download new"),
             Self::Logs => later("logs log files keep days week month year errors crashes debug folder size"),
             Self::Reset => later("reset restore default clear erase delete all data cache settings"),
@@ -78,6 +94,7 @@ impl Page {
     }
 
     fn matches(self, query: &str) -> bool {
+        if self == Self::Shortcuts { return shortcuts_page::has(&query.to_lowercase()); }
         let is_theme = |word: &str| Theme::ALL.iter().any(|theme| theme.name().to_lowercase().contains(word));
         query.to_lowercase().split_whitespace().all(|word| {
             self.keywords().contains(word) || tr(self.keywords()).contains(word) || (self == Self::Themes && is_theme(word))
@@ -98,6 +115,8 @@ pub struct SettingsDialog {
     page: Page,
     git: Entity<Updates>,
     application: Entity<Updates>,
+    /// Only there while its page is on screen.
+    shortcuts: Option<Entity<ShortcutsPage>>,
     /// Of the appearance.
     scroll: ScrollHandle,
     themes_scroll: ScrollHandle,
@@ -122,7 +141,13 @@ impl SettingsDialog {
             let search: Entity<InputState> = cx.new(|cx| hinted(later("Search settings"), window, cx));
             let subscriptions: Vec<Subscription> =
                 vec![
-                cx.observe(&search, |_, _, cx| cx.notify()),
+                cx.observe(&search, |this: &mut Self, search, cx| {
+                    if let Some(shortcuts) = &this.shortcuts {
+                        let query: String = search.read(cx).value().to_lowercase();
+                        shortcuts.update(cx, |shortcuts, cx| shortcuts.search(&query, cx));
+                    }
+                    cx.notify();
+                }),
                 cx.observe(&git, |_, _, cx| cx.notify()),
                 cx.observe(&application, |_, _, cx| cx.notify()),
                 cx.observe_global::<SharedLayout>(|_, cx| cx.notify()),
@@ -139,6 +164,7 @@ impl SettingsDialog {
                 page,
                 git,
                 application,
+                shortcuts: None,
                 scroll: ScrollHandle::new(),
                 themes_scroll: ScrollHandle::new(),
                 on_erase: Rc::new(on_erase),
@@ -154,7 +180,7 @@ impl SettingsDialog {
 
     fn render_entry(&self, page: Page, cx: &mut Context<Self>) -> AnyElement {
         let has_notice: bool = match page {
-            Page::Appearance | Page::Themes | Page::Logs | Page::Reset => false,
+            Page::Appearance | Page::Themes | Page::Shortcuts | Page::Logs | Page::Reset => false,
             Page::Git => self.git.read(cx).notice().is_some(),
             Page::Application => self.application.read(cx).notice().is_some(),
         };
@@ -168,6 +194,8 @@ impl SettingsDialog {
 
     fn show(&mut self, page: Page, cx: &mut Context<Self>) {
         self.page = page;
+        let query: String = self.search.read(cx).value().to_lowercase();
+        self.shortcuts = (page == Page::Shortcuts).then(|| cx.new(|cx| ShortcutsPage::new(&query, cx)));
         if page == Page::Logs {
             self.weigh_logs(cx);
         }
@@ -186,7 +214,13 @@ impl SettingsDialog {
         .detach();
     }
 
-    fn render_git(&self) -> AnyElement {
+    fn render_git(&self, cx: &App) -> AnyElement {
+        let Appearance { interface, pull, .. } = appearance(cx);
+        let pulling = |label: &'static str, about: &'static str, mode: PullMode| {
+            choice(label, pull == mode, move |cx| update_appearance(cx, |appearance| appearance.pull = mode))
+                .child(hint(about))
+                .into_any_element()
+        };
         let identity: String = match &self.identity {
             None => String::new(),
             Some(identity) if identity.is_known() => format!("{} <{}>", identity.name, identity.email),
@@ -210,6 +244,16 @@ impl SettingsDialog {
                         IdentityDialog::open(tr("Save"), window, cx, |_, cx| cx.set_global(IdentityChanged));
                     })),
             )
+            .when(interface != Interface::Simple || pull != PullMode::Git, |page| {
+                page.child(
+                    section(tr("Pull when you have commits too"), vec![
+                        pulling(tr("Like Git"), tr("As your settings of Git say. They merge when they say nothing."), PullMode::Git),
+                        pulling(tr("Merge"), tr("Adds a commit that joins both sides."), PullMode::Merge),
+                        pulling(tr("Rebase"), tr("Puts your commits after theirs, on a single line."), PullMode::Rebase),
+                    ])
+                    .flex_none(),
+                )
+            })
             .child(div().flex_1().min_h_0().child(self.git.clone()))
             .into_any_element()
     }
@@ -285,15 +329,8 @@ impl SettingsDialog {
             .gap(px(26.))
             .child(section(
                 tr("Default settings"),
-                tr("Appearance, place and size of the panels go back to what they were at first. Your language, your interface and your repositories stay."),
-                button("reset", tr("Reset to defaults")).outline().on_click(|_, window, cx| {
-                    let prompt: Prompt = Prompt::new(tr("Reset to defaults?"), tr("Reset"))
-                        .message(tr("Appearance, place and size of the panels go back to what they were at first. Your language and your interface stay."));
-                    prompt::open(prompt, window, cx, |_, _, cx| {
-                        update_appearance(cx, |appearance| *appearance = appearance.reset());
-                        update_layout(cx, |layout| *layout = Layout::default());
-                    });
-                }),
+                tr("Choose, among what you changed, what goes back to what it was at first. Your language, your interface and your repositories stay."),
+                button("reset", tr("Reset to defaults")).outline().on_click(|_, window, cx| ResetDialog::open(window, cx)),
             ))
             .child(section(
                 tr("All data"),
@@ -316,23 +353,24 @@ impl SettingsDialog {
     }
 }
 
+fn section(title: impl Into<SharedString>, choices: Vec<AnyElement>) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(10.))
+        .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(title.into()))
+        .child(div().flex().gap(px(14.)).children(choices))
+}
+
 fn render_appearance(scroll: &ScrollHandle, cx: &App) -> AnyElement {
     let (switcher, place): (RepositorySwitcher, ActionsPlace) =
         (appearance(cx).repository_switcher, appearance(cx).actions_place);
-    let Appearance { has_own_layouts, interface, conflicts, animations, title_bar, copy_names, .. } = appearance(cx);
+    let Appearance { has_own_layouts, interface, conflicts, animations, title_bar, copy_names, scale, .. } = appearance(cx);
     // people who are not developers can do without the markers, unless they are already there
     let has_conflicts: bool = interface != Interface::Simple || conflicts == ConflictView::Markers;
     let block = |width: f32, color: Color| div().flex_none().h(px(8.)).w(px(width)).rounded(px(3.)).bg(rgb(color));
     let bar = || div().flex().items_center().size_full().px(px(10.)).gap(px(5.));
     let actions = || div().flex().gap(px(5.)).children([ACCENT; 3].map(|color| block(22., color)));
-    let section = |title: &'static str, choices: Vec<AnyElement>| {
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(10.))
-            .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(title))
-            .child(div().flex().gap(px(14.)).children(choices))
-    };
     let content = div()
         .id("appearance")
         .flex()
@@ -343,7 +381,8 @@ fn render_appearance(scroll: &ScrollHandle, cx: &App) -> AnyElement {
         .track_scroll(scroll)
         .gap(px(22.))
         .child(section(tr("Language"), vec![language_menu().into_any_element()]))
-        .child(section("Interface (Ctrl+Shift+M)", vec![
+        .child(section(tr("Size of the interface"), vec![scale_menu(scale).into_any_element()]))
+        .child(section(with_keys("Interface (Ctrl+Shift+M)", cx).into_owned(), vec![
             choice(tr("Simple"), interface == Interface::Simple, |cx| {
                 update_appearance(cx, |appearance| appearance.interface = Interface::Simple);
             })
@@ -608,6 +647,25 @@ pub fn language_menu() -> impl IntoElement {
     })
 }
 
+/// Every size, in percent of the one that Windows asks for.
+fn scale_menu(current: Scale) -> impl IntoElement {
+    let name = |scale: Scale| format!("{} %", scale.percent());
+    let label: Div = div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .w(px(160.))
+        .text_size(FONT_SIZE)
+        .child(name(current))
+        .child(icon("chevron-down", px(12.), rgb(TEXT_DIM)));
+    menu_button("scale", label).border_1().border_color(rgb(CONTROL_BORDER)).px(px(10.)).dropdown_menu(move |menu, _, _| {
+        Scale::ALL.into_iter().fold(menu.min_w(px(180.)), |menu, scale| {
+            let entry: PopupMenuItem = PopupMenuItem::new(name(scale)).checked(scale == current);
+            menu.item(entry.on_choose(move |_, _, cx| update_appearance(cx, |appearance| appearance.scale = scale)))
+        })
+    })
+}
+
 /// Every way to name copies, each one with the names that it gives.
 fn copy_names_menu(current: CopyNames) -> impl IntoElement {
     let example = |names: CopyNames| [1, 2].map(|rank| format!("photo{}.png", names.suffix(rank))).join(", ");
@@ -675,7 +733,8 @@ impl Render for SettingsDialog {
             _ if found.is_empty() => empty_state(tr("Nothing found")).into_any_element(),
             Page::Appearance => render_appearance(&self.scroll, cx),
             Page::Themes => render_themes(&self.themes_scroll, cx),
-            Page::Git => self.render_git(),
+            Page::Shortcuts => self.shortcuts.clone().map_or_else(|| div().into_any_element(), IntoElement::into_any_element),
+            Page::Git => self.render_git(cx),
             Page::Application => self.application.clone().into_any_element(),
             Page::Logs => self.render_logs(cx),
             Page::Reset => self.render_reset(),
@@ -702,5 +761,7 @@ mod tests {
         assert!(Page::Themes.matches("dark theme"));
         assert!(!Page::Appearance.matches("jade"));
         assert!(Page::Logs.matches("keep log"));
+        assert!(Page::Shortcuts.matches("Shortcuts"));
+        assert!(Page::Shortcuts.matches("ctrl+shift+f"));
     }
 }

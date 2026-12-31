@@ -29,11 +29,12 @@ use mx_git_viewer::git::explain::Problem;
 use mx_git_viewer::git::worktrees::{self, Worktree};
 use mx_git_viewer::git::trust::{self, Threat, Untrusted};
 use mx_git_viewer::git::command::{self, Side};
-use mx_git_viewer::git::{ObjectId, init};
+use mx_git_viewer::git::stash::{self, Stash};
+use mx_git_viewer::git::{ObjectId, draft, init, pull};
 use mx_git_viewer::language::{counted, later, tr};
 use mx_git_viewer::text;
 use mx_git_viewer::logs::{self, Noted as _};
-use mx_git_viewer::settings::CopyNames;
+use mx_git_viewer::settings::{CopyNames, PullMode};
 use notify::event::ModifyKind;
 use notify::{EventKind, Watcher as _};
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -137,6 +138,8 @@ pub enum ModelEvent {
     Open(Document),
     /// Same, at a line of the working tree counted from zero.
     OpenAt(Document, usize),
+    /// The user wants to look for a text in every file.
+    TextSearch,
     /// Open a file with who wrote each of its lines.
     Blame(String),
     /// Files or folders were made in the working tree. Folders end with a slash.
@@ -219,12 +222,6 @@ struct StatusRead {
     missing_submodules: Vec<String>,
 }
 
-#[derive(Clone, Debug)]
-pub struct Stash {
-    pub reference: String,
-    pub message: String,
-}
-
 pub struct RepoModel {
     pub workdir: PathBuf,
     pub name: SharedString,
@@ -257,6 +254,8 @@ pub struct RepoModel {
     pub worktrees: Vec<Worktree>,
     /// Where the branches were before they were last rewritten.
     backups: Backups,
+    /// Message of the next commit, as it is kept.
+    pub draft: String,
     /// Submodules whose folder is still empty.
     pub missing_submodules: Vec<String>,
     pub selected: Option<ObjectId>,
@@ -344,6 +343,7 @@ struct Opened {
     workdir: PathBuf,
     changelists: Changelists,
     sent_tags: SentTags,
+    draft: String,
     events: mpsc::UnboundedReceiver<Dirty>,
     watcher: Option<notify::RecommendedWatcher>,
 }
@@ -399,7 +399,8 @@ impl Opened {
         };
         let sent_tags: SentTags =
             repository.as_ref().map(|repository| SentTags::read(&repository.git_dir)).unwrap_or_default();
-        Ok(Self { repository, workdir, changelists, sent_tags, events, watcher })
+        let draft: String = repository.as_ref().map(|repository| draft::read(&repository.git_dir)).unwrap_or_default();
+        Ok(Self { repository, workdir, changelists, sent_tags, draft, events, watcher })
     }
 }
 
@@ -436,7 +437,7 @@ impl RepoModel {
     /// Opens the repository containing `path`, or the folder itself when there is none.
     pub fn create(path: &Path, cx: &mut App) -> Result<Entity<Self>> {
         let early: Option<Result<Opened>> = Early::take(path, cx);
-        let Opened { repository, workdir, changelists, sent_tags, events, watcher } =
+        let Opened { repository, workdir, changelists, sent_tags, draft, events, watcher } =
             early.unwrap_or_else(|| Opened::read(path))?;
         let model: Entity<Self> = cx.new(|cx| Self {
             name: workdir.file_name().map_or_else(|| "repository".into(), |name| name.to_string_lossy().into_owned().into()),
@@ -458,6 +459,7 @@ impl RepoModel {
             sent: FxHashMap::default(),
             stashes: Vec::new(),
             backups: Backups::new(),
+            draft,
             missing_submodules: Vec::new(),
             worktrees: Vec::new(),
             selected: None,
@@ -961,6 +963,21 @@ impl RepoModel {
         }));
     }
 
+    /// Shows what a stash holds, as if it were a commit.
+    pub fn show_stash(&mut self, id: ObjectId, cx: &mut Context<Self>) {
+        let Some(repo) = self.repository.as_ref().map(|repository| repository.git.clone()) else { return };
+        (self.selected, self.compared, self.is_on_changes) = (Some(id), None, false);
+        self.is_loading_details = true;
+        cx.emit(ModelEvent::Activity);
+        cx.notify();
+        let read: Task<Result<CommitDetails>> =
+            cx.background_executor().spawn(async move { stash::details(&repo.to_thread_local(), id) });
+        self.details_task = Some(cx.spawn(async move |this, cx| {
+            let details: Result<CommitDetails> = read.await;
+            let _ = this.update(cx, |this, cx| this.set_details(details, cx));
+        }));
+    }
+
     /// Shows what a branch has and another one does not, in place of the details of a commit.
     pub fn compare(&mut self, from: Place, to: Place, cx: &mut Context<Self>) {
         let Some(repo) = self.repository.as_ref().map(|repository| repository.git.clone()) else { return };
@@ -1104,7 +1121,7 @@ impl RepoModel {
             let is_complete: bool = partial.is_none();
             let status: Status = partial.map_or_else(|| status::read(&workdir, &git_dir), Ok)?;
             store.prune(&status.changes)?;
-            let (changelists, stashes): (Changelists, Vec<Stash>) = (store.read()?, read_stashes(&workdir, &git_dir));
+            let (changelists, stashes): (Changelists, Vec<Stash>) = (store.read()?, stash::read_all(&workdir, &git_dir));
             let worktrees: Vec<Worktree> = worktrees::read(&workdir, &common_dir);
             let backups: Backups = rewrite::settle_backups(&workdir, &git_dir);
             let missing_submodules: Vec<String> = submodules::missing(&workdir);
@@ -1142,7 +1159,10 @@ impl RepoModel {
                         this.missing_submodules = missing_submodules;
                         this.sort_changes();
                         this.follow_ide(cx);
-                        if this.is_on_changes && this.status.changes.is_empty() {
+                        let is_gone: bool = this.details.as_ref().is_some_and(|details| {
+                            details.stash.is_some() && !this.stashes.iter().any(|stash| stash.id == details.id)
+                        });
+                        if is_gone || (this.is_on_changes && this.status.changes.is_empty()) {
                             this.leave_changes(cx);
                         }
                     }
@@ -1447,7 +1467,7 @@ impl RepoModel {
         cx.notify();
     }
 
-    fn fail(&mut self, error: &anyhow::Error, is_asked: bool, cx: &mut Context<Self>) {
+    pub fn fail(&mut self, error: &anyhow::Error, is_asked: bool, cx: &mut Context<Self>) {
         let error: SharedString = format!("{error:#}").into();
         match Problem::of(&error) {
             Some(problem) => cx.emit(ModelEvent::Failed { problem, error, is_asked }),
@@ -1708,9 +1728,8 @@ impl RepoModel {
         )
     }
 
-    fn bring(&mut self, label: &'static str, args: &'static [&'static str], cx: &mut Context<Self>) {
-        let task: Task<bool> =
-            self.execute_remotely(label, None, |workdir| command::run(workdir, args).map(drop), cx);
+    fn bring(&mut self, label: &'static str, job: impl FnOnce(&Path) -> Result<()> + Send + 'static, cx: &mut Context<Self>) {
+        let task: Task<bool> = self.execute_remotely(label, None, job, cx);
         cx.spawn(async move |this, cx| {
             if task.await {
                 let _ = this.update(cx, |this, cx| {
@@ -1723,7 +1742,7 @@ impl RepoModel {
     }
 
     pub fn fetch(&mut self, cx: &mut Context<Self>) {
-        self.bring(FETCHING, &["fetch", "--all", "--prune"], cx);
+        self.bring(FETCHING, |workdir| command::run(workdir, &["fetch", "--all", "--prune"]).map(drop), cx);
     }
 
     pub fn fetch_from(&mut self, remote: &str, cx: &mut Context<Self>) {
@@ -1739,7 +1758,8 @@ impl RepoModel {
     }
 
     pub fn pull(&mut self, cx: &mut Context<Self>) {
-        self.bring(PULLING, &["pull", "--no-edit"], cx);
+        let mode: PullMode = appearance(cx).pull;
+        self.bring(PULLING, move |workdir| pull::pull(workdir, mode), cx);
     }
 
     /// Pushes what the user saw and picked. Without any branch, the server already has its commits.
@@ -1847,6 +1867,14 @@ impl RepoModel {
     pub fn back_loses_pushed(&self) -> bool {
         let (Some(backup), Some(head)) = (self.backup(), self.snapshot.refs.head_target()) else { return false };
         self.is_pushed(&head) && !(backup.holds_after && backup.after == Some(head))
+    }
+
+    /// Keeps the message of the next commit for another day. It is written at once: this is a few bytes.
+    pub fn keep_draft(&mut self, message: String) {
+        if message == self.draft { return; }
+        let Some(repository) = &self.repository else { return };
+        let _ = draft::write(&repository.git_dir, &message).noted("Cannot keep the message of the commit");
+        self.draft = message;
     }
 
     /// Runs what moves the current branch. True once it is done, false when it failed or stopped on conflicts.
@@ -1992,18 +2020,6 @@ fn read_file_history(workdir: &Path, path: &str) -> Result<PathHistory> {
         }
     }
     Ok(history)
-}
-
-fn read_stashes(workdir: &Path, git_dir: &Path) -> Vec<Stash> {
-    // spare a process for the common case
-    let has_stash: bool = git_dir.join("refs/stash").exists() || git_dir.join("logs/refs/stash").exists();
-    if !has_stash { return Vec::new(); }
-    let output: Vec<u8> = command::read(workdir, &["stash", "list", "--format=%gd%x00%s"]).unwrap_or_default();
-    String::from_utf8_lossy(&output)
-        .lines()
-        .filter_map(|line| line.split_once('\0'))
-        .map(|(reference, message)| Stash { reference: reference.to_owned(), message: message.to_owned() })
-        .collect()
 }
 
 /// `\\?\D:\x` confuses git and IDE path comparisons.

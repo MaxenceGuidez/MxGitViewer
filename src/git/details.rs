@@ -20,6 +20,14 @@ pub struct CommitDetails {
     pub parents: Vec<ObjectId>,
     /// Changes against the first parent.
     pub changes: Vec<FileChange>,
+    /// Set when it is not a commit of the history, but changes put aside.
+    pub stash: Option<Stashed>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Stashed {
+    /// Commit with the files that Git did not follow.
+    pub new_files: Option<ObjectId>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -57,6 +65,7 @@ pub fn read(repo: &gix::Repository, id: ObjectId, renames: Renames) -> Result<Co
         committer: person(raw.committer()?.trim()),
         parents,
         changes,
+        stash: None,
     })
 }
 

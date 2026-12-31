@@ -157,7 +157,7 @@ impl FileDiff {
         let (mut before, mut after): (usize, usize) = (0, 0);
         let mut is_open: bool = false;
         for row in &self.rows {
-            let is_changed: bool = row.kind != RowKind::Context;
+            let is_changed: bool = row.key.is_some();
             if is_changed && !is_open {
                 changes.push(LineChange { before: before..before, after: after..after });
             }
@@ -175,6 +175,26 @@ impl FileDiff {
     /// Lines of a side, in order.
     pub fn lines(&self, side: usize) -> impl Iterator<Item = &Line> {
         self.rows.iter().filter_map(move |row| row.side(side))
+    }
+
+    /// Shows as unchanged the rows where only spaces are. They keep their key, since they are committed all the same.
+    pub fn ignore_spaces(&mut self) {
+        for index in 0..self.rows.len() {
+            let row: &DiffRow = &self.rows[index];
+            let (RowKind::Changed, Some(left), Some(right)) = (row.kind, &row.left, &row.right) else { continue };
+            if !words(self.text(left)).eq(words(self.text(right))) { continue; }
+            let row: &mut DiffRow = &mut self.rows[index];
+            row.kind = RowKind::Context;
+            for line in [&mut row.left, &mut row.right].into_iter().flatten() {
+                line.emphasis = None;
+            }
+        }
+        self.blocks = blocks_of(&self.rows);
+    }
+
+    /// Whether some rows look unchanged while they are not.
+    pub fn hides_spaces(&self) -> bool {
+        self.rows.iter().any(|row| row.kind == RowKind::Context && row.key.is_some())
     }
 
     /// Whether the side after is this text.
@@ -404,9 +424,36 @@ fn split_rows(output: &[u8]) -> Result<Vec<RawRow<'_>>, &'static str> {
     Ok(rows)
 }
 
+/// Everything of a line but its spaces.
+fn words(line: &str) -> impl Iterator<Item = char> {
+    line.chars().filter(|character| !character.is_whitespace())
+}
+
+/// Rows of a change. Lines that only moved to the right face each other, and the others go in order in between.
 fn flush<'a>(rows: &mut Vec<RawRow<'a>>, removed: &mut Vec<RawLine<'a>>, added: &mut Vec<RawLine<'a>>) {
-    let mut left = removed.drain(..);
-    let mut right = added.drain(..);
+    let mut done: (usize, usize) = (0, 0);
+    if !removed.is_empty() && !added.is_empty() {
+        let [left, right]: [Vec<String>; 2] = [&*removed, &*added]
+            .map(|lines| lines.iter().map(|line| words(&String::from_utf8_lossy(line.content)).collect()).collect());
+        let ends: LineChange = LineChange { before: left.len()..left.len(), after: right.len()..right.len() };
+        let changes: Vec<LineChange> =
+            line_changes::compare(left.iter().map(String::as_str), right.iter().map(String::as_str), Algorithm::Myers);
+        for LineChange { before, after } in changes.into_iter().chain([ends]) {
+            for (left, right) in removed[done.0..before.start].iter().zip(&added[done.1..after.start]) {
+                rows.push(RawRow { kind: RowKind::Changed, left: Some(*left), right: Some(*right) });
+            }
+            pair(rows, &removed[before.clone()], &added[after.clone()]);
+            done = (before.end, after.end);
+        }
+    } else {
+        pair(rows, removed, added);
+    }
+    removed.clear();
+    added.clear();
+}
+
+fn pair<'a>(rows: &mut Vec<RawRow<'a>>, removed: &[RawLine<'a>], added: &[RawLine<'a>]) {
+    let (mut left, mut right) = (removed.iter().copied(), added.iter().copied());
     loop {
         let (left, right): (Option<RawLine<'a>>, Option<RawLine<'a>>) = (left.next(), right.next());
         let kind: RowKind = match (left, right) {
@@ -441,7 +488,7 @@ fn display(rows: Result<Vec<RawRow<'_>>, &'static str>) -> FileDiff {
     let ends_with_newline: [bool; 2] =
         [ends(rows.iter().rev().find_map(|row| row.left)), ends(rows.iter().rev().find_map(|row| row.right))];
     let mut diff: FileDiff = FileDiff { rows: Vec::with_capacity(rows.len()), ends_with_newline, ..FileDiff::default() };
-    for (index, (row, key)) in rows.iter().zip(row_keys(&rows)).enumerate() {
+    for (row, key) in rows.iter().zip(row_keys(&rows)) {
         let mut left: Option<Line> = row.left.map(|line| display_line(line, &mut diff.text));
         let mut right: Option<Line> = match (&left, row.right) {
             (Some(left), Some(right)) if row.kind == RowKind::Context => Some(Line { number: right.number, ..left.clone() }),
@@ -452,17 +499,23 @@ fn display(rows: Result<Vec<RawRow<'_>>, &'static str>) -> FileDiff {
         {
             emphasize(left, right, &diff.text);
         }
-        if row.kind != RowKind::Context {
-            match diff.blocks.last_mut() {
-                Some(block) if block.end == index => block.end += 1,
-                _ => diff.blocks.push(index..index + 1),
-            }
-        }
         diff.rows.push(DiffRow { kind: row.kind, left, right, key });
     }
     diff.text.shrink_to_fit();
-    diff.blocks.shrink_to_fit();
+    diff.blocks = blocks_of(&diff.rows);
     diff
+}
+
+fn blocks_of(rows: &[DiffRow]) -> Vec<Range<usize>> {
+    let mut blocks: Vec<Range<usize>> = Vec::new();
+    for (index, _) in rows.iter().enumerate().filter(|(_, row)| row.kind != RowKind::Context) {
+        match blocks.last_mut() {
+            Some(block) if block.end == index => block.end += 1,
+            _ => blocks.push(index..index + 1),
+        }
+    }
+    blocks.shrink_to_fit();
+    blocks
 }
 
 fn display_line(line: RawLine<'_>, shown: &mut String) -> Line {
@@ -533,6 +586,37 @@ mod tests {
         let origins: Vec<Option<usize>> = (0..5).map(|line| line_changes::line_before(&changes, line)).collect();
         assert_eq!(origins, [None, Some(0), None, None, Some(3)]);
         assert!(between("a\n", "a\n").changes().is_empty());
+    }
+
+    #[test]
+    fn spaces_can_be_left_out() {
+        let (before, after): (&str, &str) = ("if a {\nrun( x );\n}\nend\n", "start\nif a {\n    run(x);\n}\t\nEnd\n");
+        let whole: FileDiff = between(before, after);
+        let mut diff: FileDiff = whole.clone();
+        diff.ignore_spaces();
+        let kinds: Vec<RowKind> = diff.rows.iter().map(|row| row.kind).collect();
+        assert_eq!(kinds, [RowKind::Added, RowKind::Context, RowKind::Context, RowKind::Context, RowKind::Changed]);
+        assert_eq!(diff.blocks, [0..1, 4..5]);
+        // each side keeps its own spaces, and every row can still be picked
+        assert_eq!([diff.side(0).unwrap().as_str(), diff.side(1).unwrap().as_str()], [before, after]);
+        assert!(diff.rows.iter().map(|row| row.key).eq(whole.rows.iter().map(|row| row.key)));
+        assert_eq!(diff.changes(), whole.changes());
+        assert!(diff.hides_spaces() && !whole.hides_spaces());
+    }
+
+    #[test]
+    fn a_block_that_moves_to_the_right_faces_itself() {
+        let output: &str = "diff --git a/f b/f\n@@ -1,3 +1,5 @@\n-one\n-two\n-three\n+if a {\n+  one\n+  2\n+  three\n+}\n";
+        let diff: FileDiff = display(split_rows(output.as_bytes()));
+        let texts = |side: usize| -> Vec<Option<&str>> {
+            diff.rows.iter().map(|row| row.side(side).map(|line| diff.text(line))).collect()
+        };
+        assert_eq!(texts(0), [None, Some("one"), Some("two"), Some("three"), None]);
+        assert_eq!(texts(1), [Some("if a {"), Some("  one"), Some("  2"), Some("  three"), Some("}")]);
+        // the condition alone goes in the commit, and nothing is lost
+        let selection: RowSelection = [0, 4].iter().filter_map(|&row: &usize| diff.rows[row].key).collect();
+        let content: Vec<u8> = assemble(split_rows(output.as_bytes()), &selection).unwrap();
+        assert_eq!(String::from_utf8(content).unwrap(), "if a {\none\ntwo\nthree\n}\n");
     }
 
     #[test]

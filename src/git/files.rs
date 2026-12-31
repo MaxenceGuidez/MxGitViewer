@@ -99,6 +99,23 @@ pub fn read_files(workdir: &Path) -> Result<Vec<String>> {
     Ok(files)
 }
 
+/// Every file that is ignored, sorted by path. There can be many more than the others.
+pub fn read_ignored_files(workdir: &Path) -> Result<Vec<String>> {
+    if !is_repository(workdir) { return Ok(Vec::new()); }
+    let output: Vec<u8> =
+        command::read(workdir, &["ls-files", "--others", "--ignored", "--exclude-standard", "-z"])?;
+    // a repository in an ignored folder is one path, with a slash
+    let is_file = |path: &&str| !path.is_empty() && !path.ends_with('/');
+    let mut files: Vec<String> =
+        String::from_utf8_lossy(&output).split('\0').filter(is_file).map(str::to_owned).collect();
+    for module in submodules::listed(workdir) {
+        let folder: PathBuf = workdir.join(&module);
+        files.extend(read_ignored_files(&folder)?.into_iter().map(|path| format!("{module}/{path}")));
+    }
+    files.sort_unstable();
+    Ok(files)
+}
+
 /// Directories leading to a path, each with a trailing slash.
 pub fn directories_of(path: &str) -> impl Iterator<Item = &str> {
     path.match_indices('/').map(|(end, _)| &path[..=end])

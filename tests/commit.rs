@@ -41,6 +41,7 @@ fn commit(root: &Path, message: &str, paths: &[&str], untracked: &[&str]) {
             unfollowed: Vec::new(),
             partial: Vec::new(),
             merging: false,
+            is_amending: false,
         };
     command::commit(root, &request).unwrap();
 }
@@ -186,6 +187,7 @@ fn commits_only_the_selected_lines() {
         unfollowed: Vec::new(),
         partial: vec![partial(root, "a.txt", &[1, 5]), partial(root, "été [1].txt", &[1])],
         merging: false,
+        is_amending: false,
     };
     command::commit(root, &request).unwrap();
 
@@ -226,6 +228,7 @@ fn an_ignored_file_leaves_the_repository_and_stays_on_the_disk() {
         unfollowed: ignored.to_vec(),
         partial: Vec::new(),
         merging: false,
+        is_amending: false,
     };
     command::commit(root, &request).unwrap();
 
@@ -251,6 +254,7 @@ fn selected_lines_keep_the_line_endings_of_the_repository() {
         unfollowed: Vec::new(),
         partial: vec![partial(root, "a.txt", &[1]), partial(root, "new.txt", &[1])],
         merging: false,
+        is_amending: false,
     };
     command::commit(root, &request).unwrap();
     assert_eq!(committed(root, "a.txt"), "1\ntwo\n");
@@ -274,6 +278,7 @@ fn a_renamed_file_can_be_committed_in_part() {
         unfollowed: Vec::new(),
         partial: vec![partial(root, "after.txt", &[3])],
         merging: false,
+        is_amending: false,
     };
     command::commit(root, &request).unwrap();
     assert_eq!(command::run(root, &["ls-tree", "--name-only", "HEAD"]).unwrap(), "after.txt");
@@ -299,6 +304,7 @@ fn refuses_lines_that_changed_since_their_selection() {
         unfollowed: Vec::new(),
         partial: vec![selected],
         merging: false,
+        is_amending: false,
     };
     assert!(command::commit(root, &request).is_err());
     assert_eq!(committed(root, "a.txt"), "1\n2\n");

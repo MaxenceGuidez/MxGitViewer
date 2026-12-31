@@ -178,6 +178,22 @@ impl Snapshot {
         }
     }
 
+    /// Subjects of the last commits of the current branch, each one once, without the merges.
+    pub fn last_subjects(&self, count: usize) -> Vec<(ObjectId, String)> {
+        let mut subjects: Vec<(ObjectId, String)> = Vec::new();
+        let mut next: Option<u32> = self.refs.head_target().and_then(|id| self.row_of(&id)).map(|row| self.order[row]);
+        while let Some(index) = next.filter(|_| subjects.len() < count) {
+            let commit: &Commit = &self.commits[index as usize];
+            if commit.state == LoadState::Referenced { break; }
+            let subject: &str = self.subject(commit);
+            if !commit.is_merge() && !subjects.iter().any(|(_, known)| known == subject) {
+                subjects.push((commit.id, subject.to_owned()));
+            }
+            next = commit.parents(&self.extra_parents).first().copied();
+        }
+        subjects
+    }
+
     /// Commits that are reachable from `tip` and not from `kept`, newest first.
     pub fn missing_from(&self, kept: &ObjectId, tip: &ObjectId) -> Vec<u32> {
         let mut missing: Vec<u32> = Vec::new();

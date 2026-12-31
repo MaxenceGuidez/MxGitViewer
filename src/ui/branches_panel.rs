@@ -1,14 +1,15 @@
 use super::branch_actions::BranchAction;
+use super::branch_care::care_entries;
 use super::host_logos::{logo, new_request_name};
 use super::layout::{SharedLayout, is_expert, is_simple, layout, update_layout};
-use super::model::{CHECKING_OUT, ForcePush, RepoModel, Stash};
+use super::model::{CHECKING_OUT, ForcePush, RepoModel};
 use super::motion::Unfold;
 use super::prompt::{self, Prompt};
 use super::push_dialog::ask_push;
 use super::remotes_dialog::RemotesDialog;
 use super::rewriting::{ask_force_push, expert_entry};
 use super::theme::*;
-use super::widgets::{MenuEntry as _, clicks, copy, dragged_label, icon, hinted, notify, search_field, toolbar};
+use super::widgets::{MenuEntry as _, clicks, copy, dragged_label, explained, icon, hinted, menu_button, notify, search_field, toolbar};
 use super::worktrees::{self, worktree_menu};
 use gpui::{
     AnyElement, App, AppContext as _, ClickEvent, Context, Div, Entity, InteractiveElement as _, IntoElement, MouseButton,
@@ -16,7 +17,7 @@ use gpui::{
     UniformListScrollHandle, Window, div, prelude::FluentBuilder as _, px, uniform_list,
 };
 use gpui_component::input::{InputEvent, InputState};
-use gpui_component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
+use gpui_component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_component::scroll::Scrollbar;
 use mx_git_viewer::git::ObjectId;
 use mx_git_viewer::git::compare::Place;
@@ -25,6 +26,7 @@ use mx_git_viewer::git::log::{Scope, Snapshot};
 use mx_git_viewer::git::refs::{RefKind, Refs};
 use mx_git_viewer::git::remotes::Remote;
 use mx_git_viewer::git::squash;
+use mx_git_viewer::git::stash::Stash;
 use mx_git_viewer::git::worktrees::Worktree;
 use mx_git_viewer::language::{later, tr};
 use mx_git_viewer::text;
@@ -37,6 +39,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 const TAGS: &str = later("Tags");
+const LOCAL_SECTION: &str = later("Local");
 const REMOTE_SECTION: &str = later("Remote");
 const STASHES: &str = later("Stashes");
 const WORKTREES: &str = later("Worktrees");
@@ -47,7 +50,7 @@ enum Target {
     Head,
     Group(String),
     Reference { kind: RefKind, name: String, id: ObjectId },
-    Stash { reference: String, message: String },
+    Stash(Stash),
     Worktree(Worktree),
 }
 
@@ -79,7 +82,7 @@ struct DraggedSection {
 /// Also what the panel remembers it by.
 fn title_of(section: BranchSection) -> &'static str {
     match section {
-        BranchSection::Local => later("Local"),
+        BranchSection::Local => LOCAL_SECTION,
         BranchSection::Remote => REMOTE_SECTION,
         BranchSection::Stashes => STASHES,
         BranchSection::Tags => TAGS,
@@ -192,7 +195,7 @@ impl BranchesPanel {
         rows.extend(stashes.iter().map(|stash| Row {
             depth: 1,
             label: stash.message.clone().into(),
-            target: Target::Stash { reference: stash.reference.clone(), message: stash.message.clone() },
+            target: Target::Stash(stash.clone()),
             glyph: Some(Glyph::Icon("archive", TEXT_DIM)),
         }));
     }
@@ -301,7 +304,8 @@ impl BranchesPanel {
                 model.reveal(*id, cx);
             }),
             Target::Worktree(worktree) if is_double => worktrees::open(&self.model, worktree, cx),
-            Target::Stash { .. } | Target::Worktree(_) => {}
+            Target::Stash(stash) => self.model.update(cx, |model, cx| model.show_stash(stash.id, cx)),
+            Target::Worktree(_) => {}
         }
         cx.notify();
     }
@@ -532,7 +536,7 @@ fn reference_menu(menu: PopupMenu, model: &Entity<RepoModel>, kind: RefKind, nam
     if !is_current {
         menu = match kind {
             RefKind::Local => menu.item(asking(
-                PopupMenuItem::new(tr("Delete")),
+                PopupMenuItem::destructive(tr("Delete")),
                 |name| {
                     Prompt::new(text!("Delete branch {name}?", name), tr("Delete"))
                         .message(tr("Commits that exist only on this branch become unreachable."))
@@ -550,7 +554,7 @@ fn reference_menu(menu: PopupMenu, model: &Entity<RepoModel>, kind: RefKind, nam
                             .message(tr("The branch is removed from the server for everyone."))
                             .danger()
                     };
-                    menu.item(ask(PopupMenuItem::new(tr("Delete on remote")), model, name, prompt, move |_, _| delete.clone()))
+                    menu.item(ask(PopupMenuItem::destructive(tr("Delete on remote")), model, name, prompt, move |_, _| delete.clone()))
                 })
             }
             _ => tag_entries(menu, model, name, remotes, cx),
@@ -622,7 +626,7 @@ fn tag_entries(menu: PopupMenu, model: &Entity<RepoModel>, name: &str, remotes: 
         menu = menu.item(PopupMenuItem::new(tr("Push tag")).unless(Some(tr("This repository has no remote to push to"))));
     }
     menu = menu.item(ask(
-        PopupMenuItem::new(tr("Delete")),
+        PopupMenuItem::destructive(tr("Delete")),
         model,
         name,
         |name| Prompt::new(text!("Delete tag {name}?", name), tr("Delete")).message(tr("Only the local tag is deleted.")).danger(),
@@ -662,8 +666,9 @@ fn tag_entries(menu: PopupMenu, model: &Entity<RepoModel>, name: &str, remotes: 
     menu
 }
 
-/// Menu of the remote branches, or of the ones of a remote.
+/// Menu of the local branches, of the remote ones, or of the ones of a remote.
 fn group_menu(menu: PopupMenu, model: &Entity<RepoModel>, key: &str, cx: &App) -> PopupMenu {
+    if key == LOCAL_SECTION { return care_entries(menu, model, cx); }
     if !key.starts_with(REMOTE_SECTION) { return menu.label(tr(NOTHING_SELECTED)); }
     let remotes: &[Remote] = &model.read(cx).snapshot.refs.remotes;
     let remote: Option<String> = remotes
@@ -682,7 +687,8 @@ fn group_menu(menu: PopupMenu, model: &Entity<RepoModel>, key: &str, cx: &App) -
     }))
 }
 
-fn stash_menu(menu: PopupMenu, model: &Entity<RepoModel>, reference: &str, message: &str, cx: &App) -> PopupMenu {
+fn stash_menu(menu: PopupMenu, model: &Entity<RepoModel>, stash: &Stash, cx: &App) -> PopupMenu {
+    let Stash { reference, message, .. } = stash;
     let in_progress: Option<&'static str> = model.read(cx).in_progress();
     let git = |label: &str, busy: &'static str, command: &'static str| {
         let model: Entity<RepoModel> = model.clone();
@@ -695,7 +701,7 @@ fn stash_menu(menu: PopupMenu, model: &Entity<RepoModel>, reference: &str, messa
         let model: Entity<RepoModel> = model.clone();
         let reference: String = reference.to_owned();
         let message: String = message.to_owned();
-        PopupMenuItem::new(tr("Drop")).on_choose(move |_, window, cx| {
+        PopupMenuItem::destructive(tr("Drop")).on_choose(move |_, window, cx| {
             let model: Entity<RepoModel> = model.clone();
             let reference: String = reference.clone();
             let prompt: Prompt = Prompt::new(tr("Drop this stash?"), tr("Drop")).message(message.clone()).danger();
@@ -723,7 +729,13 @@ impl Render for BranchesPanel {
             .child(
                 toolbar()
                     .child(div().flex_1().child(search_field(&self.search)))
-                    .children(actions.into_iter().map(|action| action.button(model.clone()))),
+                    .children(actions.into_iter().map(|action| action.button(model.clone())))
+                    .when(!is_simple(cx), |bar| {
+                        let model: Entity<RepoModel> = model.clone();
+                        let menu = menu_button("branch-care", icon("ellipsis", px(16.), rgb(TEXT)))
+                            .dropdown_menu(move |menu, _, cx| care_entries(menu, &model, cx));
+                        bar.child(explained(tr("Clean up and recover"), menu))
+                    }),
             )
             .child(
                 div()
@@ -740,7 +752,7 @@ impl Render for BranchesPanel {
                     .child(Scrollbar::vertical(&self.scroll))
                     .context_menu(move |menu, window, cx| match panel.read(cx).selected.clone() {
                         Some(Target::Reference { kind, name, .. }) => reference_menu(menu, &model, kind, &name, cx),
-                        Some(Target::Stash { reference, message }) => stash_menu(menu, &model, &reference, &message, cx),
+                        Some(Target::Stash(stash)) => stash_menu(menu, &model, &stash, cx),
                         Some(Target::Worktree(worktree)) => worktree_menu(menu, &model, &worktree, window, cx),
                         Some(Target::Group(key)) if !is_simple(cx) => group_menu(menu, &model, &key, cx),
                         _ => menu.label(tr(NOTHING_SELECTED)),

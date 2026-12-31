@@ -6,8 +6,8 @@ use super::model::{ForcePush, Line, RepoModel};
 use super::prompt::{self, Prompt};
 use super::rebase_dialog::RebaseDialog;
 use super::theme::*;
-use super::widgets::notify;
-use gpui::{App, Entity, ParentElement as _, SharedString, Styled as _, Task, Window, div};
+use super::widgets::{colored_entry, notify};
+use gpui::{App, Entity, SharedString, Task, Window};
 use gpui_component::menu::PopupMenuItem;
 use mx_git_viewer::git::ObjectId;
 use mx_git_viewer::git::log::Commit;
@@ -28,9 +28,7 @@ pub fn entry(label: &'static str, is_pushed: bool, cx: &App) -> Option<PopupMenu
 
 /// Entry that changes what others may already have.
 pub fn expert_entry(label: impl Into<SharedString>) -> PopupMenuItem {
-    let label: SharedString = label.into();
-    let name: SharedString = label.clone();
-    PopupMenuItem::element(move |_, _| div().flex_1().text_color(rgb(EXPERT)).child(label.clone())).accessibility_label(name)
+    colored_entry(label.into(), EXPERT)
 }
 
 /// Why a rebase cannot reach a commit.
@@ -203,7 +201,7 @@ pub fn run(
     offer_force_push(model, push, task, window, cx);
 }
 
-fn offer_force_push(
+pub fn offer_force_push(
     model: &Entity<RepoModel>,
     push: Option<ForcePush>,
     task: Task<bool>,

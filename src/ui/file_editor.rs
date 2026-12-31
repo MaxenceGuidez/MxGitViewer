@@ -7,6 +7,7 @@ use super::layout::is_simple;
 use super::model::{Document, ModelEvent, RepoModel};
 use super::outline::{Fold, Guide, Lexer, Outline, Pair, indentation};
 use super::search_bar::{Criteria, Finder, Found, Searchable};
+use super::shortcuts::Shortcut;
 use super::theme::*;
 use super::widgets::{MenuEntry as _, button, icon, icon_button, separator};
 use anyhow::Result;
@@ -1425,7 +1426,7 @@ impl Render for FileEditor {
                         }
                     }))
                     .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
-                        if event.keystroke.key == "s" && event.keystroke.modifiers.secondary(cx) {
+                        if Shortcut::Save.is_pressed(&event.keystroke, cx) {
                             this.save(cx);
                             cx.stop_propagation();
                         }

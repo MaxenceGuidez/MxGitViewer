@@ -1,6 +1,7 @@
 mod assets;
 mod blame_column;
 mod branch_actions;
+mod branch_care;
 mod branch_picker;
 mod branches_panel;
 mod clone_dialog;
@@ -42,12 +43,17 @@ mod rebase_dialog;
 mod remotes_dialog;
 mod push_dialog;
 mod repo_view;
+mod reset_dialog;
 mod rewriting;
+mod scale;
 mod search_bar;
 mod settings_dialog;
+mod shortcuts;
+mod shortcuts_page;
 mod status_bar;
 mod tab_strip;
 mod tag_dialog;
+mod text_search;
 mod theme;
 mod tips;
 mod time;
@@ -94,6 +100,10 @@ pub fn run(
             logs::error(format_args!("Cannot load fonts: {error:#}"));
         }
         cx.set_global(layout::SharedLayout::new(settings.layout.clone(), settings.appearance));
+        cx.set_global(shortcuts::ChosenShortcuts {
+            disabled: settings.disabled_shortcuts.clone(),
+            keys: settings.shortcuts.clone(),
+        });
         if let Some(early) = early {
             cx.set_global(early);
         }
@@ -125,6 +135,7 @@ pub fn run(
         cx.open_window(options, move |window, cx| {
             window.set_window_title("MxGitViewer");
             drops::install(window, cx);
+            scale::install(window, settings.appearance.scale);
             let workspace: Entity<Workspace> = cx.new(|cx| Workspace::new(settings, requested, window, cx));
             if let Some(folders) = folders {
                 workspace.update(cx, |_, cx| Workspace::follow(folders, window, cx));

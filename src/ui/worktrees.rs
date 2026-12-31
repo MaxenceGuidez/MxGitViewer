@@ -77,7 +77,7 @@ pub fn worktree_menu(
     let (shown, asked): (Worktree, Worktree) = (worktree.clone(), worktree.clone());
     let menu: PopupMenu = menu
         .item(PopupMenuItem::new(tr("Open")).on_choose(move |_, _, cx| open(&opened, &shown, cx)).unless(not_open))
-        .item(PopupMenuItem::new(tr("Remove")).on_choose(move |_, window, cx| ask_remove(&removed, &asked, window, cx)).unless(kept))
+        .item(PopupMenuItem::destructive(tr("Remove")).on_choose(move |_, window, cx| ask_remove(&removed, &asked, window, cx)).unless(kept))
         .separator();
     path_menus(menu, model, vec![worktree.path.to_string_lossy().into_owned()], window, cx)
 }

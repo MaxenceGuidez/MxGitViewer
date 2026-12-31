@@ -3,6 +3,7 @@
 
 use super::layout::is_simple;
 use super::motion::Slide;
+use super::shortcuts::Shortcut;
 use super::theme::*;
 use super::widgets::{button, field, field_toggle, icon_button, hinted, search_field, toolbar};
 use gpui::{
@@ -40,6 +41,31 @@ impl Criteria {
             matcher.next();
         }
     }
+}
+
+/// Buttons at the end of the field, for how its words are looked for.
+pub fn criteria_toggles(criteria: &Criteria, is_simple: bool, change: impl Fn(fn(&mut Criteria), &mut App) + Clone + 'static) -> Div {
+    type Change = fn(&mut Criteria);
+    let toggles: [(&'static str, &str, &'static str, bool, Change); 3] = [
+        ("search-case", "case-sensitive", tr("Match case"), criteria.has_case, |criteria| criteria.has_case = !criteria.has_case),
+        ("search-words", "whole-word", tr("Whole words"), criteria.is_whole_word, |criteria| {
+            criteria.is_whole_word = !criteria.is_whole_word;
+        }),
+        ("search-regex", "regex", tr("Regular expression"), criteria.is_pattern, |criteria| {
+            criteria.is_pattern = !criteria.is_pattern;
+        }),
+    ];
+    // an option that is on stays there to be turned off
+    let shown = toggles.into_iter().filter(|(.., is_on, _)| *is_on || !is_simple);
+    div()
+        .flex()
+        .gap(px(2.))
+        // as far from the side as from the top and bottom of the field
+        .mr(px(-10.))
+        .children(shown.map(|(id, glyph, name, is_on, toggle)| {
+            let change = change.clone();
+            field_toggle(id, glyph, name, is_on).on_click(move |_, _, cx| change(toggle, cx))
+        }))
 }
 
 /// How it went, for the counter.
@@ -188,11 +214,14 @@ pub trait Searchable: Sized + 'static {
     /// Keys of the search, for the whole section of the text.
     fn on_search_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let keystroke: &Keystroke = &event.keystroke;
-        match keystroke.key.as_str() {
-            "escape" if self.finder().is_open => self.close_search(window, cx),
-            "f3" if self.finder().bar.is_some() => self.step(keystroke.modifiers.shift, cx),
-            "r" if keystroke.modifiers.secondary(cx) && self.can_replace() => self.open_search(true, window, cx),
-            _ => return,
+        if keystroke.key == "escape" && self.finder().is_open {
+            self.close_search(window, cx);
+        } else if Shortcut::Results.is_pressed(keystroke, cx) && self.finder().bar.is_some() {
+            self.step(keystroke.modifiers.shift, cx);
+        } else if Shortcut::Replace.is_pressed(keystroke, cx) && self.can_replace() {
+            self.open_search(true, window, cx);
+        } else {
+            return;
         }
         cx.stop_propagation();
     }
@@ -292,36 +321,12 @@ impl SearchBar {
         cx.notify();
     }
 
-    fn render_options(&self, cx: &mut Context<Self>) -> Div {
-        let Criteria { has_case, is_whole_word, is_pattern, .. } = self.criteria;
-        let is_simple: bool = is_simple(cx);
-        // an option that is on stays there to be turned off
-        let is_shown = |is_on: bool| is_on || !is_simple;
-        div()
-            .flex()
-            .gap(px(2.))
-            // as far from the side as from the top and bottom of the field
-            .mr(px(-10.))
-            .when(is_shown(has_case), |options| {
-                options.child(field_toggle("search-case", "case-sensitive", tr("Match case"), has_case).on_click(
-                    cx.listener(|this, _, _, cx| this.change(|criteria| criteria.has_case = !criteria.has_case, cx)),
-                ))
-            })
-            .when(is_shown(is_whole_word), |options| {
-                options.child(field_toggle("search-words", "whole-word", tr("Whole words"), is_whole_word).on_click(
-                    cx.listener(|this, _, _, cx| this.change(|criteria| criteria.is_whole_word = !criteria.is_whole_word, cx)),
-                ))
-            })
-            .when(is_shown(is_pattern), |options| {
-                options.child(field_toggle("search-regex", "regex", tr("Regular expression"), is_pattern).on_click(
-                    cx.listener(|this, _, _, cx| this.change(|criteria| criteria.is_pattern = !criteria.is_pattern, cx)),
-                ))
-            })
-    }
-
     fn render_search(&self, cx: &mut Context<Self>) -> Div {
         let Found { current, count, is_invalid } = self.found;
         let has_words: bool = !self.criteria.words.is_empty();
+        let view: Entity<Self> = cx.entity();
+        let toggles: Div =
+            criteria_toggles(&self.criteria, is_simple(cx), move |change, cx| view.update(cx, |bar, cx| bar.change(change, cx)));
         let label: String = match current {
             _ if !has_words => String::new(),
             _ if is_invalid => tr("Not a valid expression").into(),
@@ -339,7 +344,7 @@ impl SearchBar {
                     },
                 )))
             })
-            .child(self.field_box().child(search_field(&self.words).suffix(self.render_options(cx))))
+            .child(self.field_box().child(search_field(&self.words).suffix(toggles)))
             .child(
                 icon_button("previous-match", "arrow-up", tr("Previous match (Shift+F3)"), current.is_some())
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(SearchEvent::Step { is_back: true }))),

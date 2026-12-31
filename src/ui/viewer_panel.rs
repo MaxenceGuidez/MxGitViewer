@@ -6,6 +6,7 @@ use super::files_panel::{MAX_OPENED, moved};
 use super::init_dialog::InitDialog;
 use super::layout::is_simple;
 use super::model::{Document, RepoModel};
+use super::shortcuts::Shortcut;
 use super::tab_strip::{Behavior, TabStrip, move_item};
 use super::theme::*;
 use super::widgets::{MenuEntry as _, button, close_button, dragged_label, icon, toolbar};
@@ -184,6 +185,11 @@ impl ViewerPanel {
     /// Looks for some words in the file on screen. Returns whether it can.
     pub fn search(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         self.tabs.get(self.active).is_some_and(|tab| tab.update(cx, |tab, cx| tab.search(window, cx)))
+    }
+
+    /// What is selected in the text on screen.
+    pub fn selected_words(&self, cx: &App) -> Option<String> {
+        self.tabs.get(self.active)?.read(cx).selected_words(cx)
     }
 
     pub fn close_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -367,14 +373,14 @@ fn render_folder(model: &Entity<RepoModel>, cx: &App) -> gpui::Div {
         )
 }
 
-fn render_empty(is_simple: bool) -> gpui::Div {
-    let shortcut = |label: &'static str, keys: &'static str| {
+fn render_empty(is_simple: bool, cx: &App) -> gpui::Div {
+    let row = |(label, shortcut): (&'static str, Shortcut)| {
         div()
             .flex()
-            .w(px(230.))
+            .w(px(290.))
             .justify_between()
             .child(div().text_color(rgb(TEXT_FAINT)).child(label))
-            .child(div().text_color(rgb(LINK)).child(keys))
+            .child(div().text_color(rgb(LINK)).child(shortcut.shown_keys(cx)[0].clone()))
     };
     let page: gpui::Div = div()
         .flex()
@@ -386,13 +392,16 @@ fn render_empty(is_simple: bool) -> gpui::Div {
         .gap(px(8.))
         .child(div().pb(px(8.)).text_color(rgb(TEXT_DIM)).child(tr("Open a file or pick a change to see its diff")));
     if is_simple { return page; }
-    page
-        .child(shortcut(tr("Files"), "Alt+1"))
-        .child(shortcut(tr("Changes"), "Alt+0"))
-        .child(shortcut(tr("History"), "Alt+9"))
-        .child(shortcut(tr("Find files"), "Ctrl+P"))
-        .child(shortcut(tr("Search the history"), "Ctrl+F"))
-        .child(shortcut(tr("Simple interface"), "Ctrl+Shift+M"))
+    let shortcuts: [(&str, Shortcut); 7] = [
+        (tr("Files"), Shortcut::Files),
+        (tr("Changes"), Shortcut::Changes),
+        (tr("History"), Shortcut::History),
+        (tr("Find files"), Shortcut::FindFiles),
+        (tr("Search in every file"), Shortcut::FindText),
+        (tr("Search the history"), Shortcut::Search),
+        (tr("Simple interface"), Shortcut::SwitchInterface),
+    ];
+    page.children(shortcuts.into_iter().filter(|(_, shortcut)| shortcut.is_on(cx)).map(row))
 }
 
 impl Render for ViewerPanel {
@@ -416,7 +425,7 @@ impl Render for ViewerPanel {
             }));
         let Some(active) = self.tabs.get(self.active).cloned() else {
             return view.child(match self.model.read(cx).is_repository() {
-                true => render_empty(is_simple(cx)),
+                true => render_empty(is_simple(cx), cx),
                 false => render_folder(&self.model, cx),
             });
         };

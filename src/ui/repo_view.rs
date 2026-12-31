@@ -11,7 +11,9 @@ use super::motion::Slide;
 use super::operation;
 use super::push_dialog::ask_push;
 use super::remotes_dialog::RemotesDialog;
+use super::shortcuts::Shortcut;
 use super::status_bar::StatusBar;
+use super::text_search::TextSearch;
 use super::theme::*;
 use super::tips::tip;
 use super::viewer_panel::ViewerPanel;
@@ -46,6 +48,8 @@ pub struct RepoView {
     files: Entity<FilesPanel>,
     viewer: Entity<ViewerPanel>,
     status: Entity<StatusBar>,
+    /// Kept once closed, with its words.
+    text_search: Option<Entity<TextSearch>>,
     /// Mouse over each panel, in the order of `Panel::ALL`.
     presences: [Presence; Panel::ALL.len()],
     resize: Option<Resize>,
@@ -73,6 +77,7 @@ impl RepoView {
                 ModelEvent::OpenAt(document, line) => {
                     this.viewer.update(cx, |viewer, cx| viewer.open_at(document.clone(), *line, window, cx));
                 }
+                ModelEvent::TextSearch => this.search_text(window, cx),
                 ModelEvent::Blame(path) => {
                     this.viewer.update(cx, |viewer, cx| viewer.open_blame(path.clone(), window, cx));
                 }
@@ -106,6 +111,7 @@ impl RepoView {
             branches: cx.new(|cx| BranchesPanel::new(model.clone(), window, cx)),
             details: cx.new(|cx| DetailsPanel::new(model.clone(), cx)),
             commit: cx.new(|cx| CommitPanel::new(model.clone(), window, cx)),
+            text_search: None,
             status: cx.new(|cx| StatusBar::new(model.clone(), viewer.clone(), cx)),
             files,
             viewer,
@@ -223,26 +229,32 @@ impl RepoView {
         self.files.update(cx, |_, cx| cx.notify());
     }
 
+    fn search_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let model: Entity<RepoModel> = self.model.clone();
+        let search: Entity<TextSearch> =
+            self.text_search.get_or_insert_with(|| cx.new(|cx| TextSearch::new(model, window, cx))).clone();
+        let words: Option<String> = self.viewer.read(cx).selected_words(cx);
+        TextSearch::open(&search, words, window, cx);
+    }
+
     fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let keystroke: &gpui::Keystroke = &event.keystroke;
-        let is_alt: bool = keystroke.modifiers.alt && !keystroke.modifiers.control;
-        let is_secondary: bool = keystroke.modifiers.secondary(cx);
         let is_repository: bool = self.model.read(cx).is_repository();
-        match keystroke.key.as_str() {
-            "f" if is_secondary => {
+        match Shortcut::ALL.into_iter().find(|shortcut| shortcut.is_pressed(keystroke, cx)) {
+            Some(Shortcut::Search) => {
                 let is_in_history: bool = self.log.read(cx).has_focus(window, cx);
                 let is_searched: bool = !is_in_history && self.viewer.update(cx, |viewer, cx| viewer.search(window, cx));
                 if is_searched || !is_repository { return cx.stop_propagation(); }
                 update_layout(cx, |layout| layout.set_open(Panel::History, true));
                 self.log.update(cx, |log, cx| log.focus_search(window, cx));
             }
-            "p" if is_secondary => find_files(&self.model, window, cx),
-            "w" if is_secondary => self.viewer.update(cx, |viewer, cx| viewer.close_active(window, cx)),
-            // digits need shift on an AZERTY keyboard
-            "1" | "&" if is_alt => self.toggle(Panel::Files, cx),
-            "0" | "à" if is_alt => self.toggle(Panel::Changes, cx),
-            "9" | "ç" if is_alt => self.toggle(Panel::History, cx),
-            "f5" => self.model.update(cx, |model, cx| model.refresh(cx)),
+            Some(Shortcut::FindText) if !is_simple(cx) => self.search_text(window, cx),
+            Some(Shortcut::FindFiles) => find_files(&self.model, window, cx),
+            Some(Shortcut::Close) => self.viewer.update(cx, |viewer, cx| viewer.close_active(window, cx)),
+            Some(Shortcut::Files) => self.toggle(Panel::Files, cx),
+            Some(Shortcut::Changes) => self.toggle(Panel::Changes, cx),
+            Some(Shortcut::History) => self.toggle(Panel::History, cx),
+            Some(Shortcut::Refresh) => self.model.update(cx, |model, cx| model.refresh(cx)),
             _ => return,
         }
         cx.stop_propagation();
