@@ -68,6 +68,11 @@ impl Host {
         }
     }
 
+    /// Who answers at an address, even before the end of it is typed.
+    pub fn of(address: &str) -> Option<Self> {
+        Self::at(&Address::read(address.trim())?.domain.to_ascii_lowercase())
+    }
+
     /// Finds who answers at a domain in lowercase. The ones that companies install keep the name of the application.
     fn at(domain: &str) -> Option<Self> {
         const SITES: [(&str, Host); 7] = [
@@ -290,6 +295,16 @@ mod tests {
             ("git@forgejo.example.com:owner/shop.git", Host::Forgejo, "https://forgejo.example.com/owner/shop"),
         ] {
             assert_eq!(page(address), Some((host, expected.to_owned())), "{address}");
+        }
+    }
+
+    #[test]
+    fn hosts_are_recognized_while_their_address_is_typed() {
+        assert_eq!(Host::of(" https://GitHub.com/"), Some(Host::GitHub));
+        assert_eq!(Host::of("git@gitlab.com:"), Some(Host::GitLab));
+        assert_eq!(Host::of("https://dev.azure.com/shop"), Some(Host::AzureDevOps));
+        for address in ["", "https://", "https://git", "https://example.com/", "C:/github/shop", "github"] {
+            assert_eq!(Host::of(address), None, "{address}");
         }
     }
 

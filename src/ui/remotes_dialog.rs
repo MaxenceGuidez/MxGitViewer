@@ -1,6 +1,6 @@
 //! Servers of the repository: lists them, adds, changes and removes them.
 
-use super::host_logos::logo;
+use super::host_logos::{address_field, logo};
 use super::model::RepoModel;
 use super::prompt::{self, Prompt};
 use super::theme::*;
@@ -11,7 +11,7 @@ use gpui::{
     prelude::FluentBuilder as _, px,
 };
 use gpui_component::button::ButtonVariants as _;
-use gpui_component::input::{InputEvent, InputState};
+use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::{Disableable as _, WindowExt as _};
 use mx_git_viewer::git::hosts::{Host, HostedRepository};
 use mx_git_viewer::git::remotes::{self, ORIGIN, Remote};
@@ -228,21 +228,22 @@ impl RemotesDialog {
     fn render_form(&self, form: &Form, can_cancel: bool, cx: &mut Context<Self>) -> Div {
         let (name, address): (String, String) = self.values(cx);
         let can_submit: bool = !name.is_empty() && !address.is_empty() && self.model.read(cx).busy.is_none();
-        let row = |label: &'static str, input: &Entity<InputState>| {
+        let row = |label: &'static str, input: Input| {
             div()
                 .flex()
                 .items_center()
                 .child(div().flex_none().w(px(LABEL_WIDTH)).text_color(rgb(TEXT_DIM)).child(label))
-                .child(div().flex_1().min_w_0().child(field(input)))
+                .child(div().flex_1().min_w_0().child(input))
         };
         div()
             .flex()
             .flex_col()
             .gap(px(10.))
             .p(px(10.))
-            .child(row(tr("Name"), &self.name))
-            .child(row(tr("Address"), &self.address))
-            .when(*form == Form::New, |rows| rows.child(render_hosts()))
+            .child(row(tr("Name"), field(&self.name)))
+            .child(row(tr("Address"), address_field(&self.address, cx)))
+            // who has an address does not need to create one
+            .when(*form == Form::New && Host::of(&address).is_none(), |rows| rows.child(render_hosts()))
             .children(self.error.clone().map(|error| div().pl(px(LABEL_WIDTH)).text_color(rgb(RED)).child(error)))
             .child(
                 div()

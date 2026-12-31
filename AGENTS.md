@@ -145,7 +145,7 @@ Speed is the main feature: judge every change by its cost at startup, on refresh
 - A tag is blue when a server has it and grey otherwise, everywhere, with `tag_color`. Git does not remember it: whatever
   pushes or deletes one tells `RepoModel::sent_tags`
 - A branch made from `origin/main` never goes to it by itself: `push::destinations` puts the one with its own name first
-- An address can hold a password: display it through `remotes::shown`
+- An address can hold a password: display it through `remotes::shown`. Ask for one with `host_logos::address_field`
 - Text to read or to copy is drawn with `widgets::selectable`. What holds it needs a focus of its own, or the shortcut to
   copy goes to the panel that had it before
 - Icons that `gpui-component` does not have are in `assets/icons`, listed in `assets.rs`

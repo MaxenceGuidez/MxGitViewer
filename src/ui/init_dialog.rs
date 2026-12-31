@@ -1,3 +1,4 @@
+use super::host_logos::address_field;
 use super::layout::update_layout;
 use super::model::RepoModel;
 use super::theme::*;
@@ -149,7 +150,7 @@ impl Render for InitDialog {
                     .child(tr("Git will keep every version of the files of this folder. Nothing leaves this computer until you push.")),
             )
             .child(row(tr("Branch"), field(&self.branch).into_any_element()))
-            .child(row(tr("Remote"), field(&self.remote).into_any_element()))
+            .child(row(tr("Remote"), address_field(&self.remote, cx).into_any_element()))
             .children(ignored)
             .child(
                 option("commit-files", self.is_committing, tr("Commit every file right away").into(), None).on_click(cx.listener(

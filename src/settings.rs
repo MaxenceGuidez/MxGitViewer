@@ -147,6 +147,13 @@ pub struct Appearance {
     pub copy_names: CopyNames,
 }
 
+impl Appearance {
+    /// Everything as at first, but what users read the settings with, and how much they see of the application.
+    pub fn reset(self) -> Self {
+        Self { language: self.language, interface: self.interface, ..Self::default() }
+    }
+}
+
 /// What is added to the name of a copy when the one of the original is taken.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CopyNames {
@@ -258,6 +265,19 @@ fn read_interface<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Interfac
     })
 }
 
+/// Part of the list of branches.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum BranchSection {
+    Local,
+    Remote,
+    Stashes,
+    Tags,
+}
+
+impl BranchSection {
+    pub const ALL: [Self; 4] = [Self::Local, Self::Remote, Self::Stashes, Self::Tags];
+}
+
 /// Arrangement of the panels.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -281,6 +301,8 @@ pub struct Layout {
     /// Part of the height of the details given to the message of a commit.
     pub information_share: f32,
     pub has_branches: bool,
+    /// Every one of them, from the top.
+    pub branch_sections: Vec<BranchSection>,
     pub has_hidden_files: bool,
     /// Same choice for the simple interface.
     pub has_hidden_files_when_simple: bool,
@@ -310,6 +332,7 @@ impl Default for Layout {
             message_height_share: 0.36,
             information_share: 0.38,
             has_branches: true,
+            branch_sections: BranchSection::ALL.into(),
             has_hidden_files: true,
             has_hidden_files_when_simple: false,
             is_files_flat: false,
@@ -366,6 +389,14 @@ impl Layout {
         self.set_open(moved, is_open);
     }
 
+    /// Gives a section the place of another one, which makes room for it.
+    pub fn move_section(&mut self, moved: BranchSection, target: BranchSection) {
+        let position = |section: BranchSection| self.branch_sections.iter().position(|other| *other == section);
+        let (Some(from), Some(to)) = (position(moved), position(target)) else { return };
+        self.branch_sections.remove(from);
+        self.branch_sections.insert(to, moved);
+    }
+
     /// What the simple interface shows of it: panels keep their place and size, and lose most of their options.
     pub fn simplified(&self) -> Self {
         Self {
@@ -388,6 +419,13 @@ impl Layout {
             }
         }
         self.placement = placement;
+        let mut sections: Vec<BranchSection> = Vec::with_capacity(BranchSection::ALL.len());
+        for section in self.branch_sections.drain(..).chain(BranchSection::ALL) {
+            if !sections.contains(&section) {
+                sections.push(section);
+            }
+        }
+        self.branch_sections = sections;
         for panel in std::mem::take(&mut self.shown) {
             self.set_open(panel, true);
         }
@@ -567,6 +605,34 @@ mod tests {
         layout.move_panel(Panel::History, Zone::LeftTop, Some(Panel::Changes));
         assert_eq!(layout.panels_in(Zone::LeftTop).collect::<Vec<Panel>>(), [Panel::Files, Panel::History, Panel::Changes]);
         assert_eq!(layout.shown, [Panel::History]);
+    }
+
+    #[test]
+    fn sections_of_the_branches_go_where_they_are_dropped() -> Result<()> {
+        use BranchSection::{Local, Remote, Stashes, Tags};
+        let mut layout: Layout = Layout::default();
+        layout.move_section(Tags, Local);
+        assert_eq!(layout.branch_sections, [Tags, Local, Remote, Stashes]);
+        layout.move_section(Tags, Remote);
+        assert_eq!(layout.branch_sections, [Local, Remote, Tags, Stashes]);
+        layout.move_section(Remote, Remote);
+        assert_eq!(layout.branch_sections, [Local, Remote, Tags, Stashes]);
+        let json: &str = r#"{"branch_sections":["Tags","Local","Tags"]}"#;
+        assert_eq!(serde_json::from_str::<Layout>(json)?.restored().branch_sections, [Tags, Local, Remote, Stashes]);
+        Ok(())
+    }
+
+    #[test]
+    fn a_reset_keeps_the_language_and_the_interface() {
+        let chosen: Appearance = Appearance {
+            language: Language::French,
+            interface: Interface::Expert,
+            copy_names: CopyNames::Dash,
+            ..Appearance::default()
+        };
+        let expected: Appearance =
+            Appearance { language: Language::French, interface: Interface::Expert, ..Appearance::default() };
+        assert_eq!(chosen.reset(), expected);
     }
 
     #[test]

@@ -55,6 +55,8 @@ The button beside the search of the branches lists the remotes of the repository
 New branches and tags go to `origin`, or to the one that `remote.pushDefault` names. With several remotes, the window of
 the push and the menus of tags also push to the others.
 
+In the list of branches, drag the title of a section over another one to change their order.
+
 The remotes of the repository on screen are fetched when it is opened or shown again, when the window comes back to the
 front, then regularly: less often while another window is in use, and never while this one is minimized. A remote that does
 not answer is asked less and less often. This never asks for a password: the **Fetch** button does, and so does **Pull**.

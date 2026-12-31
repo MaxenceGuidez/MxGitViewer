@@ -1,3 +1,4 @@
+use super::host_logos::address_field;
 use super::theme::*;
 use super::widgets::{button, field, icon_button};
 use anyhow::Result;
@@ -181,7 +182,7 @@ impl Render for CloneDialog {
                     .flex()
                     .items_center()
                     .child(label("URL"))
-                    .child(div().flex_1().min_w_0().child(field(&self.url).disabled(is_running))),
+                    .child(div().flex_1().min_w_0().child(address_field(&self.url, cx).disabled(is_running))),
             )
             .child(
                 div()

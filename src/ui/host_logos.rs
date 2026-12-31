@@ -1,8 +1,10 @@
 //! Logos of the sites that host repositories, in their own colors.
 
 use super::layers::{Drawing, Layers, brand, drawing};
-use super::theme::TEXT;
-use gpui::Pixels;
+use super::theme::{TEXT, TEXT_DIM, rgb};
+use super::widgets::{field, icon};
+use gpui::{AnyElement, App, Entity, IntoElement as _, Pixels, px};
+use gpui_component::input::{Input, InputState};
 use mx_git_viewer::git::hosts::{Host, RequestWord};
 use mx_git_viewer::language::tr;
 
@@ -27,6 +29,15 @@ pub fn new_request_name(host: Host) -> &'static str {
         RequestWord::Pull => tr("New pull request"),
         RequestWord::Merge => tr("New merge request"),
     }
+}
+
+/// Field for the address of a repository, with the logo of its host as soon as it is known.
+pub fn address_field(address: &Entity<InputState>, cx: &App) -> Input {
+    let shown: AnyElement = match Host::of(&address.read(cx).value()) {
+        Some(host) => logo(host, px(14.)).into_any_element(),
+        None => icon("server", px(14.), rgb(TEXT_DIM)).into_any_element(),
+    };
+    field(address).prefix(shown)
 }
 
 pub fn logo(host: Host, size: impl Into<Pixels>) -> Layers {

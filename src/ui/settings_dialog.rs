@@ -285,15 +285,12 @@ impl SettingsDialog {
             .gap(px(26.))
             .child(section(
                 tr("Default settings"),
-                tr("Appearance, place and size of the panels go back to what they were at first. Repositories stay open."),
+                tr("Appearance, place and size of the panels go back to what they were at first. Your language, your interface and your repositories stay."),
                 button("reset", tr("Reset to defaults")).outline().on_click(|_, window, cx| {
                     let prompt: Prompt = Prompt::new(tr("Reset to defaults?"), tr("Reset"))
-                        .message(tr("Appearance, place and size of the panels go back to what they were at first."));
+                        .message(tr("Appearance, place and size of the panels go back to what they were at first. Your language and your interface stay."));
                     prompt::open(prompt, window, cx, |_, _, cx| {
-                        update_appearance(cx, |appearance| {
-                            // they could not read the settings anymore
-                            *appearance = Appearance { language: appearance.language, ..Appearance::default() };
-                        });
+                        update_appearance(cx, |appearance| *appearance = appearance.reset());
                         update_layout(cx, |layout| *layout = Layout::default());
                     });
                 }),

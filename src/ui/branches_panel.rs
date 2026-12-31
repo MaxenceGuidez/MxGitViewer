@@ -1,17 +1,17 @@
 use super::branch_actions::BranchAction;
 use super::host_logos::{logo, new_request_name};
-use super::layout::{is_expert, is_simple};
-use super::model::{CHECKING_OUT, ForcePush, RepoModel};
+use super::layout::{SharedLayout, is_expert, is_simple, layout, update_layout};
+use super::model::{CHECKING_OUT, ForcePush, RepoModel, Stash};
 use super::motion::Unfold;
 use super::prompt::{self, Prompt};
 use super::push_dialog::ask_push;
 use super::remotes_dialog::RemotesDialog;
 use super::rewriting::{ask_force_push, expert_entry};
 use super::theme::*;
-use super::widgets::{MenuEntry as _, clicks, copy, icon, hinted, search_field, toolbar};
+use super::widgets::{MenuEntry as _, clicks, copy, dragged_label, icon, hinted, search_field, toolbar};
 use gpui::{
-    AnyElement, App, AppContext as _, ClickEvent, Context, Entity, InteractiveElement as _, IntoElement, MouseButton,
-    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
+    AnyElement, App, AppContext as _, ClickEvent, Context, Div, Entity, InteractiveElement as _, IntoElement, MouseButton,
+    ParentElement as _, Render, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Subscription,
     UniformListScrollHandle, Window, div, prelude::FluentBuilder as _, px, uniform_list,
 };
 use gpui_component::input::{InputEvent, InputState};
@@ -26,11 +26,14 @@ use mx_git_viewer::language::{later, tr};
 use mx_git_viewer::text;
 use rustc_hash::FxHashSet;
 use mx_git_viewer::logs;
+use mx_git_viewer::settings::BranchSection;
+use std::cmp::Ordering;
 use std::ops::Range;
 use std::rc::Rc;
 
 const TAGS: &str = later("Tags");
 const REMOTE_SECTION: &str = later("Remote");
+const STASHES: &str = later("Stashes");
 const NOTHING_SELECTED: &str = later("Select a branch, a tag or a stash");
 
 #[derive(Clone, Debug, PartialEq)]
@@ -59,10 +62,29 @@ enum Glyph {
 /// Name, target, and optional icon.
 type Entry<'a> = (&'a str, Target, Option<Glyph>);
 
+/// Section being moved, by its position.
+#[derive(Clone, Copy)]
+struct DraggedSection {
+    section: BranchSection,
+    index: usize,
+}
+
+/// Also what the panel remembers it by.
+fn title_of(section: BranchSection) -> &'static str {
+    match section {
+        BranchSection::Local => later("Local"),
+        BranchSection::Remote => REMOTE_SECTION,
+        BranchSection::Stashes => STASHES,
+        BranchSection::Tags => TAGS,
+    }
+}
+
 pub struct BranchesPanel {
     model: Entity<RepoModel>,
     search: Entity<InputState>,
     collapsed: FxHashSet<String>,
+    /// In their order on screen.
+    sections: Vec<BranchSection>,
     selected: Option<Target>,
     rows: Vec<Row>,
     unfold: Unfold,
@@ -75,6 +97,10 @@ impl BranchesPanel {
         let search: Entity<InputState> = cx.new(|cx| hinted(later("Branch or tag"), window, cx));
         let subscriptions: Vec<Subscription> = vec![
             cx.observe(&model, |this, _, cx| this.rebuild(cx)),
+            cx.observe_global::<SharedLayout>(|this, cx| {
+                if layout(cx).branch_sections == this.sections { return; }
+                this.rebuild(cx);
+            }),
             cx.subscribe(&search, |this, _, event, cx| {
                 if matches!(event, InputEvent::Change) {
                     this.rebuild(cx);
@@ -85,6 +111,7 @@ impl BranchesPanel {
             model,
             search,
             collapsed: FxHashSet::from_iter([TAGS.to_owned()]),
+            sections: Vec::new(),
             selected: None,
             rows: Vec::new(),
             unfold: Unfold::default(),
@@ -96,12 +123,23 @@ impl BranchesPanel {
     }
 
     fn rebuild(&mut self, cx: &mut Context<Self>) {
+        self.sections = layout(cx).branch_sections.clone();
         let query: String = self.search.read(cx).value().trim().to_lowercase();
         let model: &RepoModel = self.model.read(cx);
         let snapshot: &Snapshot = &model.snapshot;
         let mut rows: Vec<Row> =
             vec![Row { depth: 0, label: later("HEAD (current branch)").into(), target: Target::Head, glyph: None }];
-        for (title, kind) in [(later("Local"), RefKind::Local), (REMOTE_SECTION, RefKind::Remote), (TAGS, RefKind::Tag)] {
+        for &section in &self.sections {
+            let title: &'static str = title_of(section);
+            let kind: RefKind = match section {
+                BranchSection::Local => RefKind::Local,
+                BranchSection::Remote => RefKind::Remote,
+                BranchSection::Tags => RefKind::Tag,
+                BranchSection::Stashes => {
+                    self.push_stashes(&mut rows, &model.stashes, &query);
+                    continue;
+                }
+            };
             let references: Vec<Entry<'_>> = snapshot
                 .refs
                 .of_kind(kind)
@@ -126,17 +164,6 @@ impl BranchesPanel {
                 self.push_references(&mut rows, &references, "", title, 1, &query);
             }
         }
-        if !model.stashes.is_empty() && query.is_empty() {
-            let is_open: bool = self.push_group(&mut rows, 0, later("Stashes"), "Stashes".into(), None, &query);
-            if is_open {
-                rows.extend(model.stashes.iter().map(|stash| Row {
-                    depth: 1,
-                    label: stash.message.clone().into(),
-                    target: Target::Stash { reference: stash.reference.clone(), message: stash.message.clone() },
-                    glyph: Some(Glyph::Icon("archive", TEXT_DIM)),
-                }));
-            }
-        }
         for row in &mut rows {
             let Target::Group(key) = &row.target else { continue };
             let Some((REMOTE_SECTION, remote)) = key.split_once('/') else { continue };
@@ -146,6 +173,35 @@ impl BranchesPanel {
         }
         self.rows = rows;
         cx.notify();
+    }
+
+    fn push_stashes(&self, rows: &mut Vec<Row>, stashes: &[Stash], query: &str) {
+        if stashes.is_empty() || !query.is_empty() { return; }
+        if !self.push_group(rows, 0, STASHES, STASHES.to_owned(), None, query) { return; }
+        rows.extend(stashes.iter().map(|stash| Row {
+            depth: 1,
+            label: stash.message.clone().into(),
+            target: Target::Stash { reference: stash.reference.clone(), message: stash.message.clone() },
+            glyph: Some(Glyph::Icon("archive", TEXT_DIM)),
+        }));
+    }
+
+    /// Lets the title of a section be dragged over the one of another.
+    fn sortable(&self, row: Stateful<Div>, target: &Target) -> Stateful<Div> {
+        let Target::Group(key) = target else { return row };
+        let Some(index) = self.sections.iter().position(|section| title_of(*section) == key) else { return row };
+        let section: BranchSection = self.sections[index];
+        row.on_drag(DraggedSection { section, index }, move |_, _, _, cx| cx.new(|_| dragged_label(tr(title_of(section)))))
+            // the line tells on which side the section lands
+            .drag_over::<DraggedSection>(move |style, moved, _, _| match moved.index.cmp(&index) {
+                Ordering::Less => style.border_b_2().border_color(rgb(ACCENT_HOVER)),
+                Ordering::Equal => style,
+                Ordering::Greater => style.border_t_2().border_color(rgb(ACCENT_HOVER)),
+            })
+            .on_drop(move |moved: &DraggedSection, _, cx| {
+                logs::action(format_args!("Drop the section {:?} on {section:?}", moved.section));
+                update_layout(cx, |layout| layout.move_section(moved.section, section));
+            })
     }
 
     fn push_group(
@@ -241,8 +297,7 @@ impl BranchesPanel {
                 };
                 let target: Target = row.target.clone();
                 let context: Target = row.target.clone();
-                div()
-                    .id(index)
+                self.sortable(div().id(index), &row.target)
                     .flex()
                     .items_center()
                     .h(TREE_ROW_HEIGHT)
