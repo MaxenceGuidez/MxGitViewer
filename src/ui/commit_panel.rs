@@ -6,6 +6,7 @@ use super::layout::{self, Divider, DraggedDivider, GAP, Resize, SharedLayout, ap
 use super::model::{Document, ModelEvent, RepoModel, native_path};
 use super::motion::{Asker, Cue, Motion, STASH, Slide, Unfold, beating, tucked};
 use super::operation::{self, HAS_CONFLICTS};
+use super::patching;
 use super::prompt::{self, Prompt};
 use super::push_dialog::ask_push;
 use super::git_dialog::{GitDialog, is_git_missing};
@@ -753,6 +754,10 @@ impl CommitPanel {
             icon_button("new-changelist", "list-plus", tr("New changelist"), true)
                 .on_click(cx.listener(|this, _, window, cx| this.new_changelist(Vec::new(), window, cx))),
         )
+        .child(
+            icon_button("apply-patch", "file-input", tr("Apply patch"), true)
+                .on_click(cx.listener(|this, _, window, cx| patching::pick(&this.model, window, cx))),
+        )
         .child(separator())
         .child(toggle_button("group-changes", "folder-tree", tr("Group by directory"), !self.was_flat).on_click(
             |_, _, cx| update_layout(cx, |layout| layout.is_changes_flat = !layout.is_changes_flat),
@@ -818,8 +823,11 @@ impl CommitPanel {
     fn render_operation(&self, operation: Operation, cx: &mut Context<Self>) -> impl IntoElement {
         let name: &str = operation.name();
         let has_conflicts: bool = operation::has_conflicts(&self.model.read(cx).status);
+        let is_editing: bool = self.model.read(cx).status.is_editing;
         let text: String = if has_conflicts {
             text!("{name} conflicts", name)
+        } else if is_editing {
+            tr("Your changes will go in this commit").to_owned()
         } else {
             text!("{name} in progress", name)
         };
@@ -843,7 +851,7 @@ impl CommitPanel {
                 true => beating("conflicts", icon("triangle-alert", px(15.), rgb(YELLOW))),
                 false => icon("triangle-alert", px(15.), rgb(YELLOW)).into_any_element(),
             })
-            .child(div().flex_1().min_w_0().truncate().child(text))
+            .child(div().flex_1().min_w_0().when(!is_editing, |line| line.truncate()).child(text))
             .child(main)
             .child(button("abort", tr("Abort")).outline().on_click(
                 cx.listener(move |this, _, window, cx| operation::ask_abort(&this.model, operation, window, cx)),
@@ -1098,6 +1106,11 @@ fn changes_actions(
     cx: &mut Context<PopupMenu>,
 ) -> PopupMenu {
     if changes.is_empty() { return menu; }
+    // saved as a whole
+    let name: Option<String> = current.and_then(|id| {
+        let lists: &[Changelist] = &panel.read(cx).model.read(cx).changelists.lists;
+        lists.iter().find(|list| list.id == id).map(|list| list.name.clone())
+    });
     let paths: Vec<String> = changes.iter().map(|change| change.path.clone()).collect();
     let has_tracked: bool = tracked(&changes).next().is_some();
     let lists: Vec<Changelist> = panel
@@ -1110,6 +1123,9 @@ fn changes_actions(
         .filter(|list| current != Some(list.id.as_str()))
         .cloned()
         .collect();
+    let saving: Entity<RepoModel> = panel.read(cx).model.clone();
+    let saved: Vec<FileChange> = changes.clone();
+    let has_conflicts: bool = changes.iter().any(|change| change.kind == ChangeKind::Conflicted);
     let rolling_back: Entity<CommitPanel> = panel.clone();
     let panel: Entity<CommitPanel> = panel.clone();
     let menu: PopupMenu = menu.when(has_tracked, |menu| {
@@ -1118,6 +1134,11 @@ fn changes_actions(
         }))
     });
     if is_simple(cx) { return menu; }
+    let menu: PopupMenu = menu.item(
+        PopupMenuItem::new(tr("Save as patch"))
+            .on_choose(move |_, window, cx| patching::save_changes(&saving, &saved, name.as_deref(), window, cx))
+            .unless(has_conflicts.then_some(tr(HAS_CONFLICTS))),
+    );
     menu.submenu(tr("Move to another changelist…"), window, cx, move |menu, _, _| {
         let menu: PopupMenu = lists.iter().fold(menu, |menu, list| {
             let panel: Entity<CommitPanel> = panel.clone();
@@ -1140,10 +1161,12 @@ fn changes_actions(
 
 fn background_menu(menu: PopupMenu, panel: &Entity<CommitPanel>, cx: &App) -> PopupMenu {
     if is_simple(cx) { return everything_entries(menu, &panel.read(cx).model, cx); }
+    let model: Entity<RepoModel> = panel.read(cx).model.clone();
     let panel: Entity<CommitPanel> = panel.clone();
     menu.item(PopupMenuItem::new(tr("New changelist")).on_choose(move |_, window, cx| {
         panel.update(cx, |panel, cx| panel.new_changelist(Vec::new(), window, cx));
     }))
+    .item(PopupMenuItem::new(tr("Apply patch")).on_choose(move |_, window, cx| patching::pick(&model, window, cx)))
 }
 
 fn section_menu(

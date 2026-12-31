@@ -33,6 +33,12 @@ pub enum Problem {
     FileInUse,
     PathTooLong,
     DiskFull,
+    /// Another worktree has the branch, in this folder.
+    OtherWorktree(String),
+    /// A worktree that would lose what is not committed in it.
+    DirtyWorktree,
+    /// A patch made from other versions of the files.
+    Patch,
 }
 
 /// What the user can do about it with one click.
@@ -50,6 +56,7 @@ pub enum Remedy {
     TrustOwner(String),
     ManageRemotes,
     OpenSubmodule(String),
+    OpenWorktree(String),
 }
 
 impl Problem {
@@ -63,6 +70,9 @@ impl Problem {
             () if has(&["detected dubious ownership"]) => Self::Owner(quoted(error)?),
             () if has(&["index.lock': file exists", "another git process seems to be running"]) => Self::Locked,
             () if has(&["exceeds github's file size limit", "gh001", "larger than the maximum allowed"]) => Self::TooLarge,
+            () if has(&["is already used by worktree at", "is already checked out at"]) => Self::OtherWorktree(last_quoted(error)?),
+            () if has(&["contains modified or untracked files, use --force"]) => Self::DirtyWorktree,
+            () if has(&["patch failed", "patch does not apply", "already exists in working directory"]) => Self::Patch,
             () if has(&["protected branch", "gh006", "gh013"]) => Self::Protected,
             () if has(&["not be found on any remote"]) => Self::Submodule(indented(error)?),
             () if has(&["(stale info)"]) => Self::Moved,
@@ -120,6 +130,9 @@ impl Problem {
             Self::FileInUse => "A file is open in another application",
             Self::PathTooLong => "The path of a file is too long for Windows",
             Self::DiskFull => "The disk is full",
+            Self::OtherWorktree(_) => "Another worktree already has this branch",
+            Self::DirtyWorktree => "This worktree has changes that are not committed",
+            Self::Patch => "The patch does not fit your files",
         }
     }
 
@@ -147,6 +160,9 @@ impl Problem {
             Self::FileInUse => "Close it there, then try again.",
             Self::PathTooLong => "Move the repository to a folder with a shorter path.",
             Self::DiskFull => "Make some room, then try again.",
+            Self::OtherWorktree(_) => "A branch can only be in one folder at a time. Open that one, or create another branch.",
+            Self::DirtyWorktree => "Open it, commit them or roll them back, then try again. Nothing was deleted.",
+            Self::Patch => "It was made from another version of them. Nothing changed.",
         }
     }
 
@@ -165,6 +181,7 @@ impl Problem {
             Self::Behind => Remedy::Pull,
             Self::Moved => Remedy::Fetch,
             Self::Submodule(path) => Remedy::OpenSubmodule(path.clone()),
+            Self::OtherWorktree(folder) => Remedy::OpenWorktree(folder.clone()),
             Self::NoUpstream => Remedy::Push,
             Self::Conflicts => Remedy::Resolve,
             Self::LocalChanges(_) | Self::NewFiles(_) | Self::TooLarge => Remedy::ShowChanges,
@@ -178,6 +195,12 @@ impl Problem {
 fn quoted(error: &str) -> Option<String> {
     let (_, rest) = error.split_once('\'')?;
     Some(rest.split_once('\'')?.0.to_owned())
+}
+
+fn last_quoted(error: &str) -> Option<String> {
+    let mut parts = error.trim_end().rsplit('\'');
+    parts.next()?;
+    parts.next().map(str::to_owned)
 }
 
 /// First line of a list that Git indents.
@@ -196,7 +219,7 @@ mod tests {
 
     #[test]
     fn answers_of_git_are_recognized() {
-        let cases: [(&str, Problem); 22] = [
+        let cases: [(&str, Problem); 25] = [
             ("git commit failed\nAuthor identity unknown\n\n*** Please tell me who you are.", Problem::Identity),
             ("Cannot start git. Is it installed and in PATH?: program not found", Problem::GitMissing),
             (
@@ -231,6 +254,9 @@ mod tests {
             ("fatal: refusing to merge unrelated histories", Problem::Unrelated),
             ("There is no tracking information for the current branch.", Problem::NoUpstream),
             ("fatal: Unable to create 'D:/a/.git/index.lock': File exists.", Problem::Locked),
+            ("fatal: 'topic' is already used by worktree at 'D:/a b/shop-topic'", Problem::OtherWorktree("D:/a b/shop-topic".into())),
+            ("fatal: 'D:/a' contains modified or untracked files, use --force to delete it", Problem::DirtyWorktree),
+            ("error: patch failed: a.txt:1\nerror: a.txt: patch does not apply", Problem::Patch),
         ];
         for (error, problem) in cases {
             assert_eq!(Problem::of(error), Some(problem), "{error}");

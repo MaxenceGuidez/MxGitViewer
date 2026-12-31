@@ -34,6 +34,7 @@ mod model;
 mod motion;
 mod operation;
 mod outline;
+mod patching;
 mod prompt;
 mod paged_dialog;
 mod properties_dialog;
@@ -56,6 +57,7 @@ mod viewer_panel;
 mod welcome_dialog;
 mod widgets;
 mod workspace;
+mod worktrees;
 
 use futures::channel::mpsc::UnboundedReceiver;
 use futures::channel::oneshot::Receiver;

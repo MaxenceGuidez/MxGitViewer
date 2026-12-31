@@ -6,6 +6,7 @@ use super::file_icons::file_icon;
 use super::files_panel::MAX_OPENED;
 use super::layout::is_simple;
 use super::model::{Document, ModelEvent, RepoModel, native_path};
+use super::patching;
 use super::prompt::{self, Prompt};
 use super::theme::{FOLDER, rgb};
 use super::widgets::{NOT_ON_DISK, MenuEntry as _, icon, path_menus};
@@ -75,6 +76,13 @@ pub fn file_menu(
     let is_file_shown: bool = matches!(shown, Some(Document::File { .. }));
     let is_in_list: bool = shown.is_none();
     let mut menu: PopupMenu = menu;
+    if patching::is_patch(path) && !is_folder && state.is_repository() && !is_simple(cx) {
+        let file: PathBuf = native_path(&state.workdir, path);
+        let model: Entity<RepoModel> = model.clone();
+        menu = menu
+            .item(PopupMenuItem::new(tr("Apply this patch")).on_choose(move |_, window, cx| patching::open(&model, file.clone(), window, cx)).unless(missing))
+            .separator();
+    }
     if !is_root {
         menu = menu
             .when(is_in_list && !is_folder, |menu| menu.item(open(tr("Open"), file.clone(), NOT_ON_DISK)).separator())

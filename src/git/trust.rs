@@ -62,6 +62,14 @@ pub fn is_trusted(workdir: &Path) -> bool {
     trusted().contains(workdir)
 }
 
+/// Whether the user trusts the repository, or the one that this folder is a worktree of: both have the same settings and hooks.
+pub fn is_trusted_in(workdir: &Path, git_dir: &Path, common_dir: &Path) -> bool {
+    if is_trusted(workdir) { return true; }
+    // anything can be written in the folder itself, not in the repository that is trusted
+    if git_dir.parent() != Some(common_dir.join("worktrees").as_path()) { return false; }
+    common_dir.parent().is_some_and(is_trusted)
+}
+
 /// What Git would start in this repository and in its submodules, that the user did not ask for.
 pub fn threats(repository: &gix::Repository) -> Vec<Threat> {
     let mut found: Vec<Threat> = Vec::new();

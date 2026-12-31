@@ -12,6 +12,8 @@ use std::process::Output;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
     Pick,
+    /// Same one, with a stop after it to change its files.
+    Edit,
     /// Joins the commit before it, with both messages.
     Squash,
     /// Same one, without its message.
@@ -22,6 +24,11 @@ pub enum Action {
 impl Action {
     pub fn joins(self) -> bool {
         matches!(self, Self::Squash | Self::Fixup)
+    }
+
+    /// Whether the commit is still one of its own afterwards.
+    pub fn stays(self) -> bool {
+        matches!(self, Self::Pick | Self::Edit)
     }
 }
 
@@ -81,7 +88,7 @@ impl Plan {
         let mut commits: Vec<(Vec<&str>, bool)> = Vec::new();
         for step in &self.steps {
             match (step.action, commits.last_mut()) {
-                (Action::Pick, _) => commits.push((vec![step.message.trim()], step.is_reworded())),
+                (Action::Pick | Action::Edit, _) => commits.push((vec![step.message.trim()], step.is_reworded())),
                 (Action::Squash, Some((messages, is_changed))) => {
                     messages.push(step.message.trim());
                     *is_changed = true;
@@ -98,6 +105,8 @@ pub enum Outcome {
     Done,
     /// The user has to resolve them, then to continue.
     Conflicts,
+    /// A rebase waits after a commit for the user to change it, then to continue.
+    Stopped,
     /// Changes that were not committed conflict with the new commits. They are in the stashes too.
     Stashed,
 }
@@ -203,7 +212,7 @@ fn current_branch(workdir: &Path) -> String {
 }
 
 /// Runs what moves the current branch, once the place where it is was written down.
-fn with_backup(
+pub(super) fn with_backup(
     workdir: &Path,
     git_dir: &Path,
     is_soft: bool,
@@ -216,7 +225,7 @@ fn with_backup(
     write_backups(git_dir, &backups)?;
     let result: Result<Outcome> = job();
     let after: Option<ObjectId> = match &result {
-        Ok(Outcome::Conflicts) => return result,
+        Ok(Outcome::Conflicts | Outcome::Stopped) => return result,
         _ => head(workdir).ok(),
     };
     match backups.get_mut(&branch) {
@@ -333,12 +342,13 @@ fn write_todo(directory: &Path, plan: &Plan) -> Result<PathBuf> {
     };
     let mut is_started: bool = false;
     for Step { id, action, .. } in &plan.steps {
-        if *action == Action::Pick {
+        if action.stays() {
             finish(&mut todo, is_started)?;
             is_started = true;
         }
         let word: &str = match action {
             Action::Pick => "pick",
+            Action::Edit => "edit",
             Action::Squash | Action::Fixup => "fixup",
             Action::Drop => "drop",
         };
@@ -374,6 +384,7 @@ fn rebase(workdir: &Path, git_dir: &Path, directory: &Path, plan: &Plan) -> Resu
         // git only keeps what it set aside when it conflicts, and its words change with its versions
         return Ok(if last_stash() == stash { Outcome::Done } else { Outcome::Stashed });
     }
+    if output.status.success() { return Ok(Outcome::Stopped); }
     if is_stopped {
         let conflicts: Vec<u8> = command::read(workdir, &["diff", "--name-only", "--diff-filter=U"])?;
         if !conflicts.is_empty() || text.contains("could not apply") { return Ok(Outcome::Conflicts); }
@@ -381,6 +392,18 @@ fn rebase(workdir: &Path, git_dir: &Path, directory: &Path, plan: &Plan) -> Resu
         command::run(workdir, &["rebase", "--abort"])?;
     }
     bail!("git rebase failed, nothing changed\n{}", text.trim())
+}
+
+/// Whether a rebase waits for the user to change the commit it just made.
+pub fn is_editing(git_dir: &Path) -> bool {
+    git_dir.join("rebase-merge/amend").exists()
+}
+
+/// Goes on with a rebase that waits after a commit. What changed since then goes in this commit, along with `added`.
+pub fn proceed_edited(workdir: &Path, added: &[String]) -> Result<()> {
+    command::run(workdir, &["add", "--update"])?;
+    command::run_on_paths(workdir, &["add"], added)?;
+    command::run(workdir, &["rebase", "--continue"]).map(drop)
 }
 
 /// Replaces a branch of a remote with the current one, unless it moved since the user looked at it.

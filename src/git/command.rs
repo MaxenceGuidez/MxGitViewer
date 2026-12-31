@@ -136,7 +136,12 @@ fn start(workdir: &Path, args: &[&str], input: Option<&[u8]>, target: Target<'_>
     Ok(output)
 }
 
-fn check(args: &[&str], output: Output) -> Result<Vec<u8>> {
+/// Runs a command whose exit code is an answer, not only a success or a failure.
+pub(super) fn ask(workdir: &Path, args: &[&str]) -> Result<Output> {
+    execute(workdir, args, None, Target::Repository)
+}
+
+pub(super) fn check(args: &[&str], output: Output) -> Result<Vec<u8>> {
     if output.status.success() { return Ok(output.stdout); }
     let stderr: String = String::from_utf8_lossy(&output.stderr).trim().to_owned();
     let stdout: String = String::from_utf8_lossy(&output.stdout).trim().to_owned();
@@ -306,15 +311,7 @@ fn commit_partially(
     let copy: PathBuf = directory.path().join("index");
     let target: Target<'_> = Target::Index(&copy);
     if has_head {
-        let index: String = String::from_utf8_lossy(&read(workdir, &["rev-parse", "--git-path", "index"])?).trim().to_owned();
-        let index: PathBuf = workdir.join(index);
-        if index.exists() {
-            // keeps file times, git would hash the whole tree again without them
-            std::fs::copy(index, &copy)?;
-        }
-        // -i: the working tree has no say in this
-        let reset: [&str; 4] = ["read-tree", "--reset", "-i", "HEAD"];
-        check(&reset, execute(workdir, &reset, None, target)?)?;
+        copy_index(workdir, &copy)?;
     }
     write_paths(workdir, &["add", "--all"], &request.paths, target)?;
     write_paths(workdir, &["rm", "--cached", "--quiet", "--force", "--ignore-unmatch"], &request.unfollowed, target)?;
@@ -324,6 +321,30 @@ fn commit_partially(
     let mut committed: Vec<String> = [request.paths.as_slice(), &request.unfollowed].concat();
     committed.extend(request.partial.iter().flat_map(|(change, _)| change.all_paths()).cloned());
     run_on_paths(workdir, &["reset", "--quiet"], &committed)
+}
+
+/// Makes an index with the files of the last commit, and nothing of what is staged.
+fn copy_index(workdir: &Path, copy: &Path) -> Result<()> {
+    let index: String = String::from_utf8_lossy(&read(workdir, &["rev-parse", "--git-path", "index"])?).trim().to_owned();
+    let index: PathBuf = workdir.join(index);
+    if index.exists() {
+        // keeps file times, git would hash the whole tree again without them
+        std::fs::copy(index, copy)?;
+    }
+    // -i: the working tree has no say in this
+    let reset: [&str; 4] = ["read-tree", "--reset", "-i", "HEAD"];
+    check(&reset, execute(workdir, &reset, None, Target::Index(copy))?).map(drop)
+}
+
+/// Runs `git diff --cached` as if only these files were staged, whole. The real index is left alone.
+pub(super) fn read_changes(workdir: &Path, args: &[&str], paths: &[String]) -> Result<Vec<u8>> {
+    let directory: tempfile::TempDir = tempfile::tempdir()?;
+    let copy: PathBuf = directory.path().join("index");
+    if read(workdir, &["rev-parse", "--verify", "--quiet", "HEAD"]).is_ok() {
+        copy_index(workdir, &copy)?;
+    }
+    write_paths(workdir, &["add", "--all"], paths, Target::Index(&copy))?;
+    check(args, execute(workdir, args, None, Target::Index(&copy))?)
 }
 
 /// Writes the selected content of each file, as input for `update-index`.

@@ -353,6 +353,11 @@ impl Workspace {
                             ModelEvent::RepositoryChanged => this.reopen(model, window, cx),
                             ModelEvent::Activity => this.follow_remotes(cx),
                             ModelEvent::OpenRepository(path) => this.open(path, window, cx),
+                            ModelEvent::WorktreeRemoved(path) => {
+                                if let Some(index) = this.tabs.iter().position(|tab| tab.path == *path) {
+                                    this.close(index, window, cx);
+                                }
+                            }
                             ModelEvent::Pushed => motion::play(PUSHED, Cue::Done, cx.entity_id(), cx),
                             _ => {}
                         }),
@@ -688,7 +693,7 @@ impl Workspace {
             return Some(create.flex_none().into_any_element());
         }
         let branch: String = operation::branch_label(state);
-        let operation: Option<Operation> = state.status.operation;
+        let (operation, is_editing): (Option<Operation>, bool) = (state.status.operation, state.status.is_editing);
         let conflicts: usize = conflicts(&state.status).count();
         let (ahead, behind) = (state.status.ahead, state.status.behind);
         let is_idle: bool = state.busy.is_none();
@@ -733,7 +738,7 @@ impl Workspace {
                 .gap(px(4.))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child(self.render_branch(branch, operation.is_some(), conflicts > 0, &model, cx))
-                .children(render_ways_out(&model, operation, conflicts, is_idle, window))
+                .children(render_ways_out(&model, operation, conflicts, is_editing, is_idle, window))
                 // remotes are checked in the background anyway
                 .when(!is_simple(cx), |bar| {
                     bar.child(action(tr("Fetch"), &self.fetch, &FETCH, 0, tr("Fetch every remote"), None, |model, _, cx| model.update(cx, RepoModel::fetch)))
@@ -974,6 +979,7 @@ fn render_ways_out(
     model: &Entity<RepoModel>,
     operation: Option<Operation>,
     conflicts: usize,
+    is_editing: bool,
     is_idle: bool,
     window: &Window,
 ) -> Option<Div> {
@@ -986,8 +992,9 @@ fn render_ways_out(
             .when(is_idle, |button| button.on_click(move |_, window, cx| run(&model, operation, window, cx)))
     };
     let name: String = operation.map(|operation| operation.name().to_lowercase()).unwrap_or_default();
+    let going_on: String = if is_editing { tr("Go on with the rebase").to_owned() } else { text!("Finish the {name}", name) };
     let next: Stateful<Div> = match conflicts {
-        0 => way(tr("Continue"), "circle-play", 0, GREEN, text!("Finish the {name}", name), |model, operation, _, cx| {
+        0 => way(tr("Continue"), "circle-play", 0, GREEN, going_on, |model, operation, _, cx| {
             if let Some(operation) = operation {
                 operation::proceed(model, operation, cx);
             }

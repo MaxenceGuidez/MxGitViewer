@@ -2,6 +2,7 @@ mod cache;
 pub mod blame;
 pub mod clone;
 pub mod command;
+pub mod compare;
 pub mod contents;
 pub mod details;
 pub mod diff;
@@ -15,17 +16,20 @@ pub mod init;
 pub mod line_changes;
 pub mod log;
 pub mod merge;
+pub mod patches;
 pub mod push;
 pub mod refs;
 pub mod remotes;
 pub mod releases;
 pub mod rewrite;
 pub mod sent_tags;
+pub mod squash;
 pub mod status;
 pub mod submodules;
 pub mod tags;
 pub mod touched;
 pub mod trust;
+pub mod worktrees;
 
 pub use gix::ObjectId;
 

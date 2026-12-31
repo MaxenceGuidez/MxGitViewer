@@ -13,7 +13,7 @@ use gpui::{
 use gpui_component::button::ButtonVariants as _;
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::{Disableable as _, WindowExt as _};
-use mx_git_viewer::git::hosts::{Host, HostedRepository};
+use mx_git_viewer::git::hosts::{self, Host, HostedRepository};
 use mx_git_viewer::git::remotes::{self, ORIGIN, Remote};
 use mx_git_viewer::language::{later, tr, tr_error};
 use mx_git_viewer::text;
@@ -112,8 +112,7 @@ impl RemotesDialog {
     }
 
     fn values(&self, cx: &App) -> (String, String) {
-        let text = |input: &Entity<InputState>| input.read(cx).value().trim().to_owned();
-        (text(&self.name), text(&self.address))
+        (self.name.read(cx).value().trim().to_owned(), hosts::completed(&self.address.read(cx).value()))
     }
 
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {

@@ -1,10 +1,12 @@
 //! What is in progress in a repository: a merge, a rebase and the like, with the ways out of it.
 
+use super::inclusion::Inclusion;
 use super::model::{Document, ModelEvent, RepoModel};
 use super::prompt::{self, Prompt};
 use gpui::{App, Entity, Window};
 use mx_git_viewer::git::diff::DiffSource;
 use mx_git_viewer::git::refs::Head;
+use mx_git_viewer::git::rewrite;
 use mx_git_viewer::git::status::{ChangeKind, FileChange, Operation, Status};
 use mx_git_viewer::language::{later, tr};
 use mx_git_viewer::text;
@@ -45,7 +47,18 @@ pub fn resolve(model: &Entity<RepoModel>, cx: &mut App) {
 }
 
 pub fn proceed(model: &Entity<RepoModel>, operation: Operation, cx: &mut App) {
-    model.update(cx, |model, cx| model.git(later("Working…"), &[operation.command(), "--continue"], cx));
+    model.update(cx, |model, cx| {
+        if !model.status.is_editing { return model.git(later("Working…"), &[operation.command(), "--continue"], cx); }
+        // the checked ones, as in any commit
+        let added: Vec<String> = model
+            .status
+            .changes
+            .iter()
+            .filter(|change| change.kind == ChangeKind::Untracked && *model.inclusion(&change.path) != Inclusion::None)
+            .map(|change| change.path.clone())
+            .collect();
+        model.execute(later("Rebasing…"), None, move |workdir| rewrite::proceed_edited(workdir, &added), cx).detach();
+    });
 }
 
 /// Asks before the answers already given to the conflicts are lost.

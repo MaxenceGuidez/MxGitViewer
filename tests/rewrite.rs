@@ -303,3 +303,48 @@ fn the_history_tells_what_can_be_rewritten() {
     let tips = rustc_hash::FxHashSet::from_iter([pushed]);
     assert!(snapshot.is_in_any(&tips, &first) && snapshot.is_in_any(&tips, &pushed) && !snapshot.is_in_any(&tips, &head));
 }
+
+#[test]
+fn stops_to_change_a_commit() {
+    let repository: Repository = Repository::new();
+    let before: ObjectId = repository.head();
+    repository.write("one.txt", "not committed");
+    let outcome = repository.rewrite(|steps| {
+        steps[1].action = Action::Edit;
+        steps[1].message = "two, changed".into();
+    });
+    assert_eq!(outcome.unwrap(), Outcome::Stopped);
+    let status = status::read(repository.path(), &repository.git_dir()).unwrap();
+    assert_eq!((status.operation, status.is_editing), (Some(Operation::Rebase), true));
+    assert_eq!(repository.log(), ["one", "two"]);
+    repository.write("two.txt", "better");
+    repository.write("new.txt", "added");
+    repository.write("aside.txt", "left alone");
+    rewrite::proceed_edited(repository.path(), &["new.txt".into()]).unwrap();
+    assert_eq!(repository.log(), ["one", "two, changed", "three", "four"]);
+    assert_eq!(repository.git(&["show", "--format=", "--name-only", "HEAD~2"]), "new.txt\ntwo.txt");
+    assert_eq!(repository.git(&["show", "HEAD~2:two.txt"]), "better");
+    assert_eq!(repository.git(&["status", "--porcelain"]), "M one.txt\n?? aside.txt");
+    assert!(!status::read(repository.path(), &repository.git_dir()).unwrap().is_editing);
+    let backup: Backup = rewrite::settle_backups(repository.path(), &repository.git_dir()).remove("main").unwrap();
+    assert_eq!((backup.before, backup.after), (before, Some(repository.head())));
+}
+
+#[test]
+fn stops_at_several_commits_and_gives_up() {
+    let repository: Repository = Repository::new();
+    let before: ObjectId = repository.head();
+    let edit = |steps: &mut Vec<Step>| {
+        steps[0].action = Action::Edit;
+        steps[1].action = Action::Fixup;
+        steps[2].action = Action::Edit;
+    };
+    assert_eq!(repository.rewrite(edit).unwrap(), Outcome::Stopped);
+    // nothing to change there
+    rewrite::proceed_edited(repository.path(), &[]).unwrap();
+    assert_eq!(repository.log(), ["one", "three"]);
+    assert!(rewrite::is_editing(&repository.git_dir()));
+    repository.git(&["rebase", "--abort"]);
+    assert_eq!(repository.head(), before);
+    assert_eq!(rewrite::settle_backups(repository.path(), &repository.git_dir()).len(), 0);
+}

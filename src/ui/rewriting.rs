@@ -276,6 +276,10 @@ pub fn advice(outcome: Outcome) -> Option<&'static str> {
             tr("Some changes conflict. Resolve them in the changes, then continue or abort. Your uncommitted changes come \
              back at the end."),
         ),
+        Outcome::Stopped => Some(
+            tr("The rebase stopped after a commit. Change its files, then continue. Your uncommitted changes come back at \
+             the end."),
+        ),
         Outcome::Stashed => {
             Some(
                 tr("Your uncommitted changes conflict with the new commits. Resolve them in the changes. They are also safe in \

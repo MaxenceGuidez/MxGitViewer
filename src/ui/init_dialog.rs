@@ -10,6 +10,7 @@ use gpui::{
 use gpui_component::button::ButtonVariants as _;
 use gpui_component::input::{InputEvent, InputState};
 use gpui_component::{Disableable as _, WindowExt as _};
+use mx_git_viewer::git::hosts;
 use mx_git_viewer::git::init::{self, Options, Suggestion};
 use mx_git_viewer::language::{later, tr};
 use mx_git_viewer::text;
@@ -81,7 +82,7 @@ impl InitDialog {
 
     fn options(&self, cx: &App) -> Option<Options> {
         let text = |input: &Entity<InputState>| input.read(cx).value().trim().to_owned();
-        let (branch, remote, message): (String, String, String) = (text(&self.branch), text(&self.remote), text(&self.message));
+        let (branch, remote, message): (String, String, String) = (text(&self.branch), hosts::completed(&text(&self.remote)), text(&self.message));
         if branch.is_empty() || (self.is_committing && message.is_empty()) { return None; }
         Some(Options {
             branch,

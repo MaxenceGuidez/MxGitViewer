@@ -29,7 +29,7 @@ use mx_git_viewer::logs;
 use mx_git_viewer::settings::{Layout, Panel, Zone};
 use std::borrow::Cow;
 use std::cell::Cell;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 const RAIL_WIDTH: f32 = 44.;
@@ -649,6 +649,7 @@ fn remedy_name(remedy: &Remedy) -> &'static str {
         Remedy::TrustOwner(_) => tr("Trust this folder"),
         Remedy::ManageRemotes => tr("Manage remotes"),
         Remedy::OpenSubmodule(_) => tr("Open the submodule"),
+        Remedy::OpenWorktree(_) => tr("Open the worktree"),
     }
 }
 
@@ -665,6 +666,10 @@ fn apply(remedy: &Remedy, model: &Entity<RepoModel>, window: &mut Window, cx: &m
         Remedy::OpenSubmodule(path) => model.update(cx, |model, cx| {
             cx.emit(ModelEvent::OpenRepository(native_path(&model.workdir, path)));
         }),
+        Remedy::OpenWorktree(folder) => {
+            let folder: PathBuf = Path::new(folder).components().collect();
+            model.update(cx, |_, cx| cx.emit(ModelEvent::OpenRepository(folder)));
+        }
         Remedy::TrustOwner(folder) => {
             let folder: String = folder.clone();
             model.update(cx, |model, cx| {

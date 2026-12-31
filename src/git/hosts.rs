@@ -70,7 +70,11 @@ impl Host {
 
     /// Who answers at an address, even before the end of it is typed.
     pub fn of(address: &str) -> Option<Self> {
-        Self::at(&Address::read(address.trim())?.domain.to_ascii_lowercase())
+        let address: String = completed(address);
+        // the domain can be all there is yet
+        let whole: String = format!("{address}/");
+        let read: Address<'_> = Address::read(&address).or_else(|| Address::read(&whole))?;
+        Self::at(&read.domain.to_ascii_lowercase())
     }
 
     /// Finds who answers at a domain in lowercase. The ones that companies install keep the name of the application.
@@ -112,6 +116,17 @@ impl Host {
             _ => None,
         }
     }
+}
+
+/// Address to give to Git. It takes "github.com/owner/shop" for a folder, whereas browsers show addresses that way.
+pub fn completed(address: &str) -> String {
+    let address: &str = address.trim();
+    let domain: &str = address.split('/').next().unwrap_or_default();
+    let is_domain: bool = domain.contains('.')
+        && !domain.starts_with('.')
+        && domain.chars().all(|letter| letter.is_ascii_alphanumeric() || matches!(letter, '.' | '-'));
+    let is_known: bool = is_domain && Host::at(&domain.to_ascii_lowercase()).is_some();
+    if is_known { format!("https://{address}") } else { address.to_owned() }
 }
 
 /// Parts of the address of a remote.
@@ -303,8 +318,24 @@ mod tests {
         assert_eq!(Host::of(" https://GitHub.com/"), Some(Host::GitHub));
         assert_eq!(Host::of("git@gitlab.com:"), Some(Host::GitLab));
         assert_eq!(Host::of("https://dev.azure.com/shop"), Some(Host::AzureDevOps));
-        for address in ["", "https://", "https://git", "https://example.com/", "C:/github/shop", "github"] {
+        for address in ["github.com", "https://github.com", "GitHub.com/owner", "www.github.com/owner/shop"] {
+            assert_eq!(Host::of(address), Some(Host::GitHub), "{address}");
+        }
+        let others: [&str; 11] = [
+            "", "https://", "https://git", "https://example.com/", "example.com/a", "C:/github/shop", "github", "github/shop",
+            "../github.com/shop", "./github.com", "github.com\\shop",
+        ];
+        for address in others {
             assert_eq!(Host::of(address), None, "{address}");
+        }
+    }
+
+    #[test]
+    fn addresses_of_browsers_become_the_ones_of_git() {
+        assert_eq!(completed(" github.com/owner/shop "), "https://github.com/owner/shop");
+        assert_eq!(completed("gitlab.example.com/owner/shop"), "https://gitlab.example.com/owner/shop");
+        for address in ["https://github.com/a/b", "git@github.com:a/b", "github.com:a/b", "example.com/a", "../github.com/a", "D:\\shop.git"] {
+            assert_eq!(completed(address), address);
         }
     }
 

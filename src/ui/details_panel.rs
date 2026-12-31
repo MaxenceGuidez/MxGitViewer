@@ -23,6 +23,7 @@ use mx_git_viewer::language::{counted, tr};
 use mx_git_viewer::text;
 use mx_git_viewer::logs;
 use mx_git_viewer::settings::Panel;
+use mx_git_viewer::git::compare::{Comparison, Own, Place};
 use mx_git_viewer::git::details::{CommitDetails, Person};
 use mx_git_viewer::git::diff::DiffSource;
 use mx_git_viewer::git::refs::{RefKind, Refs};
@@ -47,6 +48,8 @@ pub struct DetailsPanel {
     rows: Vec<TreeRow>,
     selected: Option<usize>,
     shown: Option<ObjectId>,
+    /// Commits of the branches that were compared last.
+    compared: Option<(ObjectId, ObjectId)>,
     /// File whose history is on screen, under the name it had in this commit.
     followed: Option<String>,
     /// Tags of the commit that have a message, and what is known of them.
@@ -99,6 +102,7 @@ impl DetailsPanel {
             rows: Vec::new(),
             selected: None,
             shown: None,
+            compared: None,
             followed: None,
             tags: Vec::new(),
             annotations: Vec::new(),
@@ -117,6 +121,12 @@ impl DetailsPanel {
 
     fn rebuild(&mut self, cx: &mut Context<Self>) {
         let details: Option<Arc<CommitDetails>> = self.model.read(cx).details.clone();
+        let compared: Option<(ObjectId, ObjectId)> =
+            self.model.read(cx).compared.as_ref().map(|comparison| (comparison.from.id, comparison.to.id));
+        if self.compared != compared {
+            self.compared = compared;
+            self.selected = None;
+        }
         self.was_flat = layout(cx).is_details_flat;
         let changes: &[FileChange] = self.changes(cx);
         let indexes: Vec<usize> = (0..changes.len()).collect();
@@ -176,14 +186,16 @@ impl DetailsPanel {
         match &model.details {
             _ if model.is_on_changes => &model.status.changes,
             Some(details) => &details.changes,
-            None => &[],
+            None => model.compared.as_ref().map_or(&[], |comparison| &comparison.changes),
         }
     }
 
     fn document_of(&self, change: &FileChange, cx: &App) -> Document {
-        let source: DiffSource = match &self.model.read(cx).details {
-            Some(details) => DiffSource::Commit { id: details.id, parent: details.parents.first().copied() },
-            None => DiffSource::Worktree,
+        let model: &RepoModel = self.model.read(cx);
+        let source: DiffSource = match (&model.compared, &model.details) {
+            (Some(comparison), _) => DiffSource::Commit { id: comparison.to.id, parent: Some(comparison.base) },
+            (_, Some(details)) => DiffSource::Commit { id: details.id, parent: details.parents.first().copied() },
+            _ => DiffSource::Worktree,
         };
         Document::Diff { source, change: change.clone() }
     }
@@ -411,6 +423,75 @@ impl DetailsPanel {
     }
 }
 
+impl DetailsPanel {
+    /// What each side of a comparison has of its own. A click on a commit goes to it.
+    fn render_comparison(&self, comparison: &Comparison, cx: &mut Context<Self>) -> Stateful<Div> {
+        let (from, to): (&str, &str) = (&comparison.from.name, &comparison.to.name);
+        let summary: String = match comparison.only_to.count {
+            0 => text!("{to} has nothing that {from} does not have.", to, from),
+            _ => text!("The files above are the ones that {to} changed since it left {from}.", to, from),
+        };
+        div()
+            .id(ElementId::Name(format!("{}...{}", comparison.from.id, comparison.to.id).into()))
+            .track_focus(&self.focus)
+            .size_full()
+            .overflow_y_scroll()
+            .track_scroll(&self.message_scroll)
+            .p(px(14.))
+            .flex()
+            .flex_col()
+            .gap(px(12.))
+            .child(
+                div()
+                    .font_family(MONO_FONT)
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .child(selectable("compared", text!("{to} compared with {from}", to, from))),
+            )
+            .child(div().text_color(rgb(TEXT_DIM)).child(summary))
+            .children(self.render_own("to", to, &comparison.only_to, cx))
+            .children(self.render_own("from", from, &comparison.only_from, cx))
+    }
+
+    fn render_own(&self, side: &'static str, name: &str, own: &Own, cx: &mut Context<Self>) -> Option<Div> {
+        if own.count == 0 { return None; }
+        let title: String = match own.count {
+            1 => text!("1 commit only in {name}", name),
+            count => text!("{count} commits only in {name}", count, name),
+        };
+        let hidden: usize = own.count - own.commits.len();
+        let rows: Vec<Stateful<Div>> = own
+            .commits
+            .iter()
+            .enumerate()
+            .map(|(index, (id, subject))| {
+                let id: ObjectId = *id;
+                div()
+                    .id((side, index))
+                    .flex()
+                    .gap(px(8.))
+                    .cursor_pointer()
+                    .hover(|row| row.underline())
+                    .child(div().flex_none().font_family(MONO_FONT).text_color(rgb(LINK)).child(id.to_hex_with_len(8).to_string()))
+                    .child(div().flex_1().min_w_0().truncate().child(subject.clone()))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        logs::action(format_args!("Click on the commit {id} of the comparison"));
+                        this.model.update(cx, |model, cx| model.reveal_past_filters(id, cx));
+                    }))
+            })
+            .collect();
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .flex_none()
+                .gap(px(4.))
+                .child(div().text_color(rgb(TEXT_DIM)).child(title))
+                .children(rows)
+                .when(hidden > 0, |list| list.child(div().text_color(rgb(TEXT_DIM)).child(text!("and {hidden} more", hidden)))),
+        )
+    }
+}
+
 /// Card of a tag: its name, then who made it and its message when it has them.
 fn render_tag(index: usize, name: &str, color: Color, annotation: Option<&Annotation>) -> Div {
     let tagger: Option<&Person> = annotation.and_then(|annotation| annotation.tagger.as_ref());
@@ -510,14 +591,17 @@ impl Render for DetailsPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let model: &RepoModel = self.model.read(cx);
         let details: Option<Arc<CommitDetails>> = model.details.clone();
-        if details.is_none() && !model.is_on_changes {
+        let compared: Option<Arc<Comparison>> = model.compared.clone();
+        if details.is_none() && compared.is_none() && !model.is_on_changes {
             return div().size_full().child(empty_state(tr("Select a commit"))).into_any_element();
         }
         let changed: usize = self.changes(cx).len();
-        let information: Stateful<Div> = match &details {
-            Some(details) => self.render_information(details, cx),
-            None => render_uncommitted(changed),
+        let information: Stateful<Div> = match (&compared, &details) {
+            (Some(comparison), _) => self.render_comparison(comparison, cx),
+            (_, Some(details)) => self.render_information(details, cx),
+            _ => render_uncommitted(changed),
         };
+        let is_compared: bool = compared.is_some();
         let message: Option<String> = details.as_ref().map(|details| details.message.trim().to_owned());
         let panel: Entity<Self> = cx.entity();
         let pointed: Entity<Self> = panel.clone();
@@ -542,6 +626,12 @@ impl Render for DetailsPanel {
                 toolbar()
                     .child(div().pl(px(6.)).text_color(rgb(TEXT_DIM)).child(count_label(changed)))
                     .child(div().flex_1())
+                    .children(compared.map(|comparison| {
+                        icon_button("swap", "arrow-left-right", tr("Swap both sides"), true).on_click(cx.listener(move |this, _, _, cx| {
+                            let (from, to): (Place, Place) = (comparison.to.clone(), comparison.from.clone());
+                            this.model.update(cx, |model, cx| model.compare(from, to, cx));
+                        }))
+                    }))
                     .when(!is_simple, |bar| {
                         bar.child(toggle_button("group", "folder-tree", tr("Group by directory"), !self.was_flat).on_click(
                             |_, _, cx| update_layout(cx, |layout| layout.is_details_flat = !layout.is_details_flat),
@@ -605,7 +695,7 @@ impl Render for DetailsPanel {
                     .child(information)
                     .child(Scrollbar::vertical(&self.message_scroll))
                     .context_menu(move |menu, window, cx| {
-                        let Some(message) = message.clone() else { return menu.label(tr("Nothing is committed yet")) };
+                        if message.is_none() && !is_compared { return menu.label(tr("Nothing is committed yet")); }
                         let selected: String = TextSelection::selected_text(window, cx).trim().to_owned();
                         let refusal: Option<&'static str> = selected.is_empty().then_some(tr("Select some text first"));
                         let state: &Self = pointed.read(cx);
@@ -614,7 +704,7 @@ impl Render for DetailsPanel {
                                 let annotation: Option<&Annotation> = state.annotation(tag);
                                 annotation.map(|annotation| annotation.message.clone()).filter(|message| !message.is_empty())
                             }
-                            None => Some(message),
+                            None => message.clone(),
                         };
                         let no_message: Option<&'static str> = copied.is_none().then_some(tr("This tag has no message"));
                         menu.item(
@@ -622,10 +712,10 @@ impl Render for DetailsPanel {
                                 .on_choose(move |_, window, cx| copy(selected.clone(), tr("Text"), window, cx))
                                 .unless(refusal),
                         )
-                        .item(PopupMenuItem::new(tr("Copy message")).on_choose(move |_, window, cx| {
+                        .when(!is_compared, |menu| menu.item(PopupMenuItem::new(tr("Copy message")).on_choose(move |_, window, cx| {
                             let Some(copied) = copied.clone() else { return };
                             copy(copied, tr("Message"), window, cx);
-                        }).unless(no_message))
+                        }).unless(no_message)))
                     }),
             )
             .child(div().absolute().left_0().right_0().top(px(height * (1. - share) - GAP / 2.)).child(divider)))

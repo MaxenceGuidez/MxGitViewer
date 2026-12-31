@@ -115,6 +115,8 @@ const BRANCHES: &[Section] = &[
             topic(Sample::Icon("git-branch", TEXT_DIM), "Other branch", ""),
             topic(Sample::Icon("tag", TAG_BLUE), "Tag", "The server has it too"),
             topic(Sample::Icon("tag", TAG_GREY), "Local tag", "It is only on this computer"),
+            topic(Sample::Icon("folders", YELLOW), "Worktree on screen", "Folder of the repository that you are looking at, with its branch"),
+            topic(Sample::Icon("folders", TEXT_DIM), "Other worktree", "Another folder of the same repository. Double click to open it"),
             topic(Sample::Icon("server", TEXT_DIM), "Remotes", "Servers of the repository: add, change or remove them"),
             topic(Sample::Hosts, "Site", "Where the repository is. The other servers have the icon of a folder"),
             topic(Sample::Icon("folder", FOLDER), "Folder", "Branches whose names start the same, such as feature/"),
@@ -166,6 +168,11 @@ const GIT: &[Section] = &[
                 Sample::Nothing,
                 "Detached HEAD",
                 "You are on a commit without any branch. Create one there before you commit, or that work gets lost",
+            ),
+            topic(
+                Sample::Command("git worktree add"),
+                "Worktree",
+                "Another folder of the same repository, on another branch: work on both without going back and forth",
             ),
             topic(Sample::Command("git tag"), "Tag", "A name that stays on its commit, such as a version"),
             topic(
@@ -279,6 +286,11 @@ const GIT: &[Section] = &[
                 "Goes through your last commits again, to reword, join, move or drop them",
             ),
             topic(Sample::Command("git commit --amend"), "Reword", "Changes the message of a commit, and nothing else"),
+            topic(
+                Sample::Nothing,
+                "Edit, in a rebase",
+                "Stops the rebase after a commit, to change its files. Continue puts your changes in it and goes on",
+            ),
             topic(Sample::Nothing, "Squash", "Joins a commit with the one before it, and keeps both messages"),
             topic(Sample::Nothing, "Fixup", "The same without its message, for a small fix"),
             topic(Sample::Nothing, "Drop", "Takes a commit away, with everything it changed"),
@@ -298,6 +310,11 @@ const GIT: &[Section] = &[
                 "Brings another branch into yours, with a commit that joins both",
             ),
             topic(
+                Sample::Command("git merge --squash"),
+                "Squash and merge",
+                "Brings everything from another branch as a single commit, with one message",
+            ),
+            topic(
                 Sample::Command("git rebase"),
                 "Rebase",
                 "Takes your commits and puts them after the ones of another branch, for a history in one line",
@@ -306,6 +323,16 @@ const GIT: &[Section] = &[
                 Sample::Command("git cherry-pick"),
                 "Cherry-pick",
                 "Copies a single commit of another branch into yours",
+            ),
+            topic(
+                Sample::Command("git diff main...topic"),
+                "Compare",
+                "Shows the commits that only one of two branches has, and the files that changed since both parted",
+            ),
+            topic(
+                Sample::Command("git format-patch"),
+                "Patch",
+                "File with the changes of a commit, or yours, to send them without a server and apply them elsewhere",
             ),
         ],
     },

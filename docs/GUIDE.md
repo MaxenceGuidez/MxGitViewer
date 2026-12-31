@@ -49,6 +49,41 @@ A repository can hold settings and hooks that start programs. They do not come w
 is copied or unzipped. MxGitViewer looks for them before anything runs, lists the programs and asks whether you trust the
 repository. It asks once, and never for a repository without any.
 
+## Compare two branches
+
+**Compare with**, in the menu of a branch, takes the place of the details of a commit. The files are the ones that this branch
+changed since it left yours, so what you did meanwhile does not show. The arrows above them swap both sides. A branch that
+brings nothing is swapped by itself. The comparison follows both branches while it is on screen.
+
+## Squash and merge
+
+**Squash and merge** turns everything that a branch brings into a single commit on yours. Files that are not committed stay as
+they are. When both branches changed the same lines, nothing happens: use the usual merge, which lets you solve the
+conflicts. **Undo last rewrite**, in the menu of the new commit, takes it back.
+
+Git does not link this commit to the branch, which still looks as if it was not merged. Delete it once you do not need it.
+
+## Edit a commit
+
+**Edit**, in the interactive rebase, stops after a commit. Change its files, then **Continue**: every change goes in the
+commit, along with the new files that are checked. **Abort** brings everything back as it was.
+
+## Worktrees
+
+A worktree is another folder of the same repository, on another branch. **New worktree**, in the menu of a branch, creates
+one beside the repository and opens it in a tab. They are listed under the local branches as soon as there are several.
+
+Removing one deletes its folder for good, along with the files that Git ignores there. Its branch and its commits stay.
+Git refuses when something there is not committed.
+
+## Patches
+
+A patch is a file with changes, to send in a message or to keep. **Save as patch** writes one from a commit, a changelist or
+some files. **Apply patch**, above the changes or in the menu of a `.patch` or `.diff` file, tells what it changes first.
+
+The patch of a commit keeps its author and its message: it can be added as a commit, or only change your files. A patch
+that does not fit changes nothing at all.
+
 ## Remotes
 
 The button beside the search of the branches lists the remotes of the repository, to add, rename, change or remove them.

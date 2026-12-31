@@ -13,6 +13,7 @@ use gpui_component::input::{InputEvent, InputState};
 use gpui_component::{Disableable as _, WindowExt as _};
 use mx_git_viewer::git::clone;
 use mx_git_viewer::git::explain::Problem;
+use mx_git_viewer::git::hosts;
 use mx_git_viewer::language::{tr, tr_error};
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -113,7 +114,7 @@ impl CloneDialog {
     }
 
     fn request(&self, cx: &App) -> Option<(String, PathBuf)> {
-        let url: String = self.url.read(cx).value().trim().to_owned();
+        let url: String = hosts::completed(&self.url.read(cx).value());
         let directory: PathBuf = PathBuf::from(self.directory.read(cx).value().trim());
         let is_valid: bool = self.running.is_none() && !url.is_empty() && directory.is_absolute();
         is_valid.then_some((url, directory))

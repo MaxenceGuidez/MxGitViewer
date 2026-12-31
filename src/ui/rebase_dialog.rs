@@ -154,6 +154,8 @@ impl RebaseDialog {
         let (word, color): (&str, Color) = match step.action {
             Action::Pick if step.is_reworded() => (tr("Reword"), LINK),
             Action::Pick => (tr("Pick"), TEXT_DIM),
+            // the word of Git, which the other languages keep
+            Action::Edit => ("Edit", LINK),
             Action::Squash => (tr("Squash"), YELLOW),
             Action::Fixup => (tr("Fixup"), YELLOW),
             Action::Drop => (tr("Drop"), RED),
@@ -240,6 +242,7 @@ impl RebaseDialog {
             .gap(px(6.))
             .child(action("pick", tr("Pick"), tr("Keep the commit as it is"), Action::Pick, cx))
             .child(if is_reworded { reword.primary() } else { reword.outline() })
+            .child(action("edit", "Edit", tr("Stop after this commit, to change its files"), Action::Edit, cx))
             .child(action("squash", tr("Squash"), tr("Join the commit under it, with both messages"), Action::Squash, cx))
             .child(action("fixup", tr("Fixup"), tr("Join the commit under it, without this message"), Action::Fixup, cx))
             .child(action("drop", tr("Drop"), tr("Take the commit away, with what it changed"), Action::Drop, cx))
@@ -260,7 +263,7 @@ impl RebaseDialog {
 
     fn render_footer(&self, plan: &Plan, cx: &mut Context<Self>) -> Div {
         let problem: Option<&'static str> = plan.problem();
-        let left: usize = plan.steps.iter().filter(|step| step.action == Action::Pick).count();
+        let left: usize = plan.steps.iter().filter(|step| step.action.stays()).count();
         let is_unchanged: bool = plan.untouched() == plan.steps.len();
         // git cannot leave a branch without any commit
         let is_empty: bool = left == 0 && self.line.parent.is_none();
@@ -289,7 +292,7 @@ impl RebaseDialog {
 }
 
 fn keeps_message(action: Action) -> bool {
-    matches!(action, Action::Pick | Action::Squash)
+    action.stays() || action == Action::Squash
 }
 
 impl Render for RebaseDialog {

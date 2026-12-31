@@ -13,10 +13,11 @@ use mx_git_viewer::changelists::live::{FileLines, Link, PickedLines, Request, fi
 use mx_git_viewer::changelists::{Changelist, Changelists, Edit, Source, Store};
 use mx_git_viewer::filesystem::shell::{self, Copied};
 use mx_git_viewer::filesystem::{self, Pasted};
+use mx_git_viewer::git::compare::{self, Comparison, Place};
 use mx_git_viewer::git::details::{self, CommitDetails, Renames};
 use mx_git_viewer::git::diff::{self, DiffSource, FileDiff, LineNumbers, RowKey, RowSelection};
 use mx_git_viewer::git::log::{Commit, Filter, LogLoader, Scope, Snapshot};
-use mx_git_viewer::git::refs::RefKind;
+use mx_git_viewer::git::refs::{RefKind, Refs};
 use mx_git_viewer::git::rewrite::{self, Backup, Backups, Outcome};
 use mx_git_viewer::git::push::{self, Destination};
 use mx_git_viewer::git::sent_tags::{Asked, SentTags};
@@ -25,6 +26,7 @@ use mx_git_viewer::git::submodules;
 use mx_git_viewer::git::tags::{self, Annotation};
 use mx_git_viewer::git::touched::{self, Touched};
 use mx_git_viewer::git::explain::Problem;
+use mx_git_viewer::git::worktrees::{self, Worktree};
 use mx_git_viewer::git::trust::{self, Threat, Untrusted};
 use mx_git_viewer::git::command::{self, Side};
 use mx_git_viewer::git::{ObjectId, init};
@@ -145,6 +147,8 @@ pub enum ModelEvent {
     Moved { from: String, to: Option<String> },
     /// Open another repository, in its own tab.
     OpenRepository(PathBuf),
+    /// The folder of another worktree is gone, along with its tab.
+    WorktreeRemoved(PathBuf),
     /// Something started or stopped loading.
     Activity,
     Notice { message: SharedString, is_error: bool },
@@ -160,17 +164,19 @@ pub enum ModelEvent {
 struct Repository {
     git: gix::ThreadSafeRepository,
     git_dir: PathBuf,
+    /// Shared by every worktree.
+    common_dir: PathBuf,
     loader: Arc<Mutex<LogLoader>>,
     store: Store,
 }
 
 impl Repository {
     fn open(git: gix::Repository, workdir: &Path) -> Result<Self> {
-        let git_dir: PathBuf = git.git_dir().to_owned();
+        let (git_dir, common_dir): (PathBuf, PathBuf) = (git.git_dir().to_owned(), git.common_dir().to_owned());
         let store: Store = Store::locate(workdir, &git_dir, git.common_dir());
         store.link().prepare()?;
         let loader: Arc<Mutex<LogLoader>> = Arc::new(Mutex::new(LogLoader::open(workdir)?));
-        Ok(Self { git: git.into_sync(), git_dir, loader, store })
+        Ok(Self { git: git.into_sync(), git_dir, common_dir, loader, store })
     }
 }
 
@@ -208,6 +214,7 @@ struct StatusRead {
     is_complete: bool,
     changelists: Changelists,
     stashes: Vec<Stash>,
+    worktrees: Vec<Worktree>,
     backups: Backups,
     missing_submodules: Vec<String>,
 }
@@ -246,6 +253,8 @@ pub struct RepoModel {
     /// Last request about the lines of each file.
     sent: FxHashMap<String, String>,
     pub stashes: Vec<Stash>,
+    /// Empty when this folder is the only one of the repository.
+    pub worktrees: Vec<Worktree>,
     /// Where the branches were before they were last rewritten.
     backups: Backups,
     /// Submodules whose folder is still empty.
@@ -254,6 +263,8 @@ pub struct RepoModel {
     /// The changes that are not committed yet are selected in the history, instead of a commit.
     pub is_on_changes: bool,
     pub details: Option<Arc<CommitDetails>>,
+    /// Two branches that are compared, in place of the details of a commit.
+    pub compared: Option<Arc<Comparison>>,
     pub busy: Option<SharedString>,
     /// Files are being copied, moved or deleted.
     file_job: Option<SharedString>,
@@ -369,7 +380,7 @@ impl Opened {
         };
         let workdir: PathBuf = without_verbatim_prefix(workdir);
         // before the first command: the changes are enough to start some
-        if let Some(git) = git.as_ref().filter(|_| !trust::is_trusted(&workdir)) {
+        if let Some(git) = git.as_ref().filter(|git| !is_trusted(&workdir, git)) {
             let threats: Vec<Threat> = trust::threats(git);
             if !threats.is_empty() { return Err(Untrusted { workdir, threats }.into()); }
         }
@@ -448,9 +459,11 @@ impl RepoModel {
             stashes: Vec::new(),
             backups: Backups::new(),
             missing_submodules: Vec::new(),
+            worktrees: Vec::new(),
             selected: None,
             is_on_changes: false,
             details: None,
+            compared: None,
             busy: None,
             file_job: None,
             fetched_at: None,
@@ -809,7 +822,8 @@ impl RepoModel {
         }
         self.snapshot = snapshot;
         self.path_history = None;
-        if self.selected.is_none() && !self.is_on_changes && !self.snapshot.is_empty() {
+        self.follow_compared(cx);
+        if self.selected.is_none() && self.compared.is_none() && !self.is_on_changes && !self.snapshot.is_empty() {
             let id: ObjectId = self.snapshot.refs.head_target().unwrap_or(self.snapshot.commit_at(0).id);
             self.select(id, cx);
         }
@@ -929,6 +943,7 @@ impl RepoModel {
         if self.selected == Some(id) && self.details.is_some() { return; }
         let Some(repo) = self.repository.as_ref().map(|repository| repository.git.clone()) else { return };
         self.selected = Some(id);
+        self.compared = None;
         self.is_on_changes = false;
         self.is_loading_details = true;
         cx.emit(ModelEvent::Activity);
@@ -946,10 +961,52 @@ impl RepoModel {
         }));
     }
 
+    /// Shows what a branch has and another one does not, in place of the details of a commit.
+    pub fn compare(&mut self, from: Place, to: Place, cx: &mut Context<Self>) {
+        let Some(repo) = self.repository.as_ref().map(|repository| repository.git.clone()) else { return };
+        self.is_loading_details = true;
+        cx.emit(ModelEvent::Activity);
+        let workdir: PathBuf = self.workdir.clone();
+        let read: Task<Result<Comparison>> =
+            cx.background_executor().spawn(async move { compare::read(&repo.to_thread_local(), &workdir, from, to) });
+        self.details_task = Some(cx.spawn(async move |this, cx| {
+            let comparison: Result<Comparison> = read.await;
+            let _ = this.update(cx, |this, cx| {
+                this.is_loading_details = false;
+                cx.emit(ModelEvent::Activity);
+                match comparison {
+                    Ok(comparison) => {
+                        this.compared = Some(Arc::new(comparison));
+                        (this.selected, this.details, this.is_on_changes) = (None, None, false);
+                    }
+                    Err(error) => this.fail(&error, true, cx),
+                }
+                cx.emit(ModelEvent::DetailsChanged);
+                cx.notify();
+            });
+        }));
+    }
+
+    /// Compares again when one of the branches moved.
+    fn follow_compared(&mut self, cx: &mut Context<Self>) {
+        let Some(comparison) = self.compared.clone() else { return };
+        let refs: Arc<Refs> = self.snapshot.refs.clone();
+        let place = |place: &Place| -> Place {
+            let mut targets = refs.all.iter().filter(|reference| reference.name == place.name).map(|reference| reference.target);
+            let id: ObjectId = if targets.clone().any(|id| id == place.id) { place.id } else { targets.next().unwrap_or(place.id) };
+            Place { name: place.name.clone(), id }
+        };
+        let (from, to): (Place, Place) = (place(&comparison.from), place(&comparison.to));
+        if from != comparison.from || to != comparison.to {
+            self.compare(from, to, cx);
+        }
+    }
+
     /// Selects the changes that are not committed yet.
     pub fn select_changes(&mut self, cx: &mut Context<Self>) {
         if self.is_on_changes { return; }
         self.is_on_changes = true;
+        self.compared = None;
         self.selected = None;
         self.details = None;
         self.details_task = None;
@@ -1034,6 +1091,7 @@ impl RepoModel {
             return;
         }
         let (git_dir, store): (PathBuf, Store) = (repository.git_dir.clone(), repository.store.clone());
+        let common_dir: PathBuf = repository.common_dir.clone();
         let started: Instant = Instant::now();
         let known: Option<Status> = self.status_read_at.filter(|_| !touched.is_everything()).map(|_| self.status.clone());
         self.is_loading_status = true;
@@ -1047,9 +1105,10 @@ impl RepoModel {
             let status: Status = partial.map_or_else(|| status::read(&workdir, &git_dir), Ok)?;
             store.prune(&status.changes)?;
             let (changelists, stashes): (Changelists, Vec<Stash>) = (store.read()?, read_stashes(&workdir, &git_dir));
+            let worktrees: Vec<Worktree> = worktrees::read(&workdir, &common_dir);
             let backups: Backups = rewrite::settle_backups(&workdir, &git_dir);
             let missing_submodules: Vec<String> = submodules::missing(&workdir);
-            Ok(Some(StatusRead { status, is_complete, changelists, stashes, backups, missing_submodules }))
+            Ok(Some(StatusRead { status, is_complete, changelists, stashes, worktrees, backups, missing_submodules }))
         });
         self.status_task = Some(cx.spawn(async move |this, cx| {
             let result: Result<Option<StatusRead>> = read.await;
@@ -1061,7 +1120,7 @@ impl RepoModel {
                         cx.emit(ModelEvent::RepositoryChanged);
                         return;
                     }
-                    Ok(Some(StatusRead { status, is_complete, changelists, stashes, backups, missing_submodules })) => {
+                    Ok(Some(StatusRead { status, is_complete, changelists, stashes, worktrees, backups, missing_submodules })) => {
                         logs::info(format_args!(
                             "Changes read · {} · {} files{} · {} ms",
                             this.name,
@@ -1078,6 +1137,7 @@ impl RepoModel {
                         }
                         this.changelists = changelists;
                         this.stashes = stashes;
+                        this.worktrees = worktrees;
                         this.backups = backups;
                         this.missing_submodules = missing_submodules;
                         this.sort_changes();
@@ -1824,7 +1884,7 @@ impl RepoModel {
                 let is_kept: bool = outcome == Outcome::Stashed;
                 let _ = this.update(cx, |this, cx| this.notice(text, is_kept, cx));
             }
-            outcome != Outcome::Conflicts
+            !matches!(outcome, Outcome::Conflicts | Outcome::Stopped)
         })
     }
 
@@ -1901,6 +1961,11 @@ fn read_path_history(workdir: &Path, paths: &[String]) -> Result<PathHistory> {
     let commits: FxHashSet<ObjectId> =
         output.split(|&byte| byte == b'\n').filter_map(|line| ObjectId::from_hex(line).ok()).collect();
     Ok(PathHistory { commits, names: FxHashMap::default() })
+}
+
+fn is_trusted(workdir: &Path, git: &gix::Repository) -> bool {
+    let whole = |path: &Path| path.canonicalize().map_or_else(|_| path.to_owned(), without_verbatim_prefix);
+    trust::is_trusted_in(workdir, &whole(git.git_dir()), &whole(git.common_dir()))
 }
 
 /// Commits of a single file, followed through its renames.
@@ -1995,6 +2060,17 @@ fn watch(
                         "refs" | "packed-refs" | "HEAD" | "config" => {
                             // a fetch without anything new only locks the refs, which edits their directories
                             dirty.log |= !(is_edit && path.is_dir());
+                        }
+                        // one that comes, goes, or takes another branch
+                        "worktrees" => {
+                            let mut rest = inside.iter().skip(2);
+                            let is_told: bool = match rest.next() {
+                                None => !is_edit,
+                                Some(name) => name == "HEAD" && rest.next().is_none(),
+                            };
+                            if is_told {
+                                dirty.status = Touched::everything();
+                            }
                         }
                         "index" | "MERGE_HEAD" | "CHERRY_PICK_HEAD" | "REVERT_HEAD" | "rebase-merge" | "rebase-apply"
                         | "info" => dirty.status = Touched::everything(),

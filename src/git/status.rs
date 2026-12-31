@@ -109,6 +109,8 @@ pub struct Status {
     pub operation: Option<Operation>,
     /// Branch being rebased. Git is on none meanwhile.
     pub rebased: Option<String>,
+    /// The rebase stopped for the user to change a commit.
+    pub is_editing: bool,
     /// Some files are in the index only: they are not listed, yet Git can match them with others.
     pub(super) is_ambiguous: bool,
 }
@@ -127,6 +129,7 @@ pub(super) fn read_paths(workdir: &Path, git_dir: &Path, paths: &[&str]) -> Resu
     let mut status: Status = parse(&output);
     status.operation = Operation::detect(git_dir);
     status.rebased = (status.operation == Some(Operation::Rebase)).then(|| rebased_branch(git_dir)).flatten();
+    status.is_editing = super::rewrite::is_editing(git_dir);
     Ok(status)
 }
 

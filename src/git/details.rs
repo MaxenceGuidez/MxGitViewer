@@ -41,23 +41,7 @@ impl CommitDetails {
 pub fn read(repo: &gix::Repository, id: ObjectId, renames: Renames) -> Result<CommitDetails> {
     let commit: gix::Commit<'_> = repo.find_commit(id)?;
     let parents: Vec<ObjectId> = commit.parent_ids().map(|parent| parent.detach()).collect();
-    let tree: gix::Tree<'_> = commit.tree()?;
-    // a shallow clone names parents it does not hold
-    let parent_tree: Option<gix::Tree<'_>> = match parents.first() {
-        Some(parent) => repo.find_commit(*parent).ok().map(|parent| parent.tree()).transpose()?,
-        None => None,
-    };
-    let mut options: gix::diff::Options = gix::diff::Options::default();
-    options.track_rewrites(Some(gix::diff::Rewrites {
-        percentage: (renames == Renames::Similar).then_some(0.5),
-        ..gix::diff::Rewrites::default()
-    }));
-    let mut changes: Vec<FileChange> = repo
-        .diff_tree_to_tree(parent_tree.as_ref(), Some(&tree), options)?
-        .into_iter()
-        .filter_map(file_change)
-        .collect();
-    changes.sort_by(|left, right| left.path.cmp(&right.path));
+    let changes: Vec<FileChange> = changes_between(repo, parents.first().copied(), id, renames)?;
     let raw = commit.decode().context("Cannot decode commit")?;
     let person = |signature: gix::actor::SignatureRef<'_>| -> Person {
         Person {
@@ -74,6 +58,33 @@ pub fn read(repo: &gix::Repository, id: ObjectId, renames: Renames) -> Result<Co
         parents,
         changes,
     })
+}
+
+/// Files that differ from one commit to another, sorted by path.
+pub fn changes_between(
+    repo: &gix::Repository,
+    parent: Option<ObjectId>,
+    id: ObjectId,
+    renames: Renames,
+) -> Result<Vec<FileChange>> {
+    let tree: gix::Tree<'_> = repo.find_commit(id)?.tree()?;
+    // a shallow clone names parents it does not hold
+    let parent_tree: Option<gix::Tree<'_>> = match parent {
+        Some(parent) => repo.find_commit(parent).ok().map(|parent| parent.tree()).transpose()?,
+        None => None,
+    };
+    let mut options: gix::diff::Options = gix::diff::Options::default();
+    options.track_rewrites(Some(gix::diff::Rewrites {
+        percentage: (renames == Renames::Similar).then_some(0.5),
+        ..gix::diff::Rewrites::default()
+    }));
+    let mut changes: Vec<FileChange> = repo
+        .diff_tree_to_tree(parent_tree.as_ref(), Some(&tree), options)?
+        .into_iter()
+        .filter_map(file_change)
+        .collect();
+    changes.sort_by(|left, right| left.path.cmp(&right.path));
+    Ok(changes)
 }
 
 fn file_change(change: ChangeDetached) -> Option<FileChange> {

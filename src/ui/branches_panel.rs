@@ -8,20 +8,24 @@ use super::push_dialog::ask_push;
 use super::remotes_dialog::RemotesDialog;
 use super::rewriting::{ask_force_push, expert_entry};
 use super::theme::*;
-use super::widgets::{MenuEntry as _, clicks, copy, dragged_label, icon, hinted, search_field, toolbar};
+use super::widgets::{MenuEntry as _, clicks, copy, dragged_label, icon, hinted, notify, search_field, toolbar};
+use super::worktrees::{self, worktree_menu};
 use gpui::{
     AnyElement, App, AppContext as _, ClickEvent, Context, Div, Entity, InteractiveElement as _, IntoElement, MouseButton,
-    ParentElement as _, Render, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Subscription,
+    ParentElement as _, Render, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Subscription, Task,
     UniformListScrollHandle, Window, div, prelude::FluentBuilder as _, px, uniform_list,
 };
 use gpui_component::input::{InputEvent, InputState};
 use gpui_component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
 use gpui_component::scroll::Scrollbar;
 use mx_git_viewer::git::ObjectId;
+use mx_git_viewer::git::compare::Place;
 use mx_git_viewer::git::hosts::Host;
 use mx_git_viewer::git::log::{Scope, Snapshot};
 use mx_git_viewer::git::refs::{RefKind, Refs};
 use mx_git_viewer::git::remotes::Remote;
+use mx_git_viewer::git::squash;
+use mx_git_viewer::git::worktrees::Worktree;
 use mx_git_viewer::language::{later, tr};
 use mx_git_viewer::text;
 use rustc_hash::FxHashSet;
@@ -29,11 +33,13 @@ use mx_git_viewer::logs;
 use mx_git_viewer::settings::BranchSection;
 use std::cmp::Ordering;
 use std::ops::Range;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 const TAGS: &str = later("Tags");
 const REMOTE_SECTION: &str = later("Remote");
 const STASHES: &str = later("Stashes");
+const WORKTREES: &str = later("Worktrees");
 const NOTHING_SELECTED: &str = later("Select a branch, a tag or a stash");
 
 #[derive(Clone, Debug, PartialEq)]
@@ -42,6 +48,7 @@ enum Target {
     Group(String),
     Reference { kind: RefKind, name: String, id: ObjectId },
     Stash { reference: String, message: String },
+    Worktree(Worktree),
 }
 
 #[derive(Clone, Debug)]
@@ -163,6 +170,10 @@ impl BranchesPanel {
             if is_open {
                 self.push_references(&mut rows, &references, "", title, 1, &query);
             }
+            // always under the branches they are about: older versions could not read another section in the settings
+            if section == BranchSection::Local && !is_simple(cx) {
+                self.push_worktrees(&mut rows, &model.worktrees, &query);
+            }
         }
         for row in &mut rows {
             let Target::Group(key) = &row.target else { continue };
@@ -183,6 +194,21 @@ impl BranchesPanel {
             label: stash.message.clone().into(),
             target: Target::Stash { reference: stash.reference.clone(), message: stash.message.clone() },
             glyph: Some(Glyph::Icon("archive", TEXT_DIM)),
+        }));
+    }
+
+    fn push_worktrees(&self, rows: &mut Vec<Row>, worktrees: &[Worktree], query: &str) {
+        if worktrees.is_empty() || !query.is_empty() { return; }
+        if !self.push_group(rows, 0, WORKTREES, WORKTREES.to_owned(), None, query) { return; }
+        rows.extend(worktrees.iter().map(|worktree| {
+            let color: Color = match worktree {
+                Worktree { is_current: true, .. } => YELLOW,
+                Worktree { is_missing: true, .. } => TEXT_FAINT,
+                _ => TEXT_DIM,
+            };
+            let name: String = worktrees::name_of(worktree);
+            let label: String = worktree.branch.as_ref().map_or_else(|| name.clone(), |branch| format!("{name} · {branch}"));
+            Row { depth: 1, label: label.into(), target: Target::Worktree(worktree.clone()), glyph: Some(Glyph::Icon("folders", color)) }
         }));
     }
 
@@ -274,7 +300,8 @@ impl BranchesPanel {
                 }
                 model.reveal(*id, cx);
             }),
-            Target::Stash { .. } => {}
+            Target::Worktree(worktree) if is_double => worktrees::open(&self.model, worktree, cx),
+            Target::Stash { .. } | Target::Worktree(_) => {}
         }
         cx.notify();
     }
@@ -370,6 +397,39 @@ pub fn ask_new_branch(model: &Entity<RepoModel>, start: String, window: &mut Win
     prompt::open(prompt, window, cx, creating(&["checkout", "--no-track", "-b"]));
 }
 
+/// Asks for the message of the only commit that a branch becomes.
+fn ask_squash(model: &Entity<RepoModel>, name: String, window: &mut Window, cx: &mut App) {
+    let model: Entity<RepoModel> = model.clone();
+    let (workdir, branch): (PathBuf, String) = (model.read(cx).workdir.clone(), name.clone());
+    let read: Task<anyhow::Result<String>> =
+        cx.background_executor().spawn(async move { squash::suggested_message(&workdir, &branch) });
+    window
+        .spawn(cx, async move |cx| {
+            let message: anyhow::Result<String> = read.await;
+            let _ = cx.update(|window, cx| match message {
+                Ok(message) => ask_message(&model, name, message, window, cx),
+                Err(error) => notify(format!("{error:#}"), true, window, cx),
+            });
+        })
+        .detach();
+}
+
+fn ask_message(model: &Entity<RepoModel>, name: String, message: String, window: &mut Window, cx: &mut App) {
+    let current: String = model.read(cx).snapshot.refs.current_branch().unwrap_or("HEAD").to_owned();
+    let prompt: Prompt = Prompt::new(text!("Squash and merge {name}", name), tr("Squash and merge"))
+        .message(text!(
+            "Everything that {name} brings becomes a single commit on {current}. {name} keeps its own commits: you can delete it \
+             afterwards.", name, current))
+        .text(tr("Commit message"), message);
+    let model: Entity<RepoModel> = model.clone();
+    prompt::open(prompt, window, cx, move |message, _, cx| {
+        let name: String = name.clone();
+        let job = move |workdir: &Path, git_dir: &Path| squash::merge(workdir, git_dir, &name, &message);
+        let done: &'static str = tr("Merged as a single commit. \"Undo last rewrite\", on it, takes it back.");
+        model.update(cx, |model, cx| model.rewrite_with(later("Merging…"), Some(done), job, cx).detach());
+    });
+}
+
 /// Git arguments that switch to a reference. A remote branch goes through its local one.
 pub fn checkout_args(refs: &Refs, kind: RefKind, name: &str) -> Vec<String> {
     let args: &[&str] = match (kind, refs.split_remote(name)) {
@@ -411,10 +471,36 @@ fn reference_menu(menu: PopupMenu, model: &Entity<RepoModel>, kind: RefKind, nam
         PopupMenuItem::new(tr("New branch"))
             .on_choose(move |_, window, cx| ask_new_branch(&model, name.clone(), window, cx))
     });
+    let is_simple: bool = is_simple(cx);
+    if matches!(kind, RefKind::Local | RefKind::Remote) && !is_simple {
+        let (model, name): (Entity<RepoModel>, String) = (model.clone(), name.to_owned());
+        menu = menu.item(
+            PopupMenuItem::new(tr("New worktree"))
+                .on_choose(move |_, window, cx| worktrees::ask_new(&model, kind, &name, window, cx))
+                .unless(is_current.then_some(tr("A branch can only be in one folder at a time"))),
+        );
+    }
+    let here: Option<Place> = state.snapshot.refs.head_target().map(|id| Place { name: current.clone(), id });
+    let there: Option<Place> =
+        state.snapshot.refs.find(kind, name).map(|reference| Place { name: name.to_owned(), id: reference.target });
+    let compare: Option<PopupMenuItem> = here.zip(there).filter(|_| !is_current && !is_simple).map(|(here, there)| {
+        let model: Entity<RepoModel> = model.clone();
+        PopupMenuItem::new(text!("Compare with '{current}'", current))
+            .on_choose(move |_, _, cx| model.update(cx, |model, cx| model.compare(here.clone(), there.clone(), cx)))
+    });
     if !is_current {
+        let (squashing, squashed): (Entity<RepoModel>, String) = (model.clone(), name.to_owned());
         menu = menu
             .separator()
+            .when_some(compare, PopupMenu::item)
             .item(git(text!("Merge '{name}' into '{current}'", name, current), later("Merging…"), words(&["merge", "--no-edit", name])).unless(in_progress))
+            .when(!is_simple, |menu| {
+                menu.item(
+                    PopupMenuItem::new(text!("Squash and merge '{name}' into '{current}'", name, current))
+                        .on_choose(move |_, window, cx| ask_squash(&squashing, squashed.clone(), window, cx))
+                        .unless(in_progress),
+                )
+            })
             .item(git(text!("Rebase '{current}' onto '{name}'", current, name), later("Rebasing…"), words(&["rebase", name])).unless(in_progress));
     }
     menu = menu.separator();
@@ -424,7 +510,7 @@ fn reference_menu(menu: PopupMenu, model: &Entity<RepoModel>, kind: RefKind, nam
             ask_push(&pushing, Some(&pushed), Vec::new(), window, cx);
         }));
     }
-    if matches!(kind, RefKind::Local | RefKind::Remote) && !is_simple(cx) {
+    if matches!(kind, RefKind::Local | RefKind::Remote) && !is_simple {
         menu = request_entry(menu, &state.snapshot.refs, kind, name);
     }
     if kind == RefKind::Local {
@@ -652,9 +738,10 @@ impl Render for BranchesPanel {
                             .track_scroll(&self.scroll),
                     )
                     .child(Scrollbar::vertical(&self.scroll))
-                    .context_menu(move |menu, _, cx| match panel.read(cx).selected.clone() {
+                    .context_menu(move |menu, window, cx| match panel.read(cx).selected.clone() {
                         Some(Target::Reference { kind, name, .. }) => reference_menu(menu, &model, kind, &name, cx),
                         Some(Target::Stash { reference, message }) => stash_menu(menu, &model, &reference, &message, cx),
+                        Some(Target::Worktree(worktree)) => worktree_menu(menu, &model, &worktree, window, cx),
                         Some(Target::Group(key)) if !is_simple(cx) => group_menu(menu, &model, &key, cx),
                         _ => menu.label(tr(NOTHING_SELECTED)),
                     }),

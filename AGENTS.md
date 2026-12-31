@@ -34,6 +34,10 @@ Speed is the main feature: judge every change by its cost at startup, on refresh
   - `line_changes.rs`: lines of a file that changed since the last commit, for the marks beside its text
   - `rewrite.rs`: interactive rebase, reset and force push, with the place where the branch was before in
     `.git/mx-git-viewer/rewrites.json`
+  - `squash.rs`: merges a branch as a single commit, computed in memory, so that a conflict touches nothing
+  - `compare.rs`: what two branches have of their own, and the files that changed since both parted
+  - `patches.rs`: writes, reads and applies patches, with or without their commits
+  - `worktrees.rs`: other folders of the repository
   - `submodules.rs`: repositories inside of this one, the commits that they go through, and how to get the missing ones
   - `hosts.rs`: sites that host repositories, found from an address, with their pages
   - `remotes.rs`: servers of the repository, read from its configuration along with the refs. The first one is the default
@@ -100,6 +104,7 @@ Speed is the main feature: judge every change by its cost at startup, on refresh
   - `tips.rs`: tooltips. `DESCRIPTIONS` explains the words of Git under the title, in every interface
   - `identity_dialog.rs` and `git_dialog.rs`: ask for a name and an e-mail, and offer to install Git, when they are missing
   - `file_picker.rs`: dialog to select files, for anything that needs some; `tree.rs` gives rows to every tree
+  - `patching.rs`: asks where patches go and come from. `worktrees.rs`: section, menu and questions of the worktrees
   - `operation.rs`: merge, rebase and the like that are in progress, shown in the title bar and in the changes, with the
     ways out of them
   - `rewriting.rs`: questions that come before commits are rewritten, and the pink entries of the expert interface.
@@ -138,6 +143,9 @@ Speed is the main feature: judge every change by its cost at startup, on refresh
 - Copy to the clipboard with `widgets::copy`, which tells the user
 - A click on the title bar closes the dialog on top, whichever it is: `closes_dialogs_from_title_bar` does it once for all
   of them, in `workspace.rs`. A dialog adds nothing of its own. The user can prefer that it moves the window
+- "Worktrees" is not a `BranchSection`, and always shows under the local branches: a new value in a setting makes older
+  versions lose all of them, and a development build shares its settings with the installed one
+- `RepoModel::compared` takes the place of the details of a commit, never both
 - Never write "origin" where something is pushed or fetched: `Refs::remotes` has the names, and `Refs::split_remote` takes a
   remote branch apart, since both names can have slashes
 - A tag never leaves without the user: pushing one can publish a version. `push::send` tells Git not to add any, and sends
@@ -145,6 +153,8 @@ Speed is the main feature: judge every change by its cost at startup, on refresh
 - A tag is blue when a server has it and grey otherwise, everywhere, with `tag_color`. Git does not remember it: whatever
   pushes or deletes one tells `RepoModel::sent_tags`
 - A branch made from `origin/main` never goes to it by itself: `push::destinations` puts the one with its own name first
+- `Host::of` knows a host from its name alone, "github.com/me/app", and `hosts::completed` adds the `https://` that Git
+  needs. Showing a logo never contacts anything
 - An address can hold a password: display it through `remotes::shown`. Ask for one with `host_logos::address_field`
 - Text to read or to copy is drawn with `widgets::selectable`. What holds it needs a focus of its own, or the shortcut to
   copy goes to the panel that had it before
@@ -267,7 +277,8 @@ What they all follow:
 - `trust::threats` reads the settings and the hooks of a repository with `gix`, which runs nothing, before the first
   command of Git. Only a repository with some of them is asked about, once: never ask for the others. Settings of the user
   are not looked at, only the ones of the repository. A new setting of Git that starts a program goes to its list
-- Repositories cloned here, and the ones opened before 0.24, are trusted
+- Repositories cloned here, and the ones opened before 0.24, are trusted. So is a worktree when its repository is: Git reads
+  the same settings and hooks
 - An error of Git goes through `RepoModel::fail`, never `notice`: what `Problem::of` recognizes is told in plain words,
   with a button that does what comes next, and the answer of Git behind "Details". Teach it the new ones with the real
   text of Git, in its test
@@ -287,6 +298,8 @@ What they all follow:
   works. It never takes away what is not committed
 - `rewrite::rewrite` asks git again whether the commits are pushed: the history on screen can be late
 - A rebase never crosses a merge: `Snapshot::line` returns `None` then
+- A rebase stopped by "Edit" is `Status::is_editing`: "Continue" puts every tracked change in the commit, and the new files
+  that are checked
 - Messages are written by `exec` lines of the rebase, never by an editor, so that they survive conflicts
 - A force push names the commit that the user saw on the server, `--force-with-lease=branch:id`. Never without it, except
   for a tag
