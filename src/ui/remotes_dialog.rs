@@ -1,17 +1,19 @@
 //! Servers of the repository: lists them, adds, changes and removes them.
 
+use super::host_logos::logo;
 use super::model::RepoModel;
 use super::prompt::{self, Prompt};
 use super::theme::*;
 use super::widgets::{button, field, icon, icon_button, selectable};
 use gpui::{
     AnyElement, App, AppContext as _, Context, Div, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Render,
-    SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div,
+    ScrollHandle, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div,
     prelude::FluentBuilder as _, px, rgb,
 };
 use gpui_component::button::ButtonVariants as _;
 use gpui_component::input::{InputEvent, InputState};
 use gpui_component::{Disableable as _, WindowExt as _};
+use mx_git_viewer::git::hosts::{Host, HostedRepository};
 use mx_git_viewer::git::remotes::{self, ORIGIN, Remote};
 use mx_git_viewer::language::{later, tr, tr_error};
 use mx_git_viewer::text;
@@ -33,6 +35,7 @@ pub struct RemotesDialog {
     error: Option<SharedString>,
     /// Opened because there is nowhere to push to.
     is_needed: bool,
+    scroll: ScrollHandle,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -77,7 +80,7 @@ impl RemotesDialog {
             })
             .into();
         subscriptions.push(cx.observe(&model, |_, _, cx| cx.notify()));
-        Self { model, form: None, name, address, error: None, is_needed, _subscriptions: subscriptions }
+        Self { model, form: None, name, address, error: None, is_needed, scroll: ScrollHandle::new(), _subscriptions: subscriptions }
     }
 
     fn remotes(&self, cx: &App) -> Vec<Remote> {
@@ -94,6 +97,9 @@ impl RemotesDialog {
         self.name.update(cx, |input, cx| input.set_value(name, window, cx));
         self.address.update(cx, |input, cx| input.set_value(address, window, cx));
         asked.update(cx, |input, cx| input.focus(window, cx));
+        if form == Form::New {
+            self.scroll.scroll_to_bottom();
+        }
         self.form = Some(form);
         self.error = None;
         cx.notify();
@@ -180,6 +186,7 @@ impl RemotesDialog {
     fn render_remote(&self, index: usize, remote: &Remote, cx: &mut Context<Self>) -> Stateful<Div> {
         let is_idle: bool = self.model.read(cx).busy.is_none();
         let (edited, removed): (Remote, String) = (remote.clone(), remote.name.clone());
+        let hosted: Option<HostedRepository> = HostedRepository::of(&remote.address);
         let line = |id: &'static str, text: String| {
             div().truncate().text_size(SMALL_FONT_SIZE).text_color(rgb(TEXT_DIM)).child(selectable((id, index), text))
         };
@@ -190,7 +197,10 @@ impl RemotesDialog {
             .gap(px(10.))
             .px(px(10.))
             .py(px(7.))
-            .child(icon("server", px(16.), rgb(PURPLE)))
+            .child(match &hosted {
+                Some(hosted) => logo(hosted.host, px(16.)).into_any_element(),
+                None => icon("server", px(16.), rgb(PURPLE)).into_any_element(),
+            })
             .child(
                 div()
                     .flex()
@@ -203,6 +213,10 @@ impl RemotesDialog {
                         line("push-address", text!("Pushes go to {value}", value = remotes::shown(address)))
                     })),
             )
+            .children(hosted.map(|HostedRepository { host, page }| {
+                icon_button(("page", index), "external-link", text!("Open on {host}", host = host.name()), true)
+                    .on_click(move |_, _, cx| cx.open_url(&page))
+            }))
             .child(icon_button(("edit", index), "pencil", tr("Edit"), is_idle).on_click(cx.listener(move |this, _, window, cx| {
                 this.open_form(Form::Edit(edited.clone()), window, cx);
             })))
@@ -228,6 +242,7 @@ impl RemotesDialog {
             .p(px(10.))
             .child(row(tr("Name"), &self.name))
             .child(row(tr("Address"), &self.address))
+            .when(*form == Form::New, |rows| rows.child(render_hosts()))
             .children(self.error.clone().map(|error| div().pl(px(LABEL_WIDTH)).text_color(rgb(RED)).child(error)))
             .child(
                 div()
@@ -249,6 +264,24 @@ impl RemotesDialog {
     }
 }
 
+/// Pages that create a repository, whose address is then given here.
+fn render_hosts() -> Div {
+    let hosts = Host::PUBLIC.map(|host| {
+        button(host.name(), host.name())
+            .glyph(logo(host, px(14.)))
+            .outline()
+            .on_click(move |_, _, cx| cx.open_url(host.new_repository()))
+    });
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(6.))
+        .pl(px(LABEL_WIDTH))
+        .text_color(rgb(TEXT_DIM))
+        .child(tr("No repository there yet? Create an empty one, then copy its address:"))
+        .child(div().flex().flex_wrap().gap(px(6.)).children(hosts))
+}
+
 impl Render for RemotesDialog {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let remotes: Vec<Remote> = self.remotes(cx);
@@ -266,8 +299,7 @@ impl Render for RemotesDialog {
         }
         let introduction: &str = match self.is_needed && remotes.is_empty() {
             true => {
-                tr("There is nowhere to push to yet. Create an empty repository on a server, such as GitHub or GitLab, and give \
-                 its address here.")
+                tr("There is nowhere to push to yet. Give here the address of a repository on a server.")
             }
             false => tr("Servers that this repository fetches from and pushes to."),
         };
@@ -286,6 +318,7 @@ impl Render for RemotesDialog {
                 dialog.child(
                     div()
                         .id("remotes")
+                        .track_scroll(&self.scroll)
                         .max_h(px(420.))
                         .overflow_y_scroll()
                         .rounded(CONTROL_RADIUS)

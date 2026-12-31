@@ -6,6 +6,7 @@ use gpui_component::tooltip::Tooltip;
 use mx_git_viewer::language::{english, later, tr};
 
 const MAKES_COMMIT: &str = later("Every conflict has its answer: makes the commit.");
+const REQUESTS: &str = later("Page of the site where branches are read by others, before they join the main one.");
 const GOES_BACK: &str = later("Brings your files back as they were before.");
 
 /// Title of the tooltip, and what the action does for somebody who does not know Git.
@@ -19,6 +20,8 @@ const DESCRIPTIONS: &[(&str, &str)] = &[
     ("Stash all changes", later("Puts your changes aside, and your files go back to the last commit. Pop the stash to get them back.")),
     ("New changelist", later("A group of changes, to commit them apart from the others.")),
     ("New branch", later("Starts another line of work from the current commit.")),
+    ("Pull requests", REQUESTS),
+    ("Merge requests", REQUESTS),
     ("Manage remotes", later("Servers that the repository gets commits from, and sends them to.")),
     ("Show blame", later("Tells who last changed each line, and in which commit.")),
     ("Rollback", later("Brings files back to the last commit. Your versions go to the recycle bin.")),
@@ -50,6 +53,41 @@ fn description(title: &str) -> Option<&'static str> {
 /// Whether the tooltip says more than the name of the button. Asked each time the button is drawn.
 pub fn is_explained(title: &str) -> bool {
     known(title).is_some()
+}
+
+/// Tooltip of a button: its title, and something that changes on its last line.
+#[derive(Clone)]
+pub struct Hint {
+    pub title: SharedString,
+    state: Option<String>,
+}
+
+impl Hint {
+    pub fn with_state(self, state: impl Into<String>) -> Self {
+        Self { state: Some(state.into()), ..self }
+    }
+
+    pub fn show(&self, window: &mut Window, cx: &mut App) -> AnyView {
+        tip_with(self.title.clone(), self.state.clone(), window, cx)
+    }
+}
+
+impl From<SharedString> for Hint {
+    fn from(title: SharedString) -> Self {
+        Self { title, state: None }
+    }
+}
+
+impl From<&'static str> for Hint {
+    fn from(title: &'static str) -> Self {
+        SharedString::from(title).into()
+    }
+}
+
+impl From<String> for Hint {
+    fn from(title: String) -> Self {
+        SharedString::from(title).into()
+    }
 }
 
 pub fn tip(title: impl Into<SharedString>, window: &mut Window, cx: &mut App) -> AnyView {

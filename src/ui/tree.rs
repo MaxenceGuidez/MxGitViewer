@@ -104,7 +104,7 @@ mod tests {
     fn a_repository_inside_is_one_row_with_its_name() {
         let changes: Vec<FileChange> = ["inner/", "libs/other/", "libs/a.rs"]
             .iter()
-            .map(|path| FileChange { path: (*path).to_owned(), old_path: None, kind: ChangeKind::Untracked })
+            .map(|path| FileChange::new(*path, ChangeKind::Untracked))
             .collect();
         let rows: Vec<TreeRow> = tree_rows(&changes, &[0, 1, 2], &|_| true);
         let labels: Vec<(usize, &str)> = rows
@@ -121,7 +121,7 @@ mod tests {
     fn merges_single_child_directories_and_lists_them_first() {
         let changes: Vec<FileChange> = ["README.md", "app/src/ui/a.rs", "app/src/ui/b.rs", "app/src/main.rs"]
             .iter()
-            .map(|path| FileChange { path: (*path).to_owned(), old_path: None, kind: ChangeKind::Modified })
+            .map(|path| FileChange::new(*path, ChangeKind::Modified))
             .collect();
         let rows: Vec<TreeRow> = tree_rows(&changes, &[0, 1, 2, 3], &|_| true);
         let labels: Vec<(usize, String)> = rows

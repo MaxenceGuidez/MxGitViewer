@@ -4,7 +4,7 @@ use super::model::{RepoModel, native_path};
 use super::motion::{self, Asker, Cue, LiveIcon, Motion, REFRESH};
 use super::properties_dialog::PropertiesDialog;
 use super::theme::*;
-use super::tips::{self, tip};
+use super::tips::{self, Hint};
 use gpui::{
     AnyElement, App, ClickEvent, ClipboardItem, Context, DispatchPhase, Div, ElementId, Entity, Hsla, InteractiveElement as _, IntoElement,
     MouseDownEvent, MouseExitEvent, MouseMoveEvent, ParentElement as _, Pixels, Render, RenderOnce, Rgba, SharedString, Stateful,
@@ -40,7 +40,7 @@ pub fn icon(name: &str, size: impl Into<Pixels>, color: impl Into<Hsla>) -> Svg 
     svg().path(format!("icons/{name}.svg")).size(size.into()).flex_none().text_color(color.into())
 }
 
-pub fn icon_button(id: impl Into<ElementId>, name: &str, tooltip: impl Into<SharedString>, is_enabled: bool) -> Stateful<Div> {
+pub fn icon_button(id: impl Into<ElementId>, name: &str, tooltip: impl Into<Hint>, is_enabled: bool) -> Stateful<Div> {
     let color: Rgba = rgb(if is_enabled { TEXT } else { DISABLED });
     let id: ElementId = id.into();
     let drawing: LiveIcon = LiveIcon { id: id.clone(), name: name.to_owned(), size: px(15.), color, is_enabled };
@@ -48,7 +48,7 @@ pub fn icon_button(id: impl Into<ElementId>, name: &str, tooltip: impl Into<Shar
 }
 
 /// Icon button as thin as the line of text it ends.
-pub fn small_button(id: impl Into<ElementId>, name: &str, tooltip: impl Into<SharedString>) -> Stateful<Div> {
+pub fn small_button(id: impl Into<ElementId>, name: &str, tooltip: impl Into<Hint>) -> Stateful<Div> {
     let id: ElementId = id.into();
     let drawing: LiveIcon =
         LiveIcon { id: id.clone(), name: name.to_owned(), size: px(13.), color: rgb(TEXT_DIM), is_enabled: true };
@@ -75,9 +75,9 @@ pub fn running_button(
 }
 
 /// Button of a drawing that already moves.
-pub fn drawn_button(id: impl Into<ElementId>, drawing: impl IntoElement, tooltip: impl Into<SharedString>, is_enabled: bool) -> Stateful<Div> {
-    let tooltip: SharedString = tooltip.into();
-    let name: SharedString = tooltip.clone();
+pub fn drawn_button(id: impl Into<ElementId>, drawing: impl IntoElement, tooltip: impl Into<Hint>, is_enabled: bool) -> Stateful<Div> {
+    let tooltip: Hint = tooltip.into();
+    let name: SharedString = tooltip.title.clone();
     div()
         .id(id)
         .on_click(move |_, _, _| match is_enabled {
@@ -93,7 +93,7 @@ pub fn drawn_button(id: impl Into<ElementId>, drawing: impl IntoElement, tooltip
         .when(is_enabled, |button| {
             button.hover(|style| style.bg(rgb(CONTROL_HOVER))).active(|style| style.bg(rgb(CONTROL_ACTIVE)))
         })
-        .tooltip(move |window, cx| tip(tooltip.clone(), window, cx))
+        .tooltip(move |window, cx| tooltip.show(window, cx))
         .child(drawing)
 }
 
@@ -146,7 +146,7 @@ pub fn clicks(count: usize) -> &'static str {
 }
 
 /// Icon button that stays lit while its option is on.
-pub fn toggle_button(id: impl Into<ElementId>, name: &str, tooltip: impl Into<SharedString>, is_on: bool) -> Stateful<Div> {
+pub fn toggle_button(id: impl Into<ElementId>, name: &str, tooltip: impl Into<Hint>, is_on: bool) -> Stateful<Div> {
     icon_button(id, name, tooltip, true).when(is_on, |button| button.bg(rgb(SELECTION)))
 }
 
@@ -160,7 +160,7 @@ pub fn button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> TextB
     let (id, label): (ElementId, SharedString) = (id.into(), label.into());
     let button: Button =
         Button::new(id.clone()).h(CONTROL_HEIGHT).px(px(0.)).accessibility_label(label.clone());
-    TextButton { id, label, button, filled: None, is_disabled: false }
+    TextButton { id, label, button, glyph: None, filled: None, is_disabled: false }
 }
 
 /// Field whose hint follows the language, for the ones that stay while it changes.
@@ -181,12 +181,19 @@ pub struct TextButton {
     id: ElementId,
     label: SharedString,
     button: Button,
+    /// Drawn before the name.
+    glyph: Option<AnyElement>,
     /// Part of its work that is done, from 0 to 1.
     filled: Option<f32>,
     is_disabled: bool,
 }
 
 impl TextButton {
+    pub fn glyph(mut self, glyph: impl IntoElement) -> Self {
+        self.glyph = Some(glyph.into_any_element());
+        self
+    }
+
     pub fn filled(mut self, part: Option<f32>) -> Self {
         self.filled = part;
         self
@@ -250,7 +257,7 @@ impl RenderOnce for TextButton {
                     .id("label")
                     // a reason to be greyed out is the tooltip of the button itself
                     .when(!self.is_disabled && tips::is_explained(&name), |label| {
-                        label.tooltip(move |window, cx| tip(name.clone(), window, cx))
+                        label.tooltip(move |window, cx| tips::tip(name.clone(), window, cx))
                     })
                     .relative()
                     .left(place.x)
@@ -260,7 +267,9 @@ impl RenderOnce for TextButton {
                     // the space around the name is here, so that what covers the button covers all of it
                     .h(CONTROL_HEIGHT)
                     .px(px(12.))
+                    .gap(px(6.))
                     .text_size(FONT_SIZE)
+                    .children(self.glyph)
                     .child(self.label),
             )
             .child(motion::pressing(self.id, !self.is_disabled, window))
@@ -673,6 +682,11 @@ pub fn empty_state(message: impl Into<SharedString>) -> Div {
 pub fn path_icon(path: &str) -> AnyElement {
     if path.ends_with('/') { return icon("folder-git-2", px(14.), rgb(FOLDER)).into_any_element(); }
     file_icon(split_path(path).1)
+}
+
+pub fn change_icon(change: &FileChange) -> AnyElement {
+    if change.submodule.is_some() { return icon("folder-git-2", px(14.), rgb(FOLDER)).into_any_element(); }
+    path_icon(&change.path)
 }
 
 pub fn file_label(change: &FileChange) -> Div {

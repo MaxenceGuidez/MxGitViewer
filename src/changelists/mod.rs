@@ -358,7 +358,7 @@ mod tests {
     use super::*;
 
     fn modified(path: &str) -> FileChange {
-        FileChange { path: path.to_owned(), old_path: None, kind: ChangeKind::Modified }
+        FileChange::new(path, ChangeKind::Modified)
     }
 
     fn locate(root: &Path) -> Store {

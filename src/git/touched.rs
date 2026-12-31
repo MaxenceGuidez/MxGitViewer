@@ -110,7 +110,7 @@ pub fn read(workdir: &Path, git_dir: &Path, known: &Status, touched: &Touched) -
 }
 
 /// Submodules and repositories inside this one count as a single path.
-fn is_in_other_repository(workdir: &Path, path: &str) -> bool {
+pub fn is_in_other_repository(workdir: &Path, path: &str) -> bool {
     let ends = path.match_indices('/').map(|(end, _)| end).chain([path.len()]);
     ends.into_iter().any(|end| workdir.join(&path[..end]).join(".git").exists())
 }

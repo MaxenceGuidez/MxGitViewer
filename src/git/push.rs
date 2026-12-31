@@ -136,6 +136,12 @@ pub fn follows_tags(workdir: &Path) -> bool {
         .is_ok_and(|value| value.trim_ascii() == b"true")
 }
 
+/// Whether to refuse a commit whose submodules are nowhere else, unless the user told Git what to do with them.
+fn checks_submodules(workdir: &Path) -> bool {
+    workdir.join(".gitmodules").exists()
+        && command::read(workdir, &["config", "--get-regexp", "^(push\\.recursesubmodules|submodule\\.recurse)$"]).is_err()
+}
+
 /// Sends the branch when there is a place for it, then the tags: they never leave without their commits.
 pub fn send(workdir: &Path, remote: &str, branch: Option<(&str, &Destination)>, tags: &[String]) -> Result<()> {
     if let Some((branch, place)) = branch {
@@ -143,6 +149,9 @@ pub fn send(workdir: &Path, remote: &str, branch: Option<(&str, &Destination)>, 
         let mut args: Vec<&str> = vec!["push", "--no-follow-tags"];
         if place.becomes_upstream {
             args.push("--set-upstream");
+        }
+        if checks_submodules(workdir) {
+            args.push("--recurse-submodules=check");
         }
         args.extend(["--", remote, &refspec]);
         command::run(workdir, &args)?;

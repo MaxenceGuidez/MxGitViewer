@@ -6,7 +6,7 @@ use super::git_dialog::GitDialog;
 use super::identity_dialog::IdentityDialog;
 use super::layout::{self, Divider, DraggedDivider, GAP, Resize, SharedLayout, is_simple, layout, update_layout};
 use super::log_panel::LogPanel;
-use super::model::{Document, ModelEvent, RepoModel};
+use super::model::{Document, ModelEvent, RepoModel, native_path};
 use super::motion::Slide;
 use super::operation;
 use super::push_dialog::ask_push;
@@ -648,6 +648,7 @@ fn remedy_name(remedy: &Remedy) -> &'static str {
         Remedy::InstallGit => tr("Install Git"),
         Remedy::TrustOwner(_) => tr("Trust this folder"),
         Remedy::ManageRemotes => tr("Manage remotes"),
+        Remedy::OpenSubmodule(_) => tr("Open the submodule"),
     }
 }
 
@@ -661,6 +662,9 @@ fn apply(remedy: &Remedy, model: &Entity<RepoModel>, window: &mut Window, cx: &m
         Remedy::Introduce => IdentityDialog::open(tr("Save"), window, cx, |_, _| {}),
         Remedy::InstallGit => GitDialog::open(window, cx),
         Remedy::ManageRemotes => RemotesDialog::open(model.clone(), false, window, cx),
+        Remedy::OpenSubmodule(path) => model.update(cx, |model, cx| {
+            cx.emit(ModelEvent::OpenRepository(native_path(&model.workdir, path)));
+        }),
         Remedy::TrustOwner(folder) => {
             let folder: String = folder.clone();
             model.update(cx, |model, cx| {

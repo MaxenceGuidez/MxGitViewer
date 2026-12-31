@@ -6,7 +6,7 @@ use super::theme::*;
 use super::time;
 use super::tree::{Node, TreeRow, flat_rows, tree_rows};
 use super::widgets::{
-    button, copy, dragged_label, empty_state, file_label, icon, icon_button, path_icon, path_menus,
+    button, copy, dragged_label, empty_state, file_label, icon, icon_button, change_icon, path_menus,
     ref_label, selectable, toggle_button, toolbar,
     MenuEntry as _,
 };
@@ -27,6 +27,7 @@ use mx_git_viewer::git::details::{CommitDetails, Person};
 use mx_git_viewer::git::diff::DiffSource;
 use mx_git_viewer::git::refs::{RefKind, Refs};
 use mx_git_viewer::git::status::FileChange;
+use mx_git_viewer::git::submodules::SubmoduleChange;
 use mx_git_viewer::git::tags::Annotation;
 use rustc_hash::FxHashSet;
 use std::ops::Range;
@@ -242,7 +243,7 @@ impl DetailsPanel {
                         base.when(is_selected, |row| row.bg(rgb(SELECTION)))
                             .when(!is_selected, |row| row.hover(|style| style.bg(rgb(HOVER))))
                             .child(div().flex_none().w(px(if self.was_flat { 0. } else { 14. })))
-                            .child(path_icon(&change.path))
+                            .child(change_icon(change))
                             .child(file_label(change))
                             .child(secondary_label(change, self.was_flat))
                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -493,7 +494,12 @@ pub fn secondary_label(change: &FileChange, is_flat: bool) -> impl IntoElement {
         Some(old_path) => text!("from {old_path}", old_path),
         None => {
             let directory: &str = if is_flat { change.directory() } else { "" };
-            let nature: &str = if change.is_repository() { tr("Git repository") } else { "" };
+            let nature: &str = match change.submodule {
+                _ if change.is_repository() => tr("Git repository"),
+                Some(SubmoduleChange { is_moved: false, is_dirty: true }) => tr("Submodule, files changed inside"),
+                Some(_) => tr("Submodule"),
+                None => "",
+            };
             [directory, nature].into_iter().filter(|part| !part.is_empty()).collect::<Vec<&str>>().join(", ")
         }
     };

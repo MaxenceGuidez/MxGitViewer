@@ -34,6 +34,8 @@ Speed is the main feature: judge every change by its cost at startup, on refresh
   - `line_changes.rs`: lines of a file that changed since the last commit, for the marks beside its text
   - `rewrite.rs`: interactive rebase, reset and force push, with the place where the branch was before in
     `.git/mx-git-viewer/rewrites.json`
+  - `submodules.rs`: repositories inside of this one, the commits that they go through, and how to get the missing ones
+  - `hosts.rs`: sites that host repositories, found from an address, with their pages
   - `remotes.rs`: servers of the repository, read from its configuration along with the refs. The first one is the default
   - `tags.rs`: annotated tags
   - `push.rs`: where a branch can go, the commits and the tags that the server does not have, and the push itself
@@ -65,7 +67,8 @@ Speed is the main feature: judge every change by its cost at startup, on refresh
   - `widgets.rs`: shared buttons, fields and checkboxes; `CONTROL_HEIGHT` in `theme.rs` gives them all the same height
   - `repo_view.rs`: arranges the panels from `Layout`; `layout.rs` holds the current one and moves borders
   - `status_bar.rs`: the repository and the path of the file on screen, which can be clicked, and what is running. It never
-    changes its height: the panels would move
+    changes its height: the panels would move. Every folder of the path that is a repository has its icon, and the
+    path of a file from outside is orange
   - `viewer_panel.rs`: background of the window, tabs of files and diffs, each one a `DiffPanel`
   - `diff_view.rs`: both sides of a diff, each one a `FileEditor`, kept level, with the boxes of the commit in between
   - `merge_view.rs`: a file in conflict in three `FileEditor`s: yours, the result, theirs
@@ -73,6 +76,7 @@ Speed is the main feature: judge every change by its cost at startup, on refresh
     of a diff, and why it cannot be edited
   - `blame_column.rs`: the blame beside the text of a `FileEditor`, for a file or a side of a diff
   - `file_icons.rs`: icon of every type of file, from its name; drawings are masks of one color in `assets/icons/files`
+  - `layers.rs`: draws masks over each other, each one with its color, for these icons and the logos of `host_logos.rs`
   - `search_bar.rs`: the only search and replace bar. Each text and each page has its own, through `Searchable`
   - `drops.rs`: files dragged from other applications and to them, between Windows and GPUI
   - `properties_dialog.rs`: properties of a file or a folder
@@ -82,6 +86,7 @@ Speed is the main feature: judge every change by its cost at startup, on refresh
   - `markdown_view.rs`: draws Markdown, in place of the text of a `DiffPanel`
   - `tab_strip.rs`: row of tabs that scrolls, shared by the title bar and the viewer
   - `workspace.rs`: title bar and open projects; `branch_picker.rs`: its list of branches
+  - `branch_actions.rs`: what this list and the toolbar of the history both offer
   - `settings_dialog.rs`: pages of the settings; add one to `Page`
   - `updates.rs`: page of the versions of a `Product`, Git or the application, and their installation
   - `help_dialog.rs`: words of Git, icons, colors and shortcuts. Every new one goes there too. `paged_dialog.rs`
@@ -200,6 +205,13 @@ What they all follow:
 - Ask an answer to the button with `Asker::last`, before the work starts, then `answer`. `RepoModel::execute` already does
   for refusals, and `copy` for its check
 - A new button gets its press from `widgets.rs`. A new icon only gets a gesture of its own when it can act what it does
+
+## Pull requests
+
+- `hosts.rs` knows the hosts and their pages, `host_logos.rs` their logos and their words: GitLab says merge request
+- They open from the list of branches, under "Manage remotes", and from the toolbar of the history. Never from the title
+  bar, and nowhere in the simple interface
+- `branch_actions.rs` has what both of these places offer, once: names, drawings, tooltips and what they do
 
 ## Languages
 

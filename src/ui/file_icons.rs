@@ -1,10 +1,7 @@
-use gpui::{
-    AnyElement, App, Bounds, Element, ElementId, GlobalElementId, InspectorElementId, IntoElement, LayoutId, Pixels,
-    SharedString, Style, TransformationMatrix, Window, px, rgb, size,
-};
+use super::layers::{Drawing, Layers, drawing};
+use gpui::{AnyElement, IntoElement as _, Pixels, SharedString, px};
 use mx_git_viewer::images;
 use rustc_hash::{FxHashMap, FxHashSet};
-use std::panic::Location;
 use std::sync::LazyLock;
 
 const SIZE: Pixels = px(16.);
@@ -30,34 +27,17 @@ const PINK: u32 = 0xe57ab0;
 const PURPLE: u32 = 0xb086e8;
 const VIOLET: u32 = 0x8558d8;
 
-/// A drawing of a single color: the graphics card only keeps its shape.
-#[derive(Clone, Copy)]
-struct Layer {
-    path: &'static str,
-    content: &'static [u8],
-    color: u32,
-}
-
-/// Layers over each other, the first one at the back.
-type Icon = &'static [Layer];
-
 /// Drawings of `assets/icons/files`, each one with its color.
 macro_rules! icon {
-    ($($name:literal $color:expr),+) => {
-        &[$(Layer {
-            path: concat!("icons/files/", $name, ".svg"),
-            content: include_bytes!(concat!("../../assets/icons/files/", $name, ".svg")),
-            color: $color,
-        }),+]
-    };
+    ($($layers:tt)+) => { drawing!("files", $($layers)+) };
 }
 
-const PLAIN: Icon = icon!("file" GREY);
-const PICTURE: Icon = icon!("image" GREEN);
+const PLAIN: Drawing = icon!("file" GREY);
+const PICTURE: Drawing = icon!("image" GREEN);
 
 /// Names of files, in lower case. They stand for the ones that add something to them too: ".env" for ".env.local",
 /// "vite.config" for "vite.config.ts", "readme" for "README.md" and "dockerfile" for "Dockerfile.dev".
-const NAMES: &[(Icon, &[&str])] = &[
+const NAMES: &[(Drawing, &[&str])] = &[
     // Git and its hosts
     (icon!("git" RUST), &[
         ".gitignore", ".gitattributes", ".gitmodules", ".gitconfig", ".gitkeep", ".keep", ".mailmap", ".gitmessage",
@@ -238,7 +218,7 @@ const NAMES: &[(Icon, &[&str])] = &[
 ];
 
 /// Extensions, in lower case, the longest ones first: "d.ts" goes before "ts".
-const EXTENSIONS: &[(Icon, &[&str])] = &[
+const EXTENSIONS: &[(Drawing, &[&str])] = &[
     // JavaScript and the web
     (icon!("tile" BLUE, "letters-ts" WHITE), &["ts", "mts", "cts"]),
     (icon!("tile-outline" BLUE, "letters-ts" BLUE), &["d.ts", "d.mts", "d.cts"]),
@@ -591,7 +571,7 @@ const EXTENSIONS: &[(Icon, &[&str])] = &[
 /// Written by people: the name tells more about these files than their extension.
 const PROSE: &[&[u8]] = &[b"md", b"markdown", b"mdx", b"txt", b"rst", b"adoc", b"asciidoc", b"org", b"html", b"rtf"];
 
-type Table = FxHashMap<&'static [u8], Icon>;
+type Table = FxHashMap<&'static [u8], Drawing>;
 
 struct Tables {
     names: Table,
@@ -599,7 +579,7 @@ struct Tables {
 }
 
 static TABLES: LazyLock<Tables> = LazyLock::new(|| {
-    let collect = |rows: &'static [(Icon, &[&str])]| -> Table {
+    let collect = |rows: &'static [(Drawing, &[&str])]| -> Table {
         rows.iter().flat_map(|(icon, keys)| keys.iter().map(|key| (key.as_bytes(), *icon))).collect()
     };
     let mut extensions: Table = collect(EXTENSIONS);
@@ -613,7 +593,7 @@ static TABLES: LazyLock<Tables> = LazyLock::new(|| {
 const LONGEST: usize = 64;
 
 /// Runs for every row on screen at each frame: it neither allocates nor reads anything.
-fn find(name: &str) -> Icon {
+fn find(name: &str) -> Drawing {
     let name: &[u8] = name.as_bytes();
     let mut buffer: [u8; LONGEST] = [0; LONGEST];
     // only the end of a long name matters
@@ -624,7 +604,7 @@ fn find(name: &str) -> Icon {
     find_lower(lower).unwrap_or(PLAIN)
 }
 
-fn find_lower(name: &[u8]) -> Option<Icon> {
+fn find_lower(name: &[u8]) -> Option<Drawing> {
     let Tables { names, extensions }: &Tables = &TABLES;
     if let Some(icon) = names.get(name) {
         return Some(icon);
@@ -639,7 +619,7 @@ fn find_lower(name: &[u8]) -> Option<Icon> {
         }
         end = memchr::memrchr(b'.', &name[..end])?;
     }
-    let start: Option<&Icon> = names.get(&name[..first]);
+    let start: Option<&Drawing> = names.get(&name[..first]);
     if start.is_some() && PROSE.contains(&&name[last + 1..]) {
         return start.copied();
     }
@@ -648,7 +628,7 @@ fn find_lower(name: &[u8]) -> Option<Icon> {
 
 /// A drawing with every name and extension that it stands for.
 pub struct FileKind {
-    icon: Icon,
+    icon: Drawing,
     keys: Vec<String>,
     /// The same ones, to display.
     pub names: SharedString,
@@ -656,14 +636,14 @@ pub struct FileKind {
 
 impl FileKind {
     pub fn icon(&self) -> AnyElement {
-        FileIcon(self.icon).into_any_element()
+        Layers { drawing: self.icon, size: SIZE }.into_any_element()
     }
 }
 
 static KINDS: LazyLock<Vec<FileKind>> = LazyLock::new(|| {
     let mut places: FxHashMap<Vec<(&str, u32)>, usize> = FxHashMap::default();
-    let mut kinds: Vec<(Icon, Vec<String>)> = Vec::new();
-    let mut add = |icon: Icon, keys: Vec<String>| {
+    let mut kinds: Vec<(Drawing, Vec<String>)> = Vec::new();
+    let mut add = |icon: Drawing, keys: Vec<String>| {
         let look: Vec<(&str, u32)> = icon.iter().map(|layer| (layer.path, layer.color)).collect();
         let place: usize = *places.entry(look).or_insert(kinds.len());
         match kinds.get_mut(place) {
@@ -713,64 +693,9 @@ pub fn search(query: &str) -> Vec<&'static FileKind> {
     found.into_iter().map(|(_, kind)| kind).collect()
 }
 
-/// Paints the layers without an element for each of them.
-struct FileIcon(Icon);
-
-impl Element for FileIcon {
-    type RequestLayoutState = ();
-    type PrepaintState = ();
-
-    fn id(&self) -> Option<ElementId> {
-        None
-    }
-
-    fn source_location(&self) -> Option<&'static Location<'static>> {
-        None
-    }
-
-    fn request_layout(
-        &mut self,
-        _: Option<&GlobalElementId>,
-        _: Option<&InspectorElementId>,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> (LayoutId, ()) {
-        let style: Style = Style { size: size(SIZE.into(), SIZE.into()), flex_shrink: 0., ..Style::default() };
-        (window.request_layout(style, [], cx), ())
-    }
-
-    fn prepaint(
-        &mut self,
-        _: Option<&GlobalElementId>,
-        _: Option<&InspectorElementId>,
-        _: Bounds<Pixels>,
-        _: &mut (),
-        _: &mut Window,
-        _: &mut App,
-    ) {
-    }
-
-    fn paint(
-        &mut self,
-        _: Option<&GlobalElementId>,
-        _: Option<&InspectorElementId>,
-        bounds: Bounds<Pixels>,
-        _: &mut (),
-        _: &mut (),
-        window: &mut Window,
-        cx: &mut App,
-    ) {
-        for layer in self.0 {
-            let path: SharedString = SharedString::new_static(layer.path);
-            let color: gpui::Hsla = rgb(layer.color).into();
-            let _ = window.paint_svg(bounds, path, Some(layer.content), TransformationMatrix::unit(), color, cx);
-        }
-    }
-}
-
-/// Icon telling the file type apart at a glance, always as wide so that names line up.
+/// Drawing telling the file type apart at a glance, always as wide so that names line up.
 pub fn file_icon(name: &str) -> AnyElement {
-    FileIcon(find(name)).into_any_element()
+    Layers { drawing: find(name), size: SIZE }.into_any_element()
 }
 
 #[cfg(test)]

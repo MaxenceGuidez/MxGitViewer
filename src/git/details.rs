@@ -1,4 +1,5 @@
 use super::status::{ChangeKind, FileChange};
+use super::submodules::SubmoduleChange;
 use anyhow::{Context as _, Result};
 use gix::ObjectId;
 use gix::object::tree::diff::ChangeDetached;
@@ -86,9 +87,12 @@ fn file_change(change: ChangeDetached) -> Option<FileChange> {
         }
     };
     if mode.is_tree() { return None; }
+    let submodule: Option<SubmoduleChange> =
+        mode.is_commit().then_some(SubmoduleChange { is_moved: true, is_dirty: false });
     Some(FileChange {
         path: path.to_string(),
         old_path: old_path.filter(|_| kind == ChangeKind::Renamed).map(|path| path.to_string()),
         kind,
+        submodule,
     })
 }

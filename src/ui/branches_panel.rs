@@ -1,3 +1,5 @@
+use super::branch_actions::BranchAction;
+use super::host_logos::{logo, new_request_name};
 use super::layout::{is_expert, is_simple};
 use super::model::{CHECKING_OUT, ForcePush, RepoModel};
 use super::motion::Unfold;
@@ -6,7 +8,7 @@ use super::push_dialog::ask_push;
 use super::remotes_dialog::RemotesDialog;
 use super::rewriting::{ask_force_push, expert_entry};
 use super::theme::*;
-use super::widgets::{MenuEntry as _, clicks, copy, icon, icon_button, hinted, search_field, toolbar};
+use super::widgets::{MenuEntry as _, clicks, copy, icon, hinted, search_field, toolbar};
 use gpui::{
     AnyElement, App, AppContext as _, ClickEvent, Context, Entity, InteractiveElement as _, IntoElement, MouseButton,
     ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
@@ -16,6 +18,7 @@ use gpui_component::input::{InputEvent, InputState};
 use gpui_component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
 use gpui_component::scroll::Scrollbar;
 use mx_git_viewer::git::ObjectId;
+use mx_git_viewer::git::hosts::Host;
 use mx_git_viewer::git::log::{Scope, Snapshot};
 use mx_git_viewer::git::refs::{RefKind, Refs};
 use mx_git_viewer::git::remotes::Remote;
@@ -43,11 +46,18 @@ struct Row {
     depth: usize,
     label: SharedString,
     target: Target,
-    glyph: Option<(&'static str, u32)>,
+    glyph: Option<Glyph>,
 }
 
-/// Name, target, and optional icon with its color.
-type Entry<'a> = (&'a str, Target, Option<(&'static str, u32)>);
+#[derive(Clone, Copy, Debug)]
+enum Glyph {
+    /// With its color.
+    Icon(&'static str, u32),
+    Host(Host),
+}
+
+/// Name, target, and optional icon.
+type Entry<'a> = (&'a str, Target, Option<Glyph>);
 
 pub struct BranchesPanel {
     model: Entity<RepoModel>,
@@ -100,14 +110,14 @@ impl BranchesPanel {
                     let is_current: bool =
                         kind == RefKind::Local && snapshot.refs.current_branch() == Some(reference.name.as_str());
                     let leaf: &str = reference.name.rsplit('/').next().unwrap_or(&reference.name);
-                    let glyph: (&'static str, u32) = match kind {
+                    let (glyph, color): (&'static str, u32) = match kind {
                         _ if is_current => ("tag", YELLOW),
                         RefKind::Tag => ("tag", tag_color(model.sent_tags.contains(&reference.name))),
                         _ if matches!(leaf, "main" | "master") => ("star", YELLOW),
                         _ => ("git-branch", TEXT_DIM),
                     };
                     let target: Target = Target::Reference { kind, name: reference.name.clone(), id: reference.target };
-                    (reference.name.as_str(), target, Some(glyph))
+                    (reference.name.as_str(), target, Some(Glyph::Icon(glyph, color)))
                 })
                 .collect();
             if references.is_empty() { continue; }
@@ -123,8 +133,15 @@ impl BranchesPanel {
                     depth: 1,
                     label: stash.message.clone().into(),
                     target: Target::Stash { reference: stash.reference.clone(), message: stash.message.clone() },
-                    glyph: Some(("archive", TEXT_DIM)),
+                    glyph: Some(Glyph::Icon("archive", TEXT_DIM)),
                 }));
+            }
+        }
+        for row in &mut rows {
+            let Target::Group(key) = &row.target else { continue };
+            let Some((REMOTE_SECTION, remote)) = key.split_once('/') else { continue };
+            if let Some(hosted) = snapshot.refs.hosted(remote.trim_end_matches('/')) {
+                row.glyph = Some(Glyph::Host(hosted.host));
             }
         }
         self.rows = rows;
@@ -137,7 +154,7 @@ impl BranchesPanel {
         depth: usize,
         label: &str,
         key: String,
-        glyph: Option<(&'static str, u32)>,
+        glyph: Option<Glyph>,
         query: &str,
     ) -> bool {
         let is_open: bool = !query.is_empty() || !self.collapsed.contains(&key);
@@ -166,7 +183,7 @@ impl BranchesPanel {
             let prefix: String = format!("{base}{folder}/");
             let length: usize = references[start..].iter().take_while(|(name, _, _)| name.starts_with(&prefix)).count();
             let key: String = format!("{section}/{prefix}");
-            if self.push_group(rows, depth, folder, key, Some(("folder", FOLDER)), query) {
+            if self.push_group(rows, depth, folder, key, Some(Glyph::Icon("folder", FOLDER)), query) {
                 self.push_references(rows, &references[start..start + length], &prefix, section, depth + 1, query);
             }
             start += length;
@@ -240,7 +257,10 @@ impl BranchesPanel {
                         Some(is_open) => self.unfold.chevron(index, is_open).into_any_element(),
                         None => div().flex_none().w(px(14.)).into_any_element(),
                     })
-                    .when_some(row.glyph, |element, (name, color)| element.child(icon(name, px(14.), rgb(color))))
+                    .children(row.glyph.map(|glyph| match glyph {
+                        Glyph::Icon(name, color) => icon(name, px(14.), rgb(color)).into_any_element(),
+                        Glyph::Host(host) => logo(host, px(14.)).into_any_element(),
+                    }))
                     .child(
                         div()
                             .flex_1()
@@ -344,10 +364,15 @@ fn reference_menu(menu: PopupMenu, model: &Entity<RepoModel>, kind: RefKind, nam
     }
     menu = menu.separator();
     if kind == RefKind::Local {
-        let (pushing, name): (Entity<RepoModel>, String) = (model.clone(), name.to_owned());
+        let (pushing, pushed): (Entity<RepoModel>, String) = (model.clone(), name.to_owned());
         menu = menu.item(PopupMenuItem::new(tr("Push")).on_choose(move |_, window, cx| {
-            ask_push(&pushing, Some(&name), Vec::new(), window, cx);
+            ask_push(&pushing, Some(&pushed), Vec::new(), window, cx);
         }));
+    }
+    if matches!(kind, RefKind::Local | RefKind::Remote) && !is_simple(cx) {
+        menu = request_entry(menu, &state.snapshot.refs, kind, name);
+    }
+    if kind == RefKind::Local {
         // what the server has and this branch does not
         let force_push: Option<ForcePush> =
             state.snapshot.refs.head_target().filter(|_| is_current).and_then(|head| state.force_push_over(Some(&head)));
@@ -394,6 +419,25 @@ fn reference_menu(menu: PopupMenu, model: &Entity<RepoModel>, kind: RefKind, nam
     menu.separator().item(PopupMenuItem::new(tr("Copy name")).on_choose(move |_, window, cx| {
         copy(copied.clone(), tr("Name"), window, cx);
     }))
+}
+
+/// Opens the page that asks to add a branch to the main one, on the sites that have some.
+fn request_entry(menu: PopupMenu, refs: &Refs, kind: RefKind, name: &str) -> PopupMenu {
+    let on_server: Option<&str> = match kind {
+        RefKind::Remote => Some(name),
+        _ => refs.upstreams.get(name).map(String::as_str).filter(|upstream| refs.find(RefKind::Remote, upstream).is_some()),
+    };
+    let place: Option<(&str, &str)> = on_server.and_then(|branch| refs.split_remote(branch));
+    let Some(hosted) = place.map_or_else(|| refs.main_hosted(), |(remote, _)| refs.hosted(remote)) else { return menu };
+    if matches!(place.map_or(name, |(_, branch)| branch), "main" | "master") { return menu; }
+    let page: Option<String> = place.map(|(_, branch)| hosted.new_request(branch));
+    let refusal: Option<&'static str> = page.is_none().then_some(later("The server does not have this branch yet: push it first"));
+    let item: PopupMenuItem = PopupMenuItem::new(new_request_name(hosted.host)).on_choose(move |_, _, cx| {
+        if let Some(page) = &page {
+            cx.open_url(page);
+        }
+    });
+    menu.item(item.unless(refusal))
 }
 
 /// Arguments of git, from a name and the answer of the user.
@@ -530,6 +574,7 @@ impl Render for BranchesPanel {
         let count: usize = self.rows.len();
         let panel: Entity<Self> = cx.entity();
         let model: Entity<RepoModel> = self.model.clone();
+        let actions: Vec<BranchAction> = BranchAction::all(&model.read(cx).snapshot.refs, !is_simple(cx));
         div()
             .flex()
             .flex_col()
@@ -537,14 +582,7 @@ impl Render for BranchesPanel {
             .child(
                 toolbar()
                     .child(div().flex_1().child(search_field(&self.search)))
-                    .child(icon_button("new-branch", "plus", tr("New branch"), true).on_click(cx.listener(
-                        |this, _, window, cx| ask_new_branch(&this.model, "HEAD".into(), window, cx),
-                    )))
-                    .when(!is_simple(cx), |bar| {
-                        bar.child(icon_button("remotes", "server", tr("Manage remotes"), true).on_click(cx.listener(
-                            |this, _, window, cx| RemotesDialog::open(this.model.clone(), false, window, cx),
-                        )))
-                    }),
+                    .children(actions.into_iter().map(|action| action.button(model.clone()))),
             )
             .child(
                 div()

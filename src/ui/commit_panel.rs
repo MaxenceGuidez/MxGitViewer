@@ -3,7 +3,7 @@ use super::inclusion::Inclusion;
 use super::drops;
 use super::file_picker::{Entry, FilePicker, Files};
 use super::layout::{self, Divider, DraggedDivider, GAP, Resize, SharedLayout, appearance, is_simple, layout, update_layout};
-use super::model::{Document, ModelEvent, RepoModel};
+use super::model::{Document, ModelEvent, RepoModel, native_path};
 use super::motion::{Asker, Cue, Motion, STASH, Slide, Unfold, beating, tucked};
 use super::operation::{self, HAS_CONFLICTS};
 use super::prompt::{self, Prompt};
@@ -13,14 +13,14 @@ use super::theme::*;
 use super::tree::{Node, TreeRow, flat_rows, tree_rows};
 use super::widgets::{
     hinted_text,
-    DraggedLabel, MenuEntry as _, button, checkbox, clicks, dragged_label, drawn_button, empty_state, file_label, icon, icon_button, panel_header,
-    path_icon, path_menus, refresh_button, selected_row, separator, toggle_button, toolbar, TextButton,
+    DraggedLabel, MenuEntry as _, NOT_ON_DISK, button, checkbox, clicks, dragged_label, drawn_button, empty_state, file_label, icon, icon_button, panel_header,
+    change_icon, close_button, path_menus, refresh_button, selected_row, separator, toggle_button, toolbar, TextButton,
 };
 use anyhow::{Context as _, Result};
 use gpui::{
     AnyElement, App, AppContext as _, ClickEvent, Context, Div, DragMoveEvent, Entity, InteractiveElement as _, IntoElement, MouseButton,
-    MouseDownEvent, ParentElement as _, Render, Size, Stateful, StatefulInteractiveElement as _, Styled as _, Subscription, Task,
-    UniformListScrollHandle, Window, div, prelude::FluentBuilder as _, px, relative, rgb, uniform_list,
+    MouseDownEvent, ParentElement as _, Render, SharedString, Size, Stateful, StatefulInteractiveElement as _, Styled as _, Subscription, Task,
+    UniformListScrollHandle, Window, div, prelude::FluentBuilder as _, px, relative, rgb, rgba, uniform_list,
 };
 use gpui_component::button::ButtonVariants as _;
 use gpui_component::input::{InputEvent, Textarea, TextareaState};
@@ -34,7 +34,8 @@ use mx_git_viewer::git::command::{self, CommitRequest};
 use mx_git_viewer::git::diff::DiffSource;
 use mx_git_viewer::git::ignore::ignore;
 use mx_git_viewer::git::status::{ChangeKind, FileChange, Operation, split_path};
-use mx_git_viewer::language::{later, tr};
+use mx_git_viewer::git::submodules;
+use mx_git_viewer::language::{counted, later, tr};
 use mx_git_viewer::text;
 use mx_git_viewer::logs;
 use mx_git_viewer::settings::{ConflictView, Panel, Zone};
@@ -85,6 +86,8 @@ pub struct CommitPanel {
     stashing: Motion,
     /// Set while a commit runs, with whether it is pushed next.
     committing: Option<bool>,
+    /// The user does not want these submodules.
+    is_missing_hidden: bool,
     unfold: Unfold,
     /// Grouping the rows were made with.
     was_flat: bool,
@@ -135,6 +138,7 @@ impl CommitPanel {
             motion: Motion::default(),
             stashing: Motion::default(),
             committing: None,
+            is_missing_hidden: false,
             unfold: Unfold::default(),
             was_flat: false,
             folding: Slide::new(!layout(cx).is_changes_flat),
@@ -662,7 +666,7 @@ impl CommitPanel {
                         };
                         this.include(paths, !is_all, cx);
                     })))
-                    .child(path_icon(&change.path))
+                    .child(change_icon(change))
                     .child(file_label(change))
                     .child(secondary_label(change, self.was_flat))
                     .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
@@ -751,6 +755,44 @@ impl CommitPanel {
         }))
     }
 
+    /// Offers the submodules that Git left empty.
+    fn render_missing(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let model: &RepoModel = self.model.read(cx);
+        let missing: &[String] = &model.missing_submodules;
+        if missing.is_empty() || self.is_missing_hidden { return None; }
+        let names: SharedString = missing.join("\n").into();
+        let text: String = counted(missing.len(), "1 submodule is missing", "{count} submodules are missing");
+        let bar: Div = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(8.))
+            .px(px(12.))
+            .py(px(8.))
+            .bg(rgba(BLUE_TINT))
+            .child(icon("folder-git-2", px(15.), rgb(LINK)))
+            .child(
+                div()
+                    .id("missing-submodules")
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .child(text)
+                    .tooltip(move |window, cx| Tooltip::new(names.clone()).build(window, cx)),
+            )
+            .child(
+                button("clone-submodules", tr("Clone"))
+                    .outline()
+                    .disabled(model.busy.is_some())
+                    .on_click(cx.listener(|this, _, _, cx| this.model.update(cx, RepoModel::download_submodules))),
+            )
+            .child(close_button("hide-missing").on_click(cx.listener(|this, _, _, cx| {
+                this.is_missing_hidden = true;
+                cx.notify();
+            })));
+        Some(bar)
+    }
+
     fn render_operation(&self, operation: Operation, cx: &mut Context<Self>) -> impl IntoElement {
         let name: &str = operation.name();
         let has_conflicts: bool = operation::has_conflicts(&self.model.read(cx).status);
@@ -785,6 +827,16 @@ impl CommitPanel {
                 cx.listener(move |this, _, window, cx| operation::ask_abort(&this.model, operation, window, cx)),
             ))
     }
+}
+
+/// Entry that opens a submodule as a repository of its own.
+fn submodule_entry(model: &Entity<RepoModel>, path: &str, cx: &App) -> PopupMenuItem {
+    let folder: PathBuf = native_path(&model.read(cx).workdir, path);
+    let is_there: bool = folder.join(".git").exists();
+    let model: Entity<RepoModel> = model.clone();
+    PopupMenuItem::new(tr("Open the submodule"))
+        .on_choose(move |_, _, cx| model.update(cx, |_, cx| cx.emit(ModelEvent::OpenRepository(folder.clone()))))
+        .unless((!is_there).then_some(NOT_ON_DISK))
 }
 
 fn carry(files: &DraggedFiles, workdir: &Path, window: &mut Window, cx: &mut App) -> Entity<DraggedLabel> {
@@ -869,9 +921,9 @@ pub fn new_files(changes: &[FileChange]) -> impl Iterator<Item = &FileChange> {
     changes.iter().filter(|change| change.kind == ChangeKind::Untracked && !change.is_repository())
 }
 
-/// Changes that a rollback can undo.
+/// Changes that a rollback can undo. The ones inside of a submodule belong to it.
 pub fn tracked(changes: &[FileChange]) -> impl Iterator<Item = &FileChange> {
-    changes.iter().filter(|change| change.kind != ChangeKind::Untracked)
+    changes.iter().filter(|change| change.kind != ChangeKind::Untracked && change.is_committable())
 }
 
 /// Sends the versions on the disk to the recycle bin, before Git writes over them without keeping anything.
@@ -900,7 +952,10 @@ fn roll_back(workdir: &Path, changes: &[FileChange]) -> Result<()> {
     restored.extend(changes.iter().filter_map(|change| change.old_path.clone()));
     command::run_on_paths(workdir, &["rm", "--cached", "--quiet", "--force"], &paths(&[ChangeKind::Added]))?;
     command::run_on_paths(workdir, &["rm", "--quiet", "--force"], &renamed)?;
-    command::run_on_paths(workdir, &["restore", "--source=HEAD", "--staged", "--worktree"], &restored)
+    command::run_on_paths(workdir, &["restore", "--source=HEAD", "--staged", "--worktree"], &restored)?;
+    // git only restores what this repository knows about them
+    let modules = changes.iter().filter(|change| change.submodule.is_some() && change.kind != ChangeKind::Added);
+    submodules::put_back(workdir, &modules.map(|change| change.path.clone()).collect::<Vec<String>>())
 }
 
 /// Asks before Git stops following files that are in a commit: they only are ignored then.
@@ -952,6 +1007,9 @@ fn files_menu(
         })
     };
     let mut menu: PopupMenu = menu.item(show);
+    if let [FileChange { path, submodule: Some(_), .. }] = changes.as_slice() {
+        menu = menu.item(submodule_entry(&model, path, cx));
+    }
     let conflicts: Vec<String> = changes
         .iter()
         .filter(|change| change.kind == ChangeKind::Conflicted)
@@ -985,7 +1043,8 @@ fn files_menu(
             .item(PopupMenuItem::new(tr("Delete")).on_choose(move |_, window, cx| ask_delete_files(&model, &paths, window, cx)));
     }
     menu = changes_actions(menu, panel, changes.clone(), None, window, cx);
-    if conflicts.is_empty() && !is_simple(cx) {
+    let has_submodule: bool = changes.iter().any(|change| change.submodule.is_some());
+    if conflicts.is_empty() && !has_submodule && !is_simple(cx) {
         let model: Entity<RepoModel> = model.clone();
         menu = menu.item(
             PopupMenuItem::new(tr("Add to .gitignore"))
@@ -1006,8 +1065,7 @@ fn changes_actions(
 ) -> PopupMenu {
     if changes.is_empty() { return menu; }
     let paths: Vec<String> = changes.iter().map(|change| change.path.clone()).collect();
-    let untracked: Vec<String> = untracked(changes.iter());
-    let has_tracked: bool = untracked.len() < changes.len();
+    let has_tracked: bool = tracked(&changes).next().is_some();
     let lists: Vec<Changelist> = panel
         .read(cx)
         .model
@@ -1147,6 +1205,7 @@ impl Render for CommitPanel {
             .min_h_0()
             .child(self.render_toolbar(window, cx))
             .children(operation.map(|operation| self.render_operation(operation, cx)))
+            .children(self.render_missing(cx))
             .child(
                 div()
                     .id("changes")

@@ -1,8 +1,8 @@
-use super::{ObjectId, command};
+use super::{ObjectId, command, submodules};
 use anyhow::Result;
 use rustc_hash::FxHashSet;
 use std::borrow::Cow;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Entry {
@@ -49,6 +49,15 @@ fn is_repository(workdir: &Path) -> bool {
     workdir.join(".git").exists()
 }
 
+/// Which folders of a path are repositories, by the length of the path up to each one. The path can be a whole one, and
+/// `base` is left out then.
+pub fn repositories_along(base: &Path, path: &str) -> Vec<usize> {
+    let ends = path.match_indices('/').map(|(end, _)| end + 1).chain((!path.ends_with('/')).then_some(path.len()));
+    // a server starts with two slashes
+    let named = ends.filter(|end| !matches!(path.as_bytes()[..*end], [] | [b'/'] | [.., b'/', b'/']));
+    named.filter(|end| is_repository(&base.join(&path[..*end]))).collect()
+}
+
 /// Files of a folder that is not a repository. Links are not followed.
 fn walk(folder: &Path) -> Vec<String> {
     let mut files: Vec<String> = Vec::new();
@@ -69,13 +78,21 @@ fn walk(folder: &Path) -> Vec<String> {
     files
 }
 
-/// Every file of the working tree that is not ignored, sorted by path.
+/// Every file of the working tree that is not ignored, sorted by path. The ones of the submodules are there too.
 pub fn read_files(workdir: &Path) -> Result<Vec<String>> {
     if !is_repository(workdir) { return Ok(walk(workdir)); }
     let output: Vec<u8> =
         command::read(workdir, &["ls-files", "--cached", "--others", "--exclude-standard", "-z"])?;
     let mut files: Vec<String> =
         String::from_utf8_lossy(&output).split('\0').filter(|path| !path.is_empty()).map(str::to_owned).collect();
+    for module in submodules::listed(workdir) {
+        let folder: PathBuf = workdir.join(&module);
+        // git only knows its commit, as if it were a file
+        let Some(place) = files.iter().position(|path| *path == module).filter(|_| folder.is_dir()) else { continue };
+        files.swap_remove(place);
+        if !is_repository(&folder) { continue; }
+        files.extend(read_files(&folder)?.into_iter().map(|path| format!("{module}/{path}")));
+    }
     files.sort_unstable();
     // a file in conflict is listed once per side
     files.dedup();

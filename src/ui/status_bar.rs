@@ -5,9 +5,10 @@ use super::tips::{tip, tip_with};
 use super::viewer_panel::ViewerPanel;
 use super::widgets::{icon, open_folder, open_in_explorer, spinner};
 use gpui::{
-    AnyElement, App, Context, Div, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
-    Stateful, StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div, prelude::FluentBuilder as _, px, rgb,
+    AnyElement, App, Context, Div, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Render, Rgba, SharedString,
+    Stateful, StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div, prelude::FluentBuilder as _, px, rgb, rgba,
 };
+use mx_git_viewer::git::files::repositories_along;
 use mx_git_viewer::language::{later, tr};
 use mx_git_viewer::logs;
 use std::path::{Path, PathBuf};
@@ -23,6 +24,10 @@ pub struct StatusBar {
     viewer: Entity<ViewerPanel>,
     is_loading: bool,
     patience: Option<Task<()>>,
+    /// Path on screen, with the folders of it that are repositories: see `files::repositories_along`.
+    path: Option<String>,
+    repositories: Vec<usize>,
+    _search: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -40,12 +45,43 @@ impl StatusBar {
             }),
             cx.observe(&viewer, |this, _, cx| {
                 this.follow(cx);
+                this.seek_repositories(cx);
                 cx.notify();
             }),
         ];
-        let mut bar: Self = Self { model, viewer, is_loading: false, patience: None, _subscriptions: subscriptions };
+        let mut bar: Self = Self {
+            model,
+            viewer,
+            is_loading: false,
+            patience: None,
+            path: None,
+            repositories: Vec::new(),
+            _search: None,
+            _subscriptions: subscriptions,
+        };
         bar.follow(cx);
+        bar.seek_repositories(cx);
         bar
+    }
+
+    /// In the background: a path can be on a server that does not answer.
+    fn seek_repositories(&mut self, cx: &mut Context<Self>) {
+        let path: Option<String> = self.viewer.read(cx).path(cx);
+        if path == self.path { return; }
+        self.path = path.clone();
+        self.repositories.clear();
+        self._search = path.map(|path| {
+            let workdir: PathBuf = self.model.read(cx).workdir.clone();
+            let search: Task<Vec<usize>> = cx.background_executor().spawn(async move { repositories_along(&workdir, &path) });
+            cx.spawn(async move |this, cx| {
+                let found: Vec<usize> = search.await;
+                if found.is_empty() { return; }
+                let _ = this.update(cx, |this, cx| {
+                    this.repositories = found;
+                    cx.notify();
+                });
+            })
+        });
     }
 
     fn activity(&self, cx: &App) -> Option<SharedString> {
@@ -84,7 +120,8 @@ impl StatusBar {
         }
     }
 
-    /// The repository, then the path of the file on screen. A file from somewhere else only has its own path.
+    /// The repository, then the path of the file on screen. A file from somewhere else only has its own path, in the color
+    /// of its tab. Every folder that is a repository has its icon.
     fn render_path(&self, cx: &App) -> Div {
         let path: String = self.viewer.read(cx).path(cx).unwrap_or_default();
         let is_outside: bool = Path::new(&path).is_absolute();
@@ -96,7 +133,9 @@ impl StatusBar {
             Some((start, &path[..*end], name.trim_end_matches('/')))
         });
         let steps = steps.filter(|(_, _, name)| !name.is_empty()).map(|(start, place, name)| {
-            let step: Stateful<Div> = step(start + 1, name.to_owned().into()).when(start == last, |step| step.text_color(rgb(TEXT)));
+            let is_repository: bool = self.repositories.contains(&place.len());
+            let step: Stateful<Div> = step(start + 1, name.to_owned().into(), is_repository, is_outside)
+                .when(start == last && !is_outside, |step| step.text_color(rgb(TEXT)));
             let place: String = place.to_owned();
             if is_outside {
                 return step.tooltip(|window, cx| tip(tr("Open in Explorer"), window, cx)).on_click(move |_, _, _| {
@@ -128,7 +167,7 @@ impl StatusBar {
         let model: &RepoModel = self.model.read(cx);
         let workdir: PathBuf = model.workdir.clone();
         let shown: String = workdir.display().to_string();
-        step(0, model.name.clone())
+        step(0, model.name.clone(), model.is_repository(), false)
             .when(self.viewer.read(cx).path(cx).is_none(), |step| step.text_color(rgb(TEXT)))
             .tooltip(move |window, cx| tip_with(tr("Open in Explorer"), Some(shown.clone()), window, cx))
             .on_click(move |_, _, _| {
@@ -139,7 +178,11 @@ impl StatusBar {
 }
 
 /// Part of a path that can be clicked. Its place in the path is its identity.
-fn step(place: usize, name: SharedString) -> Stateful<Div> {
+fn step(place: usize, name: SharedString, is_repository: bool, is_outside: bool) -> Stateful<Div> {
+    let (drawing, hovered, behind): (Rgba, Rgba, Rgba) = match is_outside {
+        true => (rgb(ORANGE), rgb(ORANGE), rgba(ORANGE_TINT)),
+        false => (rgb(FOLDER), rgb(TEXT), rgb(CONTROL_HOVER)),
+    };
     div()
         .id(place)
         .flex()
@@ -147,9 +190,12 @@ fn step(place: usize, name: SharedString) -> Stateful<Div> {
         .items_center()
         .h(px(18.))
         .px(px(4.))
+        .gap(px(5.))
         .rounded(px(4.))
         .cursor_pointer()
-        .hover(|style| style.bg(rgb(CONTROL_HOVER)).text_color(rgb(TEXT)))
+        .when(is_outside, |step| step.text_color(rgb(ORANGE)))
+        .hover(|style| style.bg(behind).text_color(hovered))
+        .when(is_repository, |step| step.child(icon("folder-git-2", px(13.), drawing)))
         .child(name)
 }
 

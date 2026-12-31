@@ -6,7 +6,7 @@ use super::image_view::{self, Picture, Pictures};
 use super::layout::{SharedLayout, appearance, is_simple};
 use super::markdown_view::{Page, Pages, Source, Twins, is_markdown};
 use super::merge_view::{MergeView, MergeViewEvent, view_buttons};
-use super::model::{Document, ModelEvent, RepoModel};
+use super::model::{Document, ModelEvent, RepoModel, native_path};
 use super::motion::Glide;
 use super::search_bar::Searchable as _;
 use super::theme::*;
@@ -28,11 +28,12 @@ use mx_git_viewer::git::files;
 use mx_git_viewer::git::line_changes::Committed;
 use mx_git_viewer::git::merge::{self, Merge, Reading};
 use mx_git_viewer::git::status::{ChangeKind, FileChange, Operation};
+use mx_git_viewer::git::submodules::SubmoduleChange;
 use mx_git_viewer::images;
 use mx_git_viewer::language::{later, tr, tr_error};
 use mx_git_viewer::logs;
 use mx_git_viewer::settings::ConflictView;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -322,11 +323,11 @@ impl DiffPanel {
         if self.is_stale { return; }
         match &mut self.document {
             Document::Diff { source: DiffSource::Worktree, change } => {
-                *change = self.model.read(cx).change_of(&change.path).cloned().unwrap_or_else(|| FileChange {
+                *change = self.model.read(cx).change_of(&change.path).cloned().unwrap_or_else(|| {
                     // committed or rolled back
-                    path: change.path.clone(),
-                    old_path: None,
-                    kind: ChangeKind::Modified,
+                    let submodule: Option<SubmoduleChange> =
+                        change.submodule.map(|_| SubmoduleChange { is_moved: false, is_dirty: false });
+                    FileChange { submodule, ..FileChange::new(change.path.clone(), ChangeKind::Modified) }
                 });
             }
             Document::Diff { .. } => return,
@@ -619,7 +620,8 @@ impl DiffPanel {
 
     /// Whether the blame is on screen, and why it cannot be. None when what is on screen has no place for it.
     pub fn blame(&self, cx: &App) -> Option<(bool, Option<&'static str>)> {
-        if self.drawn == View::Preview || !self.model.read(cx).is_repository() || self.document.is_outside() { return None; }
+        let is_submodule: bool = matches!(&self.document, Document::Diff { change, .. } if change.submodule.is_some());
+        if is_submodule || self.drawn == View::Preview || !self.model.read(cx).is_repository() || self.document.is_outside() { return None; }
         let blamed: (bool, Option<&'static str>) = match &self.sheet {
             Some(Sheet::File(editor)) => (editor.read(cx).is_blamed(), editor.read(cx).blame_refusal()),
             Some(Sheet::Diff(diff)) => (diff.read(cx).is_blamed(), diff.read(cx).blame_refusal()),
@@ -651,7 +653,7 @@ impl DiffPanel {
                 let diff: Document = Document::Diff { source: DiffSource::Worktree, change: change.clone() };
                 Some(("diff-arrows", tr("Show diff"), diff))
             }
-            Some(change) if is_worktree && change.kind != ChangeKind::Deleted => {
+            Some(change) if is_worktree && change.kind != ChangeKind::Deleted && change.submodule.is_none() => {
                 Some(("file-text", tr("Show file"), Document::File { path: change.path.clone() }))
             }
             _ => None,
@@ -763,8 +765,23 @@ impl DiffPanel {
             return Some(banner("triangle-alert", text, ORANGE, ORANGE_TINT));
         }
         if let Some(unmerged) = self.unmerged { return Some(self.render_unmerged(unmerged)); }
+        if let Document::Diff { change, .. } = &self.document && change.submodule.is_some() {
+            return Some(self.render_submodule(change, cx));
+        }
         let Some(Sheet::Diff(diff)) = &self.sheet else { return None };
         Some(banner("info", diff.read(cx).sameness()?, LINK, BLUE_TINT))
+    }
+
+    /// Over the commits of a submodule: what they are, and the way to its own history.
+    fn render_submodule(&self, change: &FileChange, cx: &App) -> Div {
+        let model: Entity<RepoModel> = self.model.clone();
+        let folder: PathBuf = native_path(&model.read(cx).workdir, &change.path);
+        let bar: Div = banner("folder-git-2", tr("Submodule: another repository, of which this one follows a commit"), LINK, BLUE_TINT);
+        bar.child(div().flex_1()).when(folder.join(".git").exists(), |bar| {
+            bar.child(text_link("open-submodule", tr("Open the submodule")).on_click(move |_, _, cx| {
+                model.update(cx, |_, cx| cx.emit(ModelEvent::OpenRepository(folder.clone())));
+            }))
+        })
     }
 
     /// Over a file in conflict that is not shown as a merge: how to resolve it.

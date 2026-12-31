@@ -15,6 +15,7 @@ use mx_git_viewer::filesystem::shell::{self, Copied};
 use mx_git_viewer::filesystem;
 use mx_git_viewer::git::diff::DiffSource;
 use mx_git_viewer::git::status::{ChangeKind, FileChange};
+use mx_git_viewer::git::touched::is_in_other_repository;
 use mx_git_viewer::images::is_image;
 use mx_git_viewer::language::{counted, tr};
 use mx_git_viewer::text;
@@ -34,7 +35,8 @@ pub fn file_menu(
     let shown: Option<&Document> = tab.map(|tab| &tab.read(cx).document);
     // opened from somewhere else, so it only is a tab
     if shown.is_some_and(Document::is_outside) { return path_menus(menu, model, vec![path.to_owned()], window, cx); }
-    let is_folder: bool = path.is_empty() || path.ends_with('/');
+    // a submodule is one that has a change of its own
+    let is_folder: bool = path.is_empty() || path.ends_with('/') || state.workdir.join(path).is_dir();
     let is_root: bool = path.is_empty();
     let is_on_disk: bool = state.workdir.join(path).exists();
     let change: Option<FileChange> = state.change_of(path).cloned();
@@ -43,6 +45,9 @@ pub fn file_menu(
     let missing: Option<&'static str> = (!is_on_disk).then_some(NOT_ON_DISK);
     let no_history: Option<&'static str> = match state.is_repository() {
         false => Some(tr("This folder is not a repository")),
+        true if is_in_other_repository(&state.workdir, path.trim_end_matches('/')) => {
+            Some(tr("It belongs to a submodule, which has its own history"))
+        }
         true => is_new.then_some(tr("No commit has it yet")),
     };
     let no_diff: &str = if change.is_some() { tr("It is the one on screen") } else { tr("Nothing changed since the last commit") };
@@ -73,7 +78,7 @@ pub fn file_menu(
     if !is_root {
         menu = menu
             .when(is_in_list && !is_folder, |menu| menu.item(open(tr("Open"), file.clone(), NOT_ON_DISK)).separator())
-            .when(!is_in_list && !is_file_shown, |menu| menu.item(open(tr("Show file"), file, NOT_ON_DISK)))
+            .when(!is_in_list && !is_file_shown && !is_folder, |menu| menu.item(open(tr("Show file"), file, NOT_ON_DISK)))
             .item(open(tr("Show diff"), diff.filter(is_elsewhere), no_diff))
             .item(entry(tr("Show history"), no_history, |model, path, _, cx| {
                 model.update(cx, |model, cx| model.show_history(path.to_owned(), cx));

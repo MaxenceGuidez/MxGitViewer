@@ -350,6 +350,7 @@ impl Workspace {
                         cx.subscribe_in(&model, window, |this, model, event, window, cx| match event {
                             ModelEvent::RepositoryChanged => this.reopen(model, window, cx),
                             ModelEvent::Activity => this.follow_remotes(cx),
+                            ModelEvent::OpenRepository(path) => this.open(path, window, cx),
                             ModelEvent::Pushed => motion::play(PUSHED, Cue::Done, cx.entity_id(), cx),
                             _ => {}
                         }),

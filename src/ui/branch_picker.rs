@@ -1,8 +1,9 @@
-use super::branches_panel::{ask_new_branch, checkout_args};
+use super::branch_actions::BranchAction;
+use super::branches_panel::checkout_args;
 use super::layout::is_simple;
 use super::model::{CHECKING_OUT, RepoModel};
-use super::remotes_dialog::RemotesDialog;
 use super::theme::*;
+use super::tips::Hint;
 use super::widgets::{empty_state, icon, hinted, search_field};
 use gpui::{
     AnyElement, App, AppContext as _, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable,
@@ -14,7 +15,7 @@ use gpui_component::input::{InputEvent, InputState, MoveDown, MoveUp};
 use gpui_component::scroll::Scrollbar;
 use gpui_component::tooltip::Tooltip;
 use mx_git_viewer::git::refs::{RefKind, Refs};
-use mx_git_viewer::language::{later, tr};
+use mx_git_viewer::language::{english, later, tr};
 use mx_git_viewer::logs;
 use std::ops::Range;
 
@@ -22,8 +23,7 @@ const MAX_VISIBLE_ROWS: usize = 16;
 
 #[derive(Clone, Debug, PartialEq)]
 enum Row {
-    NewBranch,
-    Remotes,
+    Action(BranchAction),
     Title(&'static str),
     Branch { kind: RefKind, name: SharedString, upstream: Option<SharedString>, is_current: bool },
 }
@@ -98,14 +98,12 @@ impl BranchPicker {
         let Some(row) = self.rows.get(index) else { return };
         match row {
             Row::Branch { name, .. } => logs::action(format_args!("Pick the branch {name}")),
-            Row::NewBranch => logs::action("Pick “New branch”"),
-            Row::Remotes => logs::action("Pick “Manage remotes”"),
+            Row::Action(action) => logs::action(format_args!("Pick “{}”", english(action.name()))),
             Row::Title(_) => {}
         }
         match row {
             Row::Title(_) => return,
-            Row::NewBranch => ask_new_branch(&self.model, "HEAD".into(), window, cx),
-            Row::Remotes => RemotesDialog::open(self.model.clone(), false, window, cx),
+            Row::Action(action) => action.run(&self.model, window, cx),
             Row::Branch { is_current: true, .. } => {}
             Row::Branch { .. } if self.model.read(cx).in_progress().is_some() => return,
             Row::Branch { kind, name, .. } => {
@@ -126,24 +124,29 @@ impl BranchPicker {
         let is_selected: bool = index == self.selected;
         let is_left: bool = matches!(row, Row::Branch { is_current: false, .. });
         let refusal: Option<&'static str> = self.model.read(cx).in_progress().filter(|_| is_left);
-        let (glyph, color, label, upstream): (&str, u32, SharedString, Option<SharedString>) = match row {
+        let hint: Option<Hint> = match &row {
+            Row::Action(action) => Some(action.hint()),
+            Row::Title(_) | Row::Branch { .. } => None,
+        };
+        let drawn = |name: &str, color: u32| icon(name, px(14.), rgb(color)).into_any_element();
+        let (glyph, label, upstream): (AnyElement, SharedString, Option<SharedString>) = match row {
             Row::Title(title) => {
                 return line().text_size(SMALL_FONT_SIZE).text_color(rgb(TEXT_FAINT)).child(title).into_any_element();
             }
-            Row::NewBranch => ("plus", TEXT_DIM, tr("New branch").into(), None),
-            Row::Remotes => ("server", TEXT_DIM, tr("Manage remotes").into(), None),
-            Row::Branch { name, is_current: true, upstream, .. } => ("tag", YELLOW, name, upstream),
-            Row::Branch { name, upstream, .. } => ("git-branch", TEXT_DIM, name, upstream),
+            Row::Action(action) => (action.draw(px(14.), TEXT_DIM), action.name().into(), None),
+            Row::Branch { name, is_current: true, upstream, .. } => (drawn("tag", YELLOW), name, upstream),
+            Row::Branch { name, upstream, .. } => (drawn("git-branch", TEXT_DIM), name, upstream),
         };
         line()
             .id(("branch", index))
             .when_some(refusal, |row, reason| {
                 row.text_color(rgb(TEXT_FAINT)).tooltip(move |window, cx| Tooltip::new(reason).build(window, cx))
             })
+            .when_some(hint, |row, hint| row.tooltip(move |window, cx| hint.show(window, cx)))
             .rounded(px(5.))
             .when(is_selected, |row| row.bg(rgb(SELECTION)))
             .when(!is_selected, |row| row.hover(|style| style.bg(rgb(CONTROL_HOVER))))
-            .child(icon(glyph, px(14.), rgb(color)))
+            .child(glyph)
             .child(div().flex_1().min_w_0().truncate().child(label))
             .children(upstream.map(|upstream| {
                 div().max_w(px(140.)).truncate().text_size(SMALL_FONT_SIZE).text_color(rgb(TEXT_FAINT)).child(upstream)
@@ -156,8 +159,7 @@ impl BranchPicker {
 fn rows(refs: &Refs, query: &str, has_remotes: bool) -> Vec<Row> {
     let mut rows: Vec<Row> = Vec::new();
     if query.is_empty() {
-        rows.push(Row::NewBranch);
-        rows.extend(has_remotes.then_some(Row::Remotes));
+        rows.extend(BranchAction::all(refs, has_remotes).into_iter().map(Row::Action));
     }
     let current: Option<&str> = refs.current_branch();
     for (title, kind) in [(tr("Local"), RefKind::Local), (tr("Remote"), RefKind::Remote)] {
@@ -222,6 +224,7 @@ mod tests {
     use super::*;
     use gix::ObjectId;
     use mx_git_viewer::git::refs::{Head, Reference};
+    use mx_git_viewer::git::remotes::Remote;
 
     #[test]
     fn the_current_branch_comes_first_and_searches_keep_only_matches() {
@@ -245,16 +248,21 @@ mod tests {
             rows(&refs, query, true)
                 .iter()
                 .map(|row| match row {
-                    Row::NewBranch => "+".to_owned(),
-                    Row::Remotes => "remotes".to_owned(),
+                    Row::Action(BranchAction::Requests(hosted)) => hosted.requests(),
+                    Row::Action(action) => action.id().to_owned(),
                     Row::Title(title) => (*title).to_owned(),
                     Row::Branch { name, .. } => name.to_string(),
                 })
                 .collect()
         };
-        assert_eq!(names(""), ["+", "remotes", "Local", "main", "feature/Gear", "Remote", "origin/main"]);
-        assert_eq!(rows(&refs, "", false)[..2], [Row::NewBranch, Row::Title("Local")]);
+        assert_eq!(names(""), ["new-branch", "remotes", "Local", "main", "feature/Gear", "Remote", "origin/main"]);
+        assert_eq!(rows(&refs, "", false)[..2], [Row::Action(BranchAction::New), Row::Title("Local")]);
         assert_eq!(names("gear"), ["Local", "feature/Gear"]);
         assert!(names("v1").is_empty());
+        let address: String = "https://github.com/owner/shop.git".to_owned();
+        let hosted: Refs = Refs { remotes: vec![Remote { name: "origin".to_owned(), address, push_address: None }], ..refs.clone() };
+        let first = |has_remotes: bool| rows(&hosted, "", has_remotes).swap_remove(if has_remotes { 2 } else { 1 });
+        assert!(matches!(first(true), Row::Action(BranchAction::Requests(hosted)) if hosted.requests() == "https://github.com/owner/shop/pulls"));
+        assert_eq!(first(false), Row::Title("Local"));
     }
 }

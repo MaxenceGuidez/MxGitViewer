@@ -25,6 +25,7 @@ use mx_git_viewer::git::contents::{self, Version};
 use mx_git_viewer::git::diff::{self, DiffRow, DiffSource, FileDiff, RowKey, RowKind};
 use mx_git_viewer::git::line_changes::LineChange;
 use mx_git_viewer::git::status::{ChangeKind, FileChange};
+use mx_git_viewer::git::submodules;
 use mx_git_viewer::language::{later, tr};
 use mx_git_viewer::text;
 use std::cell::{Cell, RefCell};
@@ -60,6 +61,7 @@ impl Versions {
     pub fn read(workdir: &Path, source: &DiffSource, change: &FileChange, has_head: bool) -> Result<Result<Self, &'static str>> {
         if change.is_repository() { return Ok(Err(tr("This folder is another repository, with its own history"))); }
         let diff: FileDiff = diff::read(workdir, source, change, has_head)?;
+        if change.submodule.is_some() { return Self::of_submodule(workdir, change, diff); }
         if let Some(notice) = diff.notice.filter(|notice| [diff::BINARY, diff::TOO_LARGE].contains(notice)) {
             return Ok(Err(notice));
         }
@@ -96,6 +98,19 @@ impl Versions {
         };
         let diff: FileDiff = diff::between(before.as_deref().unwrap_or_default(), &file.text);
         Ok(Ok(Self { sides: [before.map(shown), after], diff }))
+    }
+
+    /// Commits that a submodule leaves and goes to, in place of the hash of each one.
+    fn of_submodule(workdir: &Path, change: &FileChange, diff: FileDiff) -> Result<Result<Self, &'static str>> {
+        if change.submodule.is_some_and(|submodule| !submodule.is_moved) && change.kind == ChangeKind::Modified {
+            return Ok(Err(tr("Some files of this submodule changed. Open it to see them, and to commit them there")));
+        }
+        let ends: [Option<String>; 2] = [diff.side(0), diff.side(1)];
+        let [before, after]: [Option<&str>; 2] = ends.each_ref().map(Option::as_deref);
+        let sides: [Option<String>; 2] = submodules::commits(&workdir.join(&change.path), before, after).unwrap_or(ends);
+        let [before, after]: [&str; 2] = sides.each_ref().map(|side| side.as_deref().unwrap_or_default());
+        let diff: FileDiff = diff::between(before, after);
+        Ok(Ok(Self { sides: sides.map(|side| side.map(|side| (TextFile::shown(side), Role::Side(Some(COMMITTED))))), diff }))
     }
 
     /// Sides of a change of a commit that git shows no line of, unless they are not texts.

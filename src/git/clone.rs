@@ -1,6 +1,6 @@
 use super::command::{configure, hide_console};
-use crate::logs::{self, Kind};
-use anyhow::{Context as _, Result, bail};
+use crate::logs::{self, Kind, Noted as _};
+use anyhow::{Context as _, Result, anyhow, bail};
 use std::io::Read as _;
 use std::path::Path;
 use std::process::{Child, ChildStderr, Command, Stdio};
@@ -14,7 +14,8 @@ pub fn directory_name(url: &str) -> &str {
     name.strip_suffix(".git").unwrap_or(name)
 }
 
-/// Clones a repository, reporting each line of progress. Raising `is_cancelled` stops it at the next one.
+/// Clones a repository with its submodules, reporting each line of progress. Raising `is_cancelled` stops it at the next
+/// one.
 pub fn clone(url: &str, target: &Path, is_cancelled: &AtomicBool, report: impl Fn(String)) -> Result<()> {
     let is_free: bool = match std::fs::read_dir(target) {
         Ok(mut entries) => entries.next().is_none(),
@@ -23,36 +24,51 @@ pub fn clone(url: &str, target: &Path, is_cancelled: &AtomicBool, report: impl F
     if !is_free { bail!("{} already exists and is not empty", target.display()); }
     let was_there: bool = target.exists();
     let mut command: Command = Command::new("git");
+    command.args(["clone", "--progress", "--", url]).arg(target);
+    let mut result: Result<()> = follow(command, "git clone", is_cancelled, &report);
+    if result.is_ok() && target.join(".gitmodules").exists() {
+        let mut command: Command = Command::new("git");
+        command.current_dir(target).args(["submodule", "update", "--init", "--recursive", "--progress"]);
+        // the repository works without them, and offers them again
+        let _ = follow(command, "git submodule update", is_cancelled, &report).noted("Cannot download the submodules");
+    }
+    if is_cancelled.load(Ordering::Relaxed) {
+        // git does not clean up after itself when it is killed
+        if !was_there {
+            remove_released(target);
+        }
+        logs::info("The clone was cancelled");
+        result = Err(anyhow!("Cancelled"));
+    }
+    result
+}
+
+/// Runs a command that tells its progress. Without its end, when it is cancelled.
+fn follow(mut command: Command, name: &str, is_cancelled: &AtomicBool, report: &impl Fn(String)) -> Result<()> {
     configure(&mut command);
     hide_console(&mut command);
     let started: Instant = Instant::now();
-    logs::write(Kind::Git, format_args!("git clone --progress -- {url} {}", target.display()));
+    let args: Vec<String> = command.get_args().map(|arg| arg.to_string_lossy().into_owned()).collect();
+    logs::write(Kind::Git, format_args!("git {}", args.join(" ")));
     let mut child: Child = command
-        .args(["clone", "--progress", "--", url])
-        .arg(target)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .spawn()
         .context("Cannot start git. Is it installed and in PATH?")?;
     let stderr: ChildStderr = child.stderr.take().context("stderr is piped")?;
-    let errors: Vec<String> = follow(stderr, is_cancelled, &report);
+    let errors: Vec<String> = read_progress(stderr, is_cancelled, report);
     if is_cancelled.load(Ordering::Relaxed) {
         let _ = child.kill();
         let _ = child.wait();
-        // git does not clean up after itself when it is killed
-        if !was_there {
-            remove_released(target);
-        }
-        logs::info("The clone was cancelled");
-        bail!("Cancelled");
-    }
-    if child.wait()?.success() {
-        logs::write(Kind::Git, format_args!("The clone is done · {} ms", started.elapsed().as_millis()));
         return Ok(());
     }
-    let errors: String = if errors.is_empty() { "git clone failed".to_owned() } else { errors.join("\n") };
-    logs::error(format_args!("The clone failed · {} ms\n{errors}", started.elapsed().as_millis()));
+    if child.wait()?.success() {
+        logs::write(Kind::Git, format_args!("{name} is done · {} ms", started.elapsed().as_millis()));
+        return Ok(());
+    }
+    let errors: String = if errors.is_empty() { format!("{name} failed") } else { errors.join("\n") };
+    logs::error(format_args!("{name} failed · {} ms\n{errors}", started.elapsed().as_millis()));
     bail!("{errors}")
 }
 
@@ -65,7 +81,7 @@ fn remove_released(directory: &Path) {
 }
 
 /// Reports progress until the end, and returns the lines that are not progress.
-fn follow(mut stderr: ChildStderr, is_cancelled: &AtomicBool, report: &impl Fn(String)) -> Vec<String> {
+fn read_progress(mut stderr: ChildStderr, is_cancelled: &AtomicBool, report: &impl Fn(String)) -> Vec<String> {
     let mut lines: Vec<String> = Vec::new();
     let mut line: Vec<u8> = Vec::new();
     let mut buffer: [u8; 1024] = [0; 1024];

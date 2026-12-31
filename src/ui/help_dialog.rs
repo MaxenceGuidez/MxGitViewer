@@ -3,6 +3,7 @@
 use super::file_editor::paint_mark_sample;
 use super::file_icons::{self, FileKind};
 use super::graph_view::{NODE_RADIUS, paint_disc, paint_ring};
+use super::host_logos::logo;
 use super::licenses_page::LicensesPage;
 use super::logs_page::LogsPage;
 use super::merge_view::{MARKERS_ICON, PANES_ICON};
@@ -20,6 +21,7 @@ use gpui_component::scroll::Scrollbar;
 use gpui_component::tooltip::Tooltip;
 use mx_git_viewer::git::line_changes::LineChangeKind;
 use mx_git_viewer::git::status::ChangeKind;
+use mx_git_viewer::git::hosts::Host;
 use mx_git_viewer::language::{later, tr};
 use std::ops::Range;
 
@@ -53,6 +55,8 @@ enum Sample {
     /// Labels over each other.
     Refs(&'static [u32]),
     Icon(&'static str, u32),
+    /// Logos of the sites that host repositories.
+    Hosts,
     Commit,
     CurrentCommit,
     /// Color of the name of a file that changed.
@@ -114,7 +118,9 @@ const BRANCHES: &[Section] = &[
             topic(Sample::Icon("tag", TAG_BLUE), "Tag", "The server has it too"),
             topic(Sample::Icon("tag", TAG_GREY), "Local tag", "It is only on this computer"),
             topic(Sample::Icon("server", TEXT_DIM), "Remotes", "Servers of the repository: add, change or remove them"),
+            topic(Sample::Hosts, "Site", "Where the repository is. The other servers have the icon of a folder"),
             topic(Sample::Icon("folder", FOLDER), "Folder", "Branches whose names start the same, such as feature/"),
+            topic(Sample::Icon("folder-git-2", FOLDER), "Repository", "Folder that is a repository, or a submodule of this one"),
         ],
     },
     Section {
@@ -205,12 +211,23 @@ const GIT: &[Section] = &[
             ),
             topic(Sample::Command("git clone"), "Clone", "Copies a whole repository from a server"),
             topic(
+                Sample::Command("git submodule"),
+                "Submodule",
+                "Another repository inside of this one, which follows one of its commits. Its own changes are committed in there",
+            ),
+            topic(
                 Sample::Command("git fetch"),
                 "Fetch",
                 "Reads what is new on the server, without touching your files. It also runs by itself, about once a minute",
             ),
             topic(Sample::Command("git pull"), "Pull", "Fetches, then brings what is new into your branch"),
             topic(Sample::Command("git push"), "Push", "Shows your commits and your tags that the server does not have, then sends the ones you want"),
+            topic(
+                Sample::Nothing,
+                "Pull request",
+                "Asks to add a branch to the main one, on a site such as GitHub, once others have read it. GitLab calls it \
+                 Merge request",
+            ),
             topic(Sample::Nothing, "Upstream", "Branch of the server that yours pulls from and pushes to"),
             topic(
                 Sample::Command("git push --force-with-lease"),
@@ -701,6 +718,11 @@ fn render_sample(sample: Sample, index: usize) -> AnyElement {
     match sample {
         Sample::Refs(colors) => ref_label(colors.iter().copied(), "").into_any_element(),
         Sample::Icon(glyph, color) => icon(glyph, px(15.), rgb(color)).into_any_element(),
+        Sample::Hosts => div()
+            .flex()
+            .gap(px(4.))
+            .children([Host::GitHub, Host::GitLab, Host::Bitbucket, Host::AzureDevOps].map(|host| logo(host, px(15.))))
+            .into_any_element(),
         Sample::Commit => node(false),
         Sample::CurrentCommit => node(true),
         Sample::Change(kind) => name(change_color(kind)).into_any_element(),

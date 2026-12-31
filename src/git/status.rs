@@ -1,4 +1,5 @@
 use super::command;
+use super::submodules::SubmoduleChange;
 use anyhow::Result;
 use std::path::Path;
 
@@ -18,9 +19,20 @@ pub struct FileChange {
     pub path: String,
     pub old_path: Option<String>,
     pub kind: ChangeKind,
+    /// Set for a repository that this one follows, which has a single commit for Git in place of files.
+    pub submodule: Option<SubmoduleChange>,
 }
 
 impl FileChange {
+    pub fn new(path: impl Into<String>, kind: ChangeKind) -> Self {
+        Self { path: path.into(), old_path: None, kind, submodule: None }
+    }
+
+    /// Whether a commit can have it. What changed inside of a submodule has to be committed in there.
+    pub fn is_committable(&self) -> bool {
+        self.kind != ChangeKind::Modified || self.submodule.is_none_or(|submodule| submodule.is_moved)
+    }
+
     pub fn file_name(&self) -> &str {
         split_path(&self.path).1
     }
@@ -133,25 +145,23 @@ fn parse(output: &[u8]) -> Status {
         let Some((tag, rest)) = record.split_once(' ') else { continue };
         match tag {
             "#" => parse_header(rest, &mut status),
-            "?" => status.changes.push(FileChange {
-                path: rest.to_owned(),
-                old_path: None,
-                kind: ChangeKind::Untracked,
-            }),
+            "?" => status.changes.push(FileChange::new(rest, ChangeKind::Untracked)),
             "1" => {
                 let mut fields = rest.splitn(8, ' ');
                 let codes: &str = fields.next().unwrap_or("..");
-                let Some(path) = fields.nth(6) else { continue };
+                let submodule: Option<SubmoduleChange> = fields.next().and_then(parse_submodule);
+                let Some(path) = fields.nth(5) else { continue };
                 let Some(kind) = combine(codes) else {
                     status.is_ambiguous = true;
                     continue;
                 };
-                status.changes.push(FileChange { path: path.to_owned(), old_path: None, kind });
+                status.changes.push(FileChange { submodule, ..FileChange::new(path, kind) });
             }
             "2" => {
                 let mut fields = rest.splitn(9, ' ');
                 let codes: &str = fields.next().unwrap_or("..");
-                let score: &str = fields.nth(6).unwrap_or("");
+                let submodule: Option<SubmoduleChange> = fields.next().and_then(parse_submodule);
+                let score: &str = fields.nth(5).unwrap_or("");
                 let Some(path) = fields.next() else { continue };
                 let old_path: Option<&str> = records.next();
                 let is_copy: bool = score.starts_with('C');
@@ -164,15 +174,14 @@ fn parse(output: &[u8]) -> Status {
                     path: path.to_owned(),
                     old_path: old_path.filter(|_| !is_copy).map(str::to_owned),
                     kind,
+                    submodule,
                 });
             }
             "u" => {
-                let Some(path) = rest.splitn(10, ' ').nth(9) else { continue };
-                status.changes.push(FileChange {
-                    path: path.to_owned(),
-                    old_path: None,
-                    kind: ChangeKind::Conflicted,
-                });
+                let mut fields = rest.splitn(10, ' ').skip(1);
+                let submodule: Option<SubmoduleChange> = fields.next().and_then(parse_submodule);
+                let Some(path) = fields.nth(7) else { continue };
+                status.changes.push(FileChange { submodule, ..FileChange::new(path, ChangeKind::Conflicted) });
             }
             _ => {}
         }
@@ -187,6 +196,12 @@ fn parse(output: &[u8]) -> Status {
         is_same
     });
     status
+}
+
+/// `N...` for a file, `SCMU` for a submodule, with a point in place of what did not change.
+fn parse_submodule(field: &str) -> Option<SubmoduleChange> {
+    let flags: &str = field.strip_prefix('S')?;
+    Some(SubmoduleChange { is_moved: flags.starts_with('C'), is_dirty: flags.contains(['M', 'U']) })
 }
 
 fn parse_header(header: &str, status: &mut Status) {
@@ -220,6 +235,8 @@ mod tests {
         let output: &str = "# branch.oid abc\0# branch.head main\0# branch.upstream origin/main\0# branch.ab +2 -3\0\
             1 .M N... 100644 100644 100644 aa bb src/my file.rs\0\
             1 A. N... 000000 100644 100644 aa bb new.rs\0\
+            1 .M SC.. 160000 160000 160000 aa bb vendor/moved\0\
+            1 .M S.MU 160000 160000 160000 aa bb vendor/touched\0\
             1 .D N... 100644 100644 000000 aa bb gone.rs\0\
             2 R. N... 100644 100644 100644 aa bb R100 after.rs\0before.rs\0\
             u UU N... 100644 100644 100644 100644 aa bb cc conflict.rs\0\
@@ -241,7 +258,13 @@ mod tests {
                 ("new.rs", None, ChangeKind::Added),
                 ("notes.txt", None, ChangeKind::Untracked),
                 ("src/my file.rs", None, ChangeKind::Modified),
+                ("vendor/moved", None, ChangeKind::Modified),
+                ("vendor/touched", None, ChangeKind::Modified),
             ]
         );
+        let modules: Vec<Option<SubmoduleChange>> = status.changes[5..].iter().map(|change| change.submodule).collect();
+        let module = |is_moved: bool, is_dirty: bool| Some(SubmoduleChange { is_moved, is_dirty });
+        assert_eq!(modules, [None, module(true, false), module(false, true)]);
+        assert_eq!(status.changes.iter().filter(|change| !change.is_committable()).count(), 1);
     }
 }

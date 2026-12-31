@@ -922,11 +922,7 @@ impl FileEditor {
         let path: String = self.path.clone();
         self.model.update(cx, |model, cx| {
             // the status may not know about the last edits yet
-            let change: FileChange = model.change_of(&path).cloned().unwrap_or(FileChange {
-                path,
-                old_path: None,
-                kind: ChangeKind::Modified,
-            });
+            let change: FileChange = model.change_of(&path).cloned().unwrap_or_else(|| FileChange::new(path, ChangeKind::Modified));
             cx.emit(ModelEvent::OpenAt(Document::Diff { source: DiffSource::Worktree, change }, line));
         });
     }

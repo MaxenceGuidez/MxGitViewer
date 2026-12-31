@@ -20,6 +20,7 @@ use mx_git_viewer::git::rewrite::{self, Backup, Backups, Outcome};
 use mx_git_viewer::git::push::{self, Destination};
 use mx_git_viewer::git::sent_tags::{Asked, SentTags};
 use mx_git_viewer::git::status::{self, ChangeKind, FileChange, Operation, Status, split_path};
+use mx_git_viewer::git::submodules;
 use mx_git_viewer::git::tags::{self, Annotation};
 use mx_git_viewer::git::touched::{self, Touched};
 use mx_git_viewer::git::explain::Problem;
@@ -140,6 +141,8 @@ pub enum ModelEvent {
     Locate(String),
     /// Same as `Created`, for one that has another path, or none anymore.
     Moved { from: String, to: Option<String> },
+    /// Open another repository, in its own tab.
+    OpenRepository(PathBuf),
     /// Something started or stopped loading.
     Activity,
     Notice { message: SharedString, is_error: bool },
@@ -204,6 +207,7 @@ struct StatusRead {
     changelists: Changelists,
     stashes: Vec<Stash>,
     backups: Backups,
+    missing_submodules: Vec<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -242,6 +246,8 @@ pub struct RepoModel {
     pub stashes: Vec<Stash>,
     /// Where the branches were before they were last rewritten.
     backups: Backups,
+    /// Submodules whose folder is still empty.
+    pub missing_submodules: Vec<String>,
     pub selected: Option<ObjectId>,
     /// The changes that are not committed yet are selected in the history, instead of a commit.
     pub is_on_changes: bool,
@@ -439,6 +445,7 @@ impl RepoModel {
             sent: FxHashMap::default(),
             stashes: Vec::new(),
             backups: Backups::new(),
+            missing_submodules: Vec::new(),
             selected: None,
             is_on_changes: false,
             details: None,
@@ -1039,7 +1046,8 @@ impl RepoModel {
             store.prune(&status.changes)?;
             let (changelists, stashes): (Changelists, Vec<Stash>) = (store.read()?, read_stashes(&workdir, &git_dir));
             let backups: Backups = rewrite::settle_backups(&workdir, &git_dir);
-            Ok(Some(StatusRead { status, is_complete, changelists, stashes, backups }))
+            let missing_submodules: Vec<String> = submodules::missing(&workdir);
+            Ok(Some(StatusRead { status, is_complete, changelists, stashes, backups, missing_submodules }))
         });
         self.status_task = Some(cx.spawn(async move |this, cx| {
             let result: Result<Option<StatusRead>> = read.await;
@@ -1051,7 +1059,7 @@ impl RepoModel {
                         cx.emit(ModelEvent::RepositoryChanged);
                         return;
                     }
-                    Ok(Some(StatusRead { status, is_complete, changelists, stashes, backups })) => {
+                    Ok(Some(StatusRead { status, is_complete, changelists, stashes, backups, missing_submodules })) => {
                         logs::info(format_args!(
                             "Changes read · {} · {} files{} · {} ms",
                             this.name,
@@ -1069,6 +1077,7 @@ impl RepoModel {
                         this.changelists = changelists;
                         this.stashes = stashes;
                         this.backups = backups;
+                        this.missing_submodules = missing_submodules;
                         this.sort_changes();
                         this.follow_ide(cx);
                         if this.is_on_changes && this.status.changes.is_empty() {
@@ -1278,6 +1287,8 @@ impl RepoModel {
     }
 
     pub fn inclusion(&self, path: &str) -> &Inclusion {
+        // the IDE and the folders pick it along with the others
+        if self.change_of(path).is_some_and(|change| !change.is_committable()) { return &Inclusion::None; }
         match self.inclusions.get(path) {
             Some(inclusion) => inclusion,
             None if self.included_by_default.contains(path) => &Inclusion::All,
@@ -1414,7 +1425,7 @@ impl RepoModel {
         cx.emit(ModelEvent::Activity);
         cx.notify();
         let workdir: PathBuf = self.workdir.clone();
-        let work: Task<Result<()>> = cx.background_executor().spawn(async move { job(&workdir) });
+        let work: Task<Result<()>> = cx.background_executor().spawn(async move { submodules::moving_along(&workdir, || job(&workdir)) });
         cx.spawn(async move |this, cx| {
             let result: Result<()> = work.await;
             let is_ok: bool = result.is_ok();
@@ -1651,6 +1662,13 @@ impl RepoModel {
         };
         let task: Task<bool> = self.execute_remotely(PUSHING, Some(success.into()), job, cx);
         self.after_push(task, remote, sent, cx);
+    }
+
+    /// Downloads the submodules whose folder is still empty.
+    pub fn download_submodules(&mut self, cx: &mut Context<Self>) {
+        let paths: Vec<String> = self.missing_submodules.clone();
+        let job = move |workdir: &Path| submodules::download(workdir, &paths);
+        self.execute_remotely(later("Cloning the submodules…"), None, job, cx).detach();
     }
 
     pub fn push_tag(&mut self, name: &str, remote: &str, cx: &mut Context<Self>) {

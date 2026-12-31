@@ -12,6 +12,8 @@ pub enum Problem {
     Behind,
     /// A force push found something else than what the user saw.
     Moved,
+    /// The server of a submodule does not have the commit that this repository follows.
+    Submodule(String),
     Protected,
     TooLarge,
     SignIn,
@@ -47,6 +49,7 @@ pub enum Remedy {
     /// Lets Git use a folder of another user.
     TrustOwner(String),
     ManageRemotes,
+    OpenSubmodule(String),
 }
 
 impl Problem {
@@ -61,6 +64,7 @@ impl Problem {
             () if has(&["index.lock': file exists", "another git process seems to be running"]) => Self::Locked,
             () if has(&["exceeds github's file size limit", "gh001", "larger than the maximum allowed"]) => Self::TooLarge,
             () if has(&["protected branch", "gh006", "gh013"]) => Self::Protected,
+            () if has(&["not be found on any remote"]) => Self::Submodule(indented(error)?),
             () if has(&["(stale info)"]) => Self::Moved,
             () if has(&["(fetch first)", "(non-fast-forward)"]) => Self::Behind,
             () if has(&["untracked working tree files would be"]) => Self::NewFiles(listed(error)),
@@ -99,6 +103,7 @@ impl Problem {
             Self::Owner(_) => "This folder belongs to another user",
             Self::Behind => "Somebody pushed before you",
             Self::Moved => "The branch changed on the server",
+            Self::Submodule(_) => "A submodule has to be pushed first",
             Self::Protected => "This branch is protected on the server",
             Self::TooLarge => "A file is too large for the server",
             Self::SignIn => "The server refuses your account",
@@ -125,6 +130,7 @@ impl Problem {
             Self::Owner(_) => "Git refuses to work in it until you say that it is safe.",
             Self::Behind => "Pull to bring this work here, then push again. Nothing of yours is lost.",
             Self::Moved => "Nothing was overwritten. Fetch, look at what is new, then try again.",
+            Self::Submodule(_) => "Others would not find the commit that this repository follows. Open it, and push it.",
             Self::Protected => "Push your commits to a new branch, then ask for a merge on the website of the server.",
             Self::TooLarge => "GitHub takes files up to 100 MB. Take it out of the commit, or follow it with Git LFS.",
             Self::SignIn => "Try again to sign in, and check that your account is allowed to do this in the repository.",
@@ -158,6 +164,7 @@ impl Problem {
             Self::Owner(folder) => Remedy::TrustOwner(folder.clone()),
             Self::Behind => Remedy::Pull,
             Self::Moved => Remedy::Fetch,
+            Self::Submodule(path) => Remedy::OpenSubmodule(path.clone()),
             Self::NoUpstream => Remedy::Push,
             Self::Conflicts => Remedy::Resolve,
             Self::LocalChanges(_) | Self::NewFiles(_) | Self::TooLarge => Remedy::ShowChanges,
@@ -173,6 +180,11 @@ fn quoted(error: &str) -> Option<String> {
     Some(rest.split_once('\'')?.0.to_owned())
 }
 
+/// First line of a list that Git indents.
+fn indented(error: &str) -> Option<String> {
+    error.lines().find_map(|line| line.strip_prefix("  ")).map(|line| line.trim().to_owned())
+}
+
 /// Files that Git lists, each one after a tab.
 fn listed(error: &str) -> Vec<String> {
     error.lines().filter_map(|line| line.strip_prefix('\t')).map(|file| file.trim().to_owned()).collect()
@@ -184,7 +196,7 @@ mod tests {
 
     #[test]
     fn answers_of_git_are_recognized() {
-        let cases: [(&str, Problem); 21] = [
+        let cases: [(&str, Problem); 22] = [
             ("git commit failed\nAuthor identity unknown\n\n*** Please tell me who you are.", Problem::Identity),
             ("Cannot start git. Is it installed and in PATH?: program not found", Problem::GitMissing),
             (
@@ -194,6 +206,10 @@ mod tests {
             (" ! [rejected]        main -> main (fetch first)\nerror: failed to push some refs to 'x'", Problem::Behind),
             (" ! [rejected]        main -> main (non-fast-forward)", Problem::Behind),
             (" ! [rejected]        main -> main (stale info)", Problem::Moved),
+            (
+                "The following submodule paths contain changes that can\nnot be found on any remote:\n  vendor/lib\n\nPlease try",
+                Problem::Submodule("vendor/lib".into()),
+            ),
             ("remote: error: GH006: Protected branch update failed for refs/heads/main.", Problem::Protected),
             ("remote: error: File a.psd is 142.00 MB; this exceeds GitHub's file size limit of 100.00 MB", Problem::TooLarge),
             ("remote: Invalid username or token.\nfatal: Authentication failed for 'https://x/'", Problem::SignIn),
