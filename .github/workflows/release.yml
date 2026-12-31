@@ -105,13 +105,15 @@ jobs:
             echo "::error::$before is not published: $1. Run its failed jobs again, then the ones of $GITHUB_REF_NAME"
             exit 1
           }
+          # a release is a draft while its installer is sent
+          is_published() { [ "$(gh release view "$before" --json isDraft --jq .isDraft 2> /dev/null)" = false ]; }
           silences=0
-          until gh release view "$before" --json tagName > /dev/null 2>&1; do
+          until is_published; do
             # empty when GitHub does not answer, or does not know the tag yet
             state=$(gh run list --workflow release.yml --branch "$before" --event push --limit 1 \
               --json status,conclusion --jq '.[] | "\(.status) \(.conclusion)"' || true)
             case "$state" in
-              "completed success") sleep 10; gh release view "$before" --json tagName > /dev/null && break; refuse "it has no release" ;;
+              "completed success") sleep 10; is_published && break; refuse "it has no release" ;;
               completed*) refuse "its workflow ended with ${state#completed }" ;;
               "") silences=$((silences + 1)); [ "$silences" -lt 10 ] || refuse "it has no workflow" ;;
               *) silences=0; echo "$before is $state" ;;
