@@ -1,10 +1,11 @@
 [package]
 name = "mx-git-viewer"
-version = "0.27.0"
+version = "0.28.0"
 edition = "2024"
 rust-version = "1.101"
 description = "Ultra-fast native Git client"
 license = "MIT"
+repository = "https://github.com/MaxenceGuidez/MxGitViewer"
 
 [dependencies]
 anyhow = "1.0.105"

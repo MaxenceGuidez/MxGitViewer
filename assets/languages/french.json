@@ -1045,5 +1045,12 @@
   "The server has it too": "Le serveur l'a aussi",
   "It is only on this computer": "Il est seulement sur cet ordinateur",
   "Saves the checked changes in the history, then shows what goes to the server before it leaves.": "Enregistre les modifications cochées dans l'historique, puis montre ce qui part sur le serveur avant de l'envoyer.",
-  "Shows what goes to the server before it leaves, for others to get it.": "Montre ce qui part sur le serveur avant de l'envoyer, pour que les autres puissent le récupérer."
+  "Shows what goes to the server before it leaves, for others to get it.": "Montre ce qui part sur le serveur avant de l'envoyer, pour que les autres puissent le récupérer.",
+  "Licenses": "Licences",
+  "License": "Licence",
+  "Search licenses": "Rechercher dans les licences",
+  "Open its page": "Ouvrir sa page",
+  "licenses license licence open source libraries copyright credits thanks authors fonts icons": "licences licence open source bibliothèques librairies copyright crédits remerciements auteurs polices icônes",
+  "MxGitViewer is free and open source, and so is the work of others that it is made with. Thanks to them!": "MxGitViewer est gratuit et open source, tout comme ce qui a servi à le faire. Merci à ses auteurs !",
+  "MxGitViewer is free and open source, and so are the {count} works of others that it is made with. Thanks to them!": "MxGitViewer est gratuit et open source, tout comme les {count} projets qui ont servi à le faire. Merci à leurs auteurs !"
 }

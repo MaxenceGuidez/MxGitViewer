@@ -4,6 +4,7 @@ pub mod git;
 pub mod images;
 pub mod instance;
 pub mod language;
+pub mod licenses;
 pub mod logs;
 pub mod memory;
 pub mod settings;

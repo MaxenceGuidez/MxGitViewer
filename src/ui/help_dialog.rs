@@ -3,6 +3,7 @@
 use super::file_editor::paint_mark_sample;
 use super::file_icons::{self, FileKind};
 use super::graph_view::{NODE_RADIUS, paint_disc, paint_ring};
+use super::licenses_page::LicensesPage;
 use super::logs_page::LogsPage;
 use super::merge_view::{MARKERS_ICON, PANES_ICON};
 use super::paged_dialog;
@@ -24,8 +25,11 @@ use std::ops::Range;
 
 /// What the search finds the logs by, in lowercase.
 const LOGS_WORDS: &str = later("logs log errors warnings crashes actions debug history of the application files folder day");
-fn is_about_logs(word: &str) -> bool {
-    LOGS_WORDS.contains(word) || tr(LOGS_WORDS).contains(word)
+/// Same for the licenses.
+const LICENSES_WORDS: &str = later("licenses license licence open source libraries copyright credits thanks authors fonts icons");
+
+fn is_about(words: &str, query: &str) -> bool {
+    query.split_whitespace().all(|word| words.contains(word) || tr(words).contains(word))
 }
 
 /// File types side by side.
@@ -40,6 +44,7 @@ enum Page {
     Files,
     Shortcuts,
     Logs,
+    Licenses,
 }
 
 /// What a line is about, as it looks in the application.
@@ -484,8 +489,16 @@ const SHORTCUTS: &[Section] = &[
 ];
 
 impl Page {
-    const ALL: [Self; 7] =
-        [Self::Branches, Self::Git, Self::Colors, Self::Editor, Self::Files, Self::Shortcuts, Self::Logs];
+    const ALL: [Self; 8] = [
+        Self::Branches,
+        Self::Git,
+        Self::Colors,
+        Self::Editor,
+        Self::Files,
+        Self::Shortcuts,
+        Self::Logs,
+        Self::Licenses,
+    ];
 
     fn name(self) -> &'static str {
         match self {
@@ -496,6 +509,7 @@ impl Page {
             Self::Editor => tr("Editor and diffs"),
             Self::Shortcuts => tr("Shortcuts"),
             Self::Logs => tr("Logs"),
+            Self::Licenses => tr("Licenses"),
         }
     }
 
@@ -508,6 +522,7 @@ impl Page {
             Self::Editor => "square-pen",
             Self::Shortcuts => "keyboard",
             Self::Logs => "scroll-text",
+            Self::Licenses => "scale",
         }
     }
 
@@ -516,7 +531,7 @@ impl Page {
             Self::Git => GIT,
             Self::Branches => BRANCHES,
             Self::Colors => COLORS,
-            Self::Files | Self::Logs => &[],
+            Self::Files | Self::Logs | Self::Licenses => &[],
             Self::Editor => EDITOR,
             Self::Shortcuts => SHORTCUTS,
         }
@@ -562,6 +577,8 @@ pub struct HelpDialog {
     page_scroll: ScrollHandle,
     /// Only there while its page is on screen.
     logs: Option<Entity<LogsPage>>,
+    /// Same for its page.
+    licenses: Option<Entity<LicensesPage>>,
     _subscription: Subscription,
 }
 
@@ -586,6 +603,9 @@ impl HelpDialog {
                 if let Some(logs) = &this.logs {
                     logs.update(cx, |logs, cx| logs.search(&query, cx));
                 }
+                if let Some(licenses) = &this.licenses {
+                    licenses.update(cx, |licenses, cx| licenses.search(&query, cx));
+                }
                 this.query = query;
                 this.scroll.scroll_to_item(0, gpui::ScrollStrategy::Top);
                 this.page_scroll.set_offset(Point::default());
@@ -599,6 +619,7 @@ impl HelpDialog {
                 scroll: UniformListScrollHandle::new(),
                 page_scroll: ScrollHandle::new(),
                 logs: None,
+                licenses: None,
                 _subscription: subscription,
             };
             dialog.show(page, window, cx);
@@ -608,18 +629,18 @@ impl HelpDialog {
     }
 
     fn show(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
-        let hint: &str = if page == Page::Logs { tr("Search logs") } else { tr("Search help") };
+        let hint: &str = match page {
+            Page::Logs => tr("Search logs"),
+            Page::Licenses => tr("Search licenses"),
+            _ => tr("Search help"),
+        };
         self.search.update(cx, |search, cx| search.set_placeholder(hint, window, cx));
         self.page = page;
         self.page_scroll.set_offset(Point::default());
-        self.logs = match page {
-            // words that lead to the page are not in its lines
-            Page::Logs => {
-                let query: &str = if is_about_logs(self.query.trim()) { "" } else { &self.query };
-                LogsPage::read_new(query, cx)
-            }
-            _ => None,
-        };
+        // words that lead to a page are not in its lines
+        let query = |words: &str| if is_about(words, &self.query) { "" } else { self.query.as_str() };
+        self.logs = if page == Page::Logs { LogsPage::read_new(query(LOGS_WORDS), cx) } else { None };
+        self.licenses = (page == Page::Licenses).then(|| LicensesPage::new(query(LICENSES_WORDS), cx));
         cx.notify();
     }
 
@@ -765,7 +786,8 @@ impl Render for HelpDialog {
         let has_results = |page: &Page| match page {
             Page::Files => !self.kinds.is_empty(),
             // the search goes on in the lines, once they are on screen
-            Page::Logs => self.page == Page::Logs || query.split_whitespace().all(is_about_logs),
+            Page::Logs => self.page == Page::Logs || is_about(LOGS_WORDS, query),
+            Page::Licenses => self.page == Page::Licenses || is_about(LICENSES_WORDS, query),
             page => page.sections().iter().any(|section| !section.matching(query).is_empty()),
         };
         let found: Vec<Page> = Page::ALL.into_iter().filter(has_results).collect();
@@ -780,6 +802,7 @@ impl Render for HelpDialog {
                 Some(logs) => logs.clone().into_any_element(),
                 None => empty_state(tr("There is no folder for the logs")).into_any_element(),
             },
+            Page::Licenses => self.licenses.clone().map_or_else(|| div().into_any_element(), IntoElement::into_any_element),
             page => render_page(page, query, &self.page_scroll),
         };
         let entries: Vec<AnyElement> = found

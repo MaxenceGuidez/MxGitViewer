@@ -54,6 +54,8 @@ Speed is the main feature: judge every change by its cost at startup, on refresh
 - `installer/`: `setup.iss` for Inno Setup, and `build.ps1`, which builds it
 - `.github/workflows/release.yml`: tests, builds and publishes the version of every tag that is pushed. Started by hand,
   it does not publish: `gh workflow run release.yml`
+- `src/licenses.rs`: what the application is made of, from `assets/licenses.json`. `tests/licenses.rs` fails when a
+  dependency changes, and writes the list again with `UPDATE_LICENSES=1`
 - `src/memory.rs`: gives the memory of large documents back to the system
 - `src/language.rs`: language of the interface, see "Languages". `assets/languages/french.json` has the texts
 - `src/settings.rs`: what is saved for the user. `Layout` is the panels and their sizes, `Appearance` the choices of the
@@ -85,6 +87,7 @@ Speed is the main feature: judge every change by its cost at startup, on refresh
   - `help_dialog.rs`: words of Git, icons, colors and shortcuts. Every new one goes there too. `paged_dialog.rs`
     is the frame that it shares with the settings
   - `logs_page.rs`: page of the help with the logs, which follows the file while it is open
+  - `licenses_page.rs`: page of the help with the licenses of everything that the application is made of
   - `welcome_dialog.rs`: only question of the very first start, about the language and the interface
   - `tips.rs`: tooltips. `DESCRIPTIONS` explains the words of Git under the title, in every interface
   - `identity_dialog.rs` and `git_dialog.rs`: ask for a name and an e-mail, and offer to install Git, when they are missing

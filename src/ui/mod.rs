@@ -24,6 +24,7 @@ mod init_dialog;
 mod layout;
 mod log_panel;
 mod logs_page;
+mod licenses_page;
 mod markdown_view;
 mod merge_view;
 mod model;
