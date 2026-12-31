@@ -14,7 +14,7 @@ use gpui::{
     AnyElement, App, AppContext as _, Bounds, Context, CursorStyle, Div, Entity, EventEmitter, FocusHandle, Focusable as _, HighlightStyle,
     HitboxBehavior, InteractiveElement as _, IntoElement, KeyDownEvent, KeystrokeEvent, MouseButton, ParentElement as _, PathBuilder, Pixels,
     Point, Render, SharedString, StatefulInteractiveElement as _, Styled as _, StyledText, Subscription, Task, Window, anchored,
-    canvas, deferred, div, fill, point, prelude::FluentBuilder as _, px, relative, rgb, rgba, size,
+    canvas, deferred, div, fill, point, prelude::FluentBuilder as _, px, relative, size,
 };
 use gpui_base::input::{DiagnosticColors, InputEditorStyle, SearchMatcher};
 use gpui_component::{ActiveTheme as _, Sizable as _};
@@ -62,13 +62,6 @@ const WIDE_MARK_WIDTH: Pixels = px(8.);
 /// Half of the height of the triangle that stands for deleted lines.
 pub const NOT_COMMITTED: &str = later("No commit has this file yet");
 const TRIANGLE_SIDE: Pixels = px(5.);
-const GUIDE: u32 = 0x313438;
-/// Guide of the brackets at the cursor.
-const GUIDE_ACTIVE: u32 = 0xced0d6;
-const BRACKET: u32 = 0x43454a;
-const SIDE_ACTIVE_LINE: u32 = 0xffffff0d;
-/// Behind what stands for a folded block.
-const FOLDED: u32 = 0x393b40;
 
 pub enum FileEditorEvent {
     Edited,
@@ -268,6 +261,11 @@ impl FileEditor {
             subscriptions.push(cx.on_focus(&focus, window, |this, window, cx| this.focus_text(window, cx)));
         }
         let disk_text: Rope = state.read(cx).text().clone();
+        super::theme::on_change(cx, |this: &mut Self, cx| {
+            this.color_folded(cx);
+            this.color_brackets(cx);
+            this.color_ruler(cx);
+        });
         let mut editor: Self = Self {
             model,
             path,
@@ -690,7 +688,13 @@ impl FileEditor {
         let state: &EditorState = self.state.read(cx);
         let mut lexer = self.lexer.borrow_mut();
         lexer.folded = state.display_map().folded_ranges().iter().map(|fold| fold.start_line).collect();
-        let text: &Rope = state.text();
+        drop(lexer);
+        self.color_folded(cx);
+    }
+
+    fn color_folded(&mut self, cx: &mut Context<Self>) {
+        let text: &Rope = self.state.read(cx).text();
+        let lexer = self.lexer.borrow();
         let marks: Vec<RangeDecoration> = lexer
             .folded
             .iter()
@@ -717,6 +721,10 @@ impl FileEditor {
         drop(lexer);
         if self.pair == pair { return; }
         self.pair = pair;
+        self.color_brackets(cx);
+    }
+
+    fn color_brackets(&mut self, cx: &mut Context<Self>) {
         let of = |start: usize| {
             RangeDecoration::new(start..start + 1).with_style(RangeDecorationStyle::Fill).with_color(rgb(BRACKET).into())
         };
@@ -752,6 +760,10 @@ impl FileEditor {
         }
         self.hovered = None;
         self.opened = None;
+        self.color_ruler(cx);
+    }
+
+    fn color_ruler(&mut self, cx: &mut Context<Self>) {
         let text: &Rope = self.state.read(cx).text();
         let last: usize = text.lines_len().saturating_sub(1);
         let marks: Vec<OverviewRulerDecoration> = self
@@ -1012,7 +1024,7 @@ impl FileEditor {
             .unwrap_or_default()
             .filter_map(|row| Some((row, state.row_bounds(row)?)))
             .collect();
-        let mut paint = |rows: &[(usize, Bounds<Pixels>)], left: Pixels, color: u32| {
+        let mut paint = |rows: &[(usize, Bounds<Pixels>)], left: Pixels, color: Color| {
             let (Some((_, first)), Some((_, last))) = (rows.first(), rows.last()) else { return };
             let line: Bounds<Pixels> = Bounds::from_corners(point(left, first.top()), point(left + px(1.), last.bottom()));
             window.paint_quad(fill(line.intersect(&area), rgb(color)));
@@ -1200,11 +1212,11 @@ fn replacement(old: &str, new: &str) -> Option<(Range<usize>, String)> {
 }
 
 /// Colors of the IDEs of JetBrains.
-fn color_of(kind: LineChangeKind) -> u32 {
+fn color_of(kind: LineChangeKind) -> Color {
     match kind {
-        LineChangeKind::Added => 0x549159,
-        LineChangeKind::Modified => 0x4a78c8,
-        LineChangeKind::Deleted => 0x868a91,
+        LineChangeKind::Added => MARK_ADDED,
+        LineChangeKind::Modified => MARK_MODIFIED,
+        LineChangeKind::Deleted => MARK_DELETED,
     }
 }
 
@@ -1353,7 +1365,7 @@ impl Render for FileEditor {
         let blamed: Entity<Self> = cx.entity();
         let numbers: GutterStyle = GutterStyle::default()
             .with_gap(if self.role.is_file() { TEXT_GAP } else { SIDE_GAP })
-            .with_line_number_color(rgb(0x5a5d63).into())
+            .with_line_number_color(rgb(LINE_NUMBER).into())
             .with_active_line_number_color(rgb(TEXT_DIM).into());
         let editor: Editor = Editor::new(&self.state)
             .appearance(false)

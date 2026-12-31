@@ -8,7 +8,7 @@ use anyhow::{Context as _, Result, ensure};
 use gpui::{
     AnyElement, App, AppContext as _, ClickEvent, Context, Div, Entity, FocusHandle, ImageCacheError, ImageSource,
     InteractiveElement as _, IntoElement, ListOffset, ParentElement as _, Pixels, Render, RenderImage, ScrollEvent, SharedString, SharedUri, StyleRefinement, Styled as _,
-    Subscription, WeakEntity, Window, canvas, div, px, rgb,
+    Subscription, WeakEntity, Window, canvas, div, px,
 };
 use gpui_base::input::{Rope, SearchMatcher};
 use gpui_base::text::{
@@ -384,6 +384,11 @@ impl Page {
                 page.search_again(false, cx);
             }
         });
+        on_change(cx, |page: &mut Self, cx| {
+            if page.finder.is_open() {
+                page.show_matches(false, cx);
+            }
+        });
         // gives back the room that the pictures take on the graphics card
         cx.on_release(|page, cx| {
             let pictures: Vec<Arc<RenderImage>> = match page.pictures.lock() {
@@ -644,7 +649,7 @@ fn style() -> TextViewStyle {
         .with_foreground(rgb(TEXT).into())
         .with_muted_foreground(rgb(TEXT_DIM).into())
         .with_link(rgb(LINK).into())
-        .with_selection(rgb(0x2e4d89).into())
+        .with_selection(rgb(TEXT_SELECTION).into())
         .with_border(rgb(CONTROL_BORDER).into())
         .with_code_background(rgb(RAISED).into())
         .with_code_block(code)

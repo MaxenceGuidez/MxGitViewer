@@ -1,10 +1,10 @@
 use super::layout::is_expert;
 use super::theme::*;
 use super::tips::tip;
-use super::widgets::{TextButton, button, closes_from_title_bar, field, icon, notify, open_folder, text_link};
+use super::widgets::{TextButton, button, field, icon, notify, open_folder, text_link};
 use gpui::{
     AnyElement, App, AppContext as _, Div, Entity, FocusHandle, InteractiveElement as _, IntoElement as _, ParentElement as _,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px, rgb,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::button::ButtonVariants as _;
 use gpui_component::WindowExt as _;
@@ -211,12 +211,11 @@ pub fn open(prompt: Prompt, window: &mut Window, cx: &mut App, on_confirm: impl 
                     .pt(px(6.))
                     .gap(px(14.))
                     .occlude()
-                    .child(closes_from_title_bar())
                     .when_some(prompt.message.clone(), |body, message| {
                         body.child(div().text_color(rgb(TEXT_DIM)).child(message))
                     })
                     .when_some(prompt.warning.clone(), |body, warning| {
-                        let color: u32 = if is_expert(cx) { EXPERT } else { YELLOW };
+                        let color: Color = if is_expert(cx) { EXPERT } else { YELLOW };
                         body.child(div().text_color(rgb(color)).child(warning))
                     })
                     .children(prompt.folder.as_deref().map(folder_link))

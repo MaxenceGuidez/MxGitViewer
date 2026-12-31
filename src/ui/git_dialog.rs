@@ -2,10 +2,10 @@
 
 use super::theme::*;
 use super::updates::Updates;
-use super::widgets::{button, closes_from_title_bar, notify};
+use super::widgets::{button, notify};
 use gpui::{
     App, AppContext as _, Context, Entity, Global, InteractiveElement as _, IntoElement, ParentElement as _, Render,
-    SharedString, Styled as _, Subscription, Window, div, px, rgb,
+    SharedString, Styled as _, Subscription, Window, div, px,
 };
 use gpui_component::WindowExt as _;
 use gpui_component::button::ButtonVariants as _;
@@ -64,7 +64,6 @@ impl Render for GitDialog {
             .pt(px(6.))
             .gap(px(14.))
             .occlude()
-            .child(closes_from_title_bar())
             .child(div().text_color(rgb(TEXT_DIM)).child(tr(
                 "MxGitViewer needs it for everything it does with your repositories. It is free, and its installer asks \
                  nothing that you cannot leave as it is.",

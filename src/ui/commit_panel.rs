@@ -20,7 +20,7 @@ use anyhow::{Context as _, Result};
 use gpui::{
     AnyElement, App, AppContext as _, ClickEvent, Context, Div, DragMoveEvent, Entity, InteractiveElement as _, IntoElement, MouseButton,
     MouseDownEvent, ParentElement as _, Render, SharedString, Size, Stateful, StatefulInteractiveElement as _, Styled as _, Subscription, Task,
-    UniformListScrollHandle, Window, div, prelude::FluentBuilder as _, px, relative, rgb, rgba, uniform_list,
+    UniformListScrollHandle, Window, div, prelude::FluentBuilder as _, px, relative, uniform_list,
 };
 use gpui_component::button::ButtonVariants as _;
 use gpui_component::input::{InputEvent, Textarea, TextareaState};
@@ -688,7 +688,7 @@ impl CommitPanel {
     }
 
     /// What the changelists are shared with, and the color telling how it goes.
-    fn link(&self, cx: &App) -> Option<(String, u32)> {
+    fn link(&self, cx: &App) -> Option<(String, Color)> {
         let model: &RepoModel = self.model.read(cx);
         let is_waiting: bool = model.changelists.pending > 0;
         let text: String = match model.changelists.source {
@@ -816,7 +816,7 @@ impl CommitPanel {
             .gap(px(8.))
             .px(px(12.))
             .py(px(8.))
-            .bg(rgb(0x3d3223))
+            .bg(rgb(WARNING))
             .child(match has_conflicts {
                 true => beating("conflicts", icon("triangle-alert", px(15.), rgb(YELLOW))),
                 false => icon("triangle-alert", px(15.), rgb(YELLOW)).into_any_element(),

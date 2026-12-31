@@ -12,7 +12,7 @@ use super::widgets::{MenuEntry as _, clicks, copy, icon, hinted, search_field, t
 use gpui::{
     AnyElement, App, AppContext as _, ClickEvent, Context, Entity, InteractiveElement as _, IntoElement, MouseButton,
     ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
-    UniformListScrollHandle, Window, div, prelude::FluentBuilder as _, px, rgb, uniform_list,
+    UniformListScrollHandle, Window, div, prelude::FluentBuilder as _, px, uniform_list,
 };
 use gpui_component::input::{InputEvent, InputState};
 use gpui_component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
@@ -52,7 +52,7 @@ struct Row {
 #[derive(Clone, Copy, Debug)]
 enum Glyph {
     /// With its color.
-    Icon(&'static str, u32),
+    Icon(&'static str, Color),
     Host(Host),
 }
 
@@ -110,7 +110,7 @@ impl BranchesPanel {
                     let is_current: bool =
                         kind == RefKind::Local && snapshot.refs.current_branch() == Some(reference.name.as_str());
                     let leaf: &str = reference.name.rsplit('/').next().unwrap_or(&reference.name);
-                    let (glyph, color): (&'static str, u32) = match kind {
+                    let (glyph, color): (&'static str, Color) = match kind {
                         _ if is_current => ("tag", YELLOW),
                         RefKind::Tag => ("tag", tag_color(model.sent_tags.contains(&reference.name))),
                         _ if matches!(leaf, "main" | "master") => ("star", YELLOW),

@@ -13,7 +13,7 @@ use gpui::{
     AnyElement, App, AppContext as _, ClickEvent, Context, DragMoveEvent, Entity, ExternalPaths, FocusHandle, InteractiveElement as _, IntoElement,
     KeyDownEvent, MouseButton, MouseDownEvent, ParentElement as _, Pixels, Point, Render, Rgba, ScrollHandle, ScrollStrategy,
     StatefulInteractiveElement as _, Styled as _, Subscription, Task, UniformListScrollHandle, Window, div,
-    prelude::FluentBuilder as _, px, rgb, rgba, uniform_list,
+    prelude::FluentBuilder as _, px, uniform_list,
 };
 use gpui_component::menu::{ContextMenuExt as _, DropdownMenu as _};
 use gpui_component::scroll::Scrollbar;
@@ -32,7 +32,6 @@ pub const MAX_OPENED: usize = 30;
 
 /// Time on a closed directory after which it opens for what is dragged.
 const OPEN_DELAY: Duration = Duration::from_millis(700);
-const DROP_TARGET: u32 = 0x3871e140;
 
 #[derive(Clone, Debug)]
 struct Row {
@@ -529,7 +528,7 @@ impl FilesPanel {
                     .when(dropped_in == Some(&row.path), |row| row.bg(rgba(DROP_TARGET)));
                 let base = if is_directory {
                     let glyph: &str = if is_open { "folder-open" } else { "folder" };
-                    let color: u32 = if row.is_ignored { IGNORED } else { FOLDER };
+                    let color: Color = if row.is_ignored { IGNORED } else { FOLDER };
                     base.child(self.unfold.chevron(index, is_open)).child(icon(glyph, px(14.), rgb(color)))
                 } else {
                     base.when(!self.was_flat, |row| row.child(div().flex_none().w(px(14.)))).child(file_icon(&row.name))

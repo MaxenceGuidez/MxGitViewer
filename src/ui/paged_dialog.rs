@@ -1,10 +1,10 @@
 //! Dialog made of pages: their names on the left under a search field, the one on screen on the right.
 
 use super::theme::*;
-use super::widgets::{closes_from_title_bar, icon, search_field};
+use super::widgets::{icon, search_field};
 use gpui::{
     AnyElement, App, Div, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Render, Stateful,
-    StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px, rgb,
+    StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::WindowExt as _;
 use gpui_component::input::InputState;
@@ -51,7 +51,6 @@ pub fn render(search: &Entity<InputState>, entries: Vec<AnyElement>, page: AnyEl
         .pt(px(6.))
         .gap(px(16.))
         .occlude()
-        .child(closes_from_title_bar())
         .child(
             div()
                 .flex()

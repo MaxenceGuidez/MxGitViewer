@@ -1,0 +1,133 @@
+//! Colors of Vanadinite, a dark theme: orange red, very warm.
+
+use super::Palette;
+
+pub const VANADINITE: Palette = Palette {
+    is_dark: true,
+    // hue of the first one, saturation and lightness of the lines of the history
+    lanes: (14., 0.52, 0.58),
+
+    // surfaces
+    window: 0x3b1d14,
+    island: 0x28110a,
+    raised: 0x45271e,
+    border: 0x45271e,
+    control_border: 0x5a3c33,
+    hover: 0x3b1d14,
+    control_hover: 0x503229,
+    control_active: 0x5b3e35,
+    tab_active: 0x54362d,
+    tab_hover: 0x462920,
+    close_hover: 0x63463d,
+    thumb: 0x63463d,
+    thumb_hover: 0x785b52,
+
+    // texts
+    text: 0xfae0d5,
+    text_dim: 0xa48d84,
+    text_faint: 0x8e766d,
+    link: 0xff6a3c,
+    disabled: 0x745c53,
+    line_number: 0x745c53,
+    text_selection: 0x82361f,
+
+    // choices
+    accent: 0xff6a3c,
+    accent_hover: 0xff7c53,
+    accent_active: 0xdb5b34,
+    on_accent: 0x14100c,
+    selection: 0x682c19,
+    selection_inactive: 0x4a2d23,
+    danger: 0xe0716c,
+    danger_hover: 0xea8782,
+    danger_active: 0xcd605b,
+    done: 0x5da963,
+    check_border: 0x745c53,
+
+    // states
+    green: 0x73bd79,
+    red: 0xe17772,
+    yellow: 0xf5d273,
+    orange: 0xe8a25c,
+    orange_active: 0x5e3822,
+    purple: 0xb086e8,
+    modified: 0x70aeff,
+    expert: 0xff7ebd,
+    warning: 0x4b321c,
+    untracked: 0xd5756c,
+    ignored: 0x8f7f4b,
+    folder: 0xdac1b7,
+
+    // history
+    in_head: 0x3e1a0f,
+    in_head_hover: 0x4f2113,
+    ref_green: 0x5da963,
+    tag_grey: 0xa68d84,
+    tag_blue: 0x5a9cf8,
+
+    // diffs and conflicts
+    diff_added: 0x342d1c,
+    diff_removed: 0x47221c,
+    diff_changed: 0x302730,
+    diff_changed_word: 0x3d4b6e,
+    diff_empty: 0x31160e,
+    conflict: 0x512721,
+    conflict_word: 0x763c36,
+    resolved: 0x342d1c,
+    found: 0x674f47,
+    found_current: 0x893920,
+
+    // texts that are edited
+    active_line: 0x311a13,
+    guide: 0x432c24,
+    guide_active: 0xfae0d5,
+    bracket: 0x563f37,
+    folded: 0x4c342d,
+    mark_added: 0x5c8958,
+    mark_modified: 0x4e79bc,
+    mark_deleted: 0x9c837a,
+    code_keyword: 0xffc05c,
+    code_string: 0xa9cc7f,
+    code_number: 0xfdafb5,
+    code_comment: 0x957d76,
+    code_type: 0xff94a4,
+    code_function: 0xff6a3c,
+    checker_dark: 0x43251c,
+    checker_light: 0x4e3027,
+
+    // icons of the files
+    icon_grey: 0x9aa0a8,
+    icon_light: 0xd1d3d9,
+    icon_blue: 0x5a9cf8,
+    icon_navy: 0x3b76d6,
+    icon_sky: 0x4fc3e8,
+    icon_teal: 0x3fb8a8,
+    icon_green: 0x73bd79,
+    icon_forest: 0x3f9a56,
+    icon_lime: 0xa9c95c,
+    icon_yellow: 0xf0c850,
+    icon_gold: 0xc9a75a,
+    icon_orange: 0xe88a4a,
+    icon_rust: 0xd9794a,
+    icon_red: 0xe5645f,
+    icon_crimson: 0xc9444a,
+    icon_pink: 0xe57ab0,
+    icon_purple: 0xb086e8,
+    icon_violet: 0x8558d8,
+
+    // over something else, with their opacity
+    red_tint: 0xe177721c,
+    crash_tint: 0xe177723d,
+    green_tint: 0x73bd7914,
+    yellow_tint: 0xf5d2730f,
+    blue_tint: 0xff6a3c24,
+    orange_tint: 0xe8a25c1c,
+    orange_hover: 0xe8a25c2e,
+    expert_tint: 0xff7ebd1c,
+    blame_latest: 0xff6a3c4d,
+    drop_target: 0xff6a3c40,
+    drop_area: 0xff6a3c1a,
+    side_active_line: 0xffffff0d,
+    link_hover: 0xffffff1a,
+    filled: 0x00000030,
+};

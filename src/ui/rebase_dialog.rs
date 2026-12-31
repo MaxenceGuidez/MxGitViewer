@@ -1,11 +1,11 @@
 use super::model::{Line, RepoModel};
 use super::rewriting;
 use super::theme::*;
-use super::widgets::{TextButton, banner, button, closes_from_title_bar, dragged_label, icon, icon_button};
+use super::widgets::{TextButton, banner, button, dragged_label, icon, icon_button};
 use gpui::{
     AnyElement, App, AppContext as _, Context, Div, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Render,
     ScrollStrategy, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, UniformListScrollHandle, Window,
-    div, prelude::FluentBuilder as _, px, rgb, uniform_list,
+    div, prelude::FluentBuilder as _, px, uniform_list,
 };
 use gpui_component::button::ButtonVariants as _;
 use gpui_component::input::{InputEvent, Textarea, TextareaState};
@@ -151,7 +151,7 @@ impl RebaseDialog {
     fn render_row(&self, index: usize, step: &Step, cx: &mut Context<Self>) -> AnyElement {
         let is_selected: bool = index == self.selected;
         let is_dropped: bool = step.action == Action::Drop;
-        let (word, color): (&str, u32) = match step.action {
+        let (word, color): (&str, Color) = match step.action {
             Action::Pick if step.is_reworded() => (tr("Reword"), LINK),
             Action::Pick => (tr("Pick"), TEXT_DIM),
             Action::Squash => (tr("Squash"), YELLOW),
@@ -265,7 +265,7 @@ impl RebaseDialog {
         // git cannot leave a branch without any commit
         let is_empty: bool = left == 0 && self.line.parent.is_none();
         let commits = |count: usize| counted(count, "1 commit", "{count} commits");
-        let (summary, color): (String, u32) = match problem {
+        let (summary, color): (String, Color) = match problem {
             Some(problem) => (problem.to_owned(), RED),
             None if is_empty => (tr("A branch needs one commit at least").to_owned(), RED),
             None if is_unchanged => (tr("Nothing changes yet").to_owned(), TEXT_DIM),
@@ -305,7 +305,6 @@ impl Render for RebaseDialog {
             .pt(px(6.))
             .gap(px(10.))
             .occlude()
-            .child(closes_from_title_bar())
             .child(
                 div()
                     .text_color(rgb(TEXT_DIM))

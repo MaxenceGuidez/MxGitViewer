@@ -7,7 +7,7 @@ use super::theme::*;
 use super::widgets::{button, field, field_toggle, icon_button, hinted, search_field, toolbar};
 use gpui::{
     App, AppContext as _, Context, Div, Entity, EventEmitter, IntoElement, KeyDownEvent, Keystroke, ParentElement as _, Pixels, Render,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, prelude::FluentBuilder as _, px, rgb,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_base::input::SearchMatcher;
 use gpui_component::Disableable as _;

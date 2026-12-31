@@ -1,4 +1,5 @@
-use super::layout::LanguageChanged;
+use super::clone_dialog;
+use super::layout::{LanguageChanged, appearance};
 use super::file_icons::file_icon;
 use super::model::{RepoModel, native_path};
 use super::motion::{self, Asker, Cue, LiveIcon, Motion, REFRESH};
@@ -8,8 +9,8 @@ use super::tips::{self, Hint};
 use gpui::{
     AnyElement, App, ClickEvent, ClipboardItem, Context, DispatchPhase, Div, ElementId, Entity, Hsla, InteractiveElement as _, IntoElement,
     MouseDownEvent, MouseExitEvent, MouseMoveEvent, ParentElement as _, Pixels, Render, RenderOnce, Rgba, SharedString, Stateful,
-    StatefulInteractiveElement as _, Styled, Svg, TimedTransformation, Transformation, WeakEntity, Window, canvas, div, prelude::FluentBuilder as _, px, rgb,
-    rgba, svg,
+    StatefulInteractiveElement as _, Styled, Svg, TimedTransformation, Transformation, WeakEntity, Window, canvas, div, prelude::FluentBuilder as _, px,
+    svg,
 };
 use gpui_base::SelectableText;
 use gpui_component::button::{Button, ButtonVariant, ButtonVariants};
@@ -23,6 +24,7 @@ use mx_git_viewer::git::status::{ChangeKind, FileChange, split_path};
 use mx_git_viewer::language::{decimal, english, later, tr, tr_error};
 use mx_git_viewer::text;
 use mx_git_viewer::logs::{self, Kind, Noted as _};
+use mx_git_viewer::settings::TitleBarPress;
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -69,7 +71,7 @@ pub fn running_button(
     run: impl Fn(&mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
     let is_enabled: bool = !motion.is_on();
-    let color: u32 = if is_enabled { TEXT } else { DISABLED };
+    let color: Color = if is_enabled { TEXT } else { DISABLED };
     drawn_button(id, motion.draw(&REFRESH, px(15.), rgb(color)), tooltip, is_enabled)
         .when(is_enabled, |button| button.on_click(move |_, window, cx| run(window, cx)))
 }
@@ -246,11 +248,11 @@ impl RenderOnce for TextButton {
             // comes from below, waits to be seen, then leaves by the top
             let top: f32 = if part < 0.5 { (1. - part / 0.16).max(0.).powi(3) } else { -((part - 0.84) / 0.16).max(0.).powi(3) };
             let check: Div = div().flex().size_full().items_center().justify_center().rounded(CONTROL_RADIUS).bg(rgb(DONE));
-            cover().child(check.relative().top(CONTROL_HEIGHT * top).child(icon("check", px(16.), rgb(0xffffff))))
+            cover().child(check.relative().top(CONTROL_HEIGHT * top).child(icon("check", px(16.), rgb(ON_ACCENT))))
         });
         self.button
             .children(self.filled.map(|part| {
-                cover().child(div().h_full().w(gpui::relative(part.clamp(0., 1.))).rounded(CONTROL_RADIUS).bg(rgba(0xffffff30)))
+                cover().child(div().h_full().w(gpui::relative(part.clamp(0., 1.))).rounded(CONTROL_RADIUS).bg(rgba(FILLED)))
             }))
             .child(
                 div()
@@ -291,7 +293,7 @@ pub fn text_link(id: impl Into<ElementId>, label: impl Into<SharedString>) -> St
         .cursor_pointer()
         .text_size(SMALL_FONT_SIZE)
         .text_color(rgb(LINK))
-        .hover(|style| style.bg(rgba(0xffffff1a)))
+        .hover(|style| style.bg(rgba(LINK_HOVER)))
         .when(!label.is_empty(), |link| {
             link.child(label.clone()).on_click(move |_, _, _| logs::action(format_args!("Link “{}”", english(&label))))
         })
@@ -311,7 +313,7 @@ pub fn search_field(state: &Entity<InputState>) -> Input {
 }
 
 /// A label of each color, one over the other.
-pub fn ref_icons(colors: impl IntoIterator<Item = u32>) -> Div {
+pub fn ref_icons(colors: impl IntoIterator<Item = Color>) -> Div {
     let tags = colors.into_iter().enumerate().map(|(index, color)| {
         icon("tag", px(13.), rgb(color)).when(index > 0, |tag| tag.ml(px(-6.)))
     });
@@ -319,7 +321,7 @@ pub fn ref_icons(colors: impl IntoIterator<Item = u32>) -> Div {
 }
 
 /// Refs under one name.
-pub fn ref_label(colors: impl IntoIterator<Item = u32>, name: impl IntoElement) -> Div {
+pub fn ref_label(colors: impl IntoIterator<Item = Color>, name: impl IntoElement) -> Div {
     div()
         .flex()
         .items_center()
@@ -334,7 +336,7 @@ pub fn selectable(id: impl Into<ElementId>, text: impl Into<SharedString>) -> Se
 }
 
 /// Line over a content, which says something about the whole of it.
-pub fn banner(glyph: &str, text: impl Into<SharedString>, color: u32, tint: u32) -> Div {
+pub fn banner(glyph: &str, text: impl Into<SharedString>, color: Color, tint: Tint) -> Div {
     div()
         .flex()
         .flex_none()
@@ -418,13 +420,17 @@ impl Presence {
     }
 }
 
-/// Goes in a dialog: a click on the title bar closes it, when it would otherwise start moving the window.
-pub fn closes_from_title_bar() -> impl IntoElement {
+/// Goes once in the window: a click on the title bar closes the dialog on top, whatever it is, when it would otherwise start
+/// moving the window. The next click moves it.
+pub fn closes_dialogs_from_title_bar() -> impl IntoElement {
     canvas(
         |_, _, _| (),
         |_, (), window, _| {
             window.on_mouse_event(|event: &MouseDownEvent, phase, window, cx| {
                 if phase != DispatchPhase::Capture || event.position.y >= TITLE_BAR_HEIGHT { return; }
+                if appearance(cx).title_bar == TitleBarPress::MovesWindow || !window.has_active_dialog(cx) { return; }
+                // closing it would cancel the clone
+                if clone_dialog::is_cloning() { return; }
                 cx.stop_propagation();
                 window.close_dialog(cx);
             });
@@ -444,7 +450,7 @@ pub fn notify(message: impl Into<SharedString>, is_error: bool, window: &mut Win
     logs::write(if is_error { Kind::Error } else { Kind::Info }, english(&message));
     // the engine only speaks English
     let message: SharedString = if is_error { tr_error(&message).into() } else { message };
-    let (glyph, color): (&'static str, u32) = if is_error { ("circle-x", RED) } else { ("info", LINK) };
+    let (glyph, color): (&'static str, Color) = if is_error { ("circle-x", RED) } else { ("info", LINK) };
     show_notice(message, glyph, color, is_error, window, cx);
 }
 
@@ -538,7 +544,7 @@ pub fn refuse(reason: impl Into<SharedString>, window: &mut Window, cx: &mut App
     show_notice(reason, "ban", RED, false, window, cx);
 }
 
-fn show_notice(message: SharedString, glyph: &'static str, color: u32, is_kept: bool, window: &mut Window, cx: &mut App) {
+fn show_notice(message: SharedString, glyph: &'static str, color: Color, is_kept: bool, window: &mut Window, cx: &mut App) {
     let notice: Notification = notice(move |_| message.clone().into_any_element(), glyph, color, is_kept);
     window.push_notification(notice, cx);
 }
@@ -546,7 +552,7 @@ fn show_notice(message: SharedString, glyph: &'static str, color: u32, is_kept: 
 fn notice(
     content: impl Fn(&mut Context<Notification>) -> AnyElement + 'static,
     glyph: &'static str,
-    color: u32,
+    color: Color,
     is_kept: bool,
 ) -> Notification {
     // drawn as a whole here, so that a middle click closes it from anywhere
@@ -586,7 +592,7 @@ pub fn close_button(id: impl Into<ElementId>) -> Stateful<Div> {
         .id(id)
         .flex_none()
         .rounded(px(3.))
-        .hover(|style| style.bg(rgb(0x4b4e55)))
+        .hover(|style| style.bg(rgb(CLOSE_HOVER)))
         .child(icon("x", px(13.), rgb(TEXT_DIM)))
 }
 
@@ -629,9 +635,9 @@ pub fn checkbox(id: impl Into<ElementId>, is_checked: bool, is_partial: bool) ->
         .size(px(15.))
         .rounded(px(3.))
         .border_1()
-        .border_color(rgb(if is_checked { ACCENT } else { 0x5a5d63 }))
+        .border_color(rgb(if is_checked { ACCENT } else { CHECK_BORDER }))
         .bg(rgb(if is_checked { ACCENT } else { RAISED }))
-        .when(is_checked, |check| check.child(icon(if is_partial { "minus" } else { "check" }, px(11.), rgb(0xffffff))))
+        .when(is_checked, |check| check.child(icon(if is_partial { "minus" } else { "check" }, px(11.), rgb(ON_ACCENT))))
 }
 
 /// Title row of a panel.

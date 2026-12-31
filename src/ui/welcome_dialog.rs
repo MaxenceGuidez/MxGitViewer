@@ -3,10 +3,10 @@
 use super::layout::update_appearance;
 use super::settings_dialog::{choice, hint, language_menu, promise};
 use super::theme::*;
-use super::widgets::{button, closes_from_title_bar};
+use super::widgets::{button};
 use gpui::{
     App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Render, Styled as _, Window,
-    div, px, rgb,
+    div, px,
 };
 use gpui_component::button::ButtonVariants as _;
 use gpui_component::{Disableable as _, WindowExt as _};
@@ -67,7 +67,6 @@ impl Render for WelcomeDialog {
             .pt(px(6.))
             .gap(px(14.))
             .occlude()
-            .child(closes_from_title_bar())
             .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(tr("Language")))
             .child(div().flex().child(language_menu()))
             .child(div().pt(px(6.)).font_weight(gpui::FontWeight::SEMIBOLD).child(tr("Which interface do you want?")))

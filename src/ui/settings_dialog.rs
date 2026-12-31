@@ -8,7 +8,7 @@ use super::updates::Updates;
 use super::widgets::{MenuEntry as _, TextButton, button, empty_state, hinted, icon, menu_button, open_folder, weight};
 use gpui::{
     AnyElement, App, AppContext as _, Context, Div, Entity, Global, InteractiveElement as _, IntoElement, ParentElement as _, Render, ScrollHandle, Stateful,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div, prelude::FluentBuilder as _, px, relative, rgb,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div, prelude::FluentBuilder as _, px, relative,
 };
 use gpui_component::WindowExt as _;
 use gpui_component::button::ButtonVariants as _;
@@ -19,7 +19,7 @@ use mx_git_viewer::git::identity::Identity;
 use mx_git_viewer::language::{Language, english, later, tr};
 use mx_git_viewer::text;
 use mx_git_viewer::logs;
-use mx_git_viewer::settings::{ActionsPlace, Animations, Appearance, ConflictView, Interface, Layout, LogsLife, RepositorySwitcher};
+use mx_git_viewer::settings::{ActionsPlace, Animations, Appearance, ConflictView, Interface, Layout, LogsLife, RepositorySwitcher, Theme, TitleBarPress};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -33,6 +33,7 @@ const ERASE_WARNING: &str = later("These are deleted for good:\n\n\
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Page {
     Appearance,
+    Themes,
     Git,
     Application,
     Logs,
@@ -40,11 +41,12 @@ enum Page {
 }
 
 impl Page {
-    const ALL: [Self; 5] = [Self::Appearance, Self::Git, Self::Application, Self::Logs, Self::Reset];
+    const ALL: [Self; 6] = [Self::Appearance, Self::Themes, Self::Git, Self::Application, Self::Logs, Self::Reset];
 
     fn name(self) -> &'static str {
         match self {
             Self::Appearance => tr("Appearance"),
+            Self::Themes => tr("Themes"),
             Self::Git => "Git",
             Self::Application => tr("Updates"),
             Self::Logs => tr("Logs"),
@@ -54,7 +56,8 @@ impl Page {
 
     fn icon(self) -> &'static str {
         match self {
-            Self::Appearance => "palette",
+            Self::Appearance => "app-window",
+            Self::Themes => "palette",
             Self::Git => "git-branch",
             Self::Application => "download",
             Self::Logs => "scroll-text",
@@ -65,7 +68,8 @@ impl Page {
     /// What the search finds the page by, in lowercase.
     fn keywords(self) -> &'static str {
         match self {
-            Self::Appearance => later("appearance design interface simple simplified complete mode layout repositories repository tabs menu dropdown git actions center right panels size shared same own conflicts merge three panes markers animations motion on off language english french"),
+            Self::Appearance => later("appearance design interface simple simplified complete mode layout repositories repository tabs menu dropdown git actions center right panels size shared same own conflicts merge three panes markers animations motion on off title bar click dialog close move window language english french"),
+            Self::Themes => later("themes colors light dark appearance minerals"),
             Self::Git => later("git version update release installer download name e-mail email author identity commits signed user"),
             Self::Application => later("mxgitviewer application version update release installer download new"),
             Self::Logs => later("logs log files keep days week month year errors crashes debug folder size"),
@@ -74,7 +78,10 @@ impl Page {
     }
 
     fn matches(self, query: &str) -> bool {
-        query.to_lowercase().split_whitespace().all(|word| self.keywords().contains(word) || tr(self.keywords()).contains(word))
+        let is_theme = |word: &str| Theme::ALL.iter().any(|theme| theme.name().to_lowercase().contains(word));
+        query.to_lowercase().split_whitespace().all(|word| {
+            self.keywords().contains(word) || tr(self.keywords()).contains(word) || (self == Self::Themes && is_theme(word))
+        })
     }
 }
 
@@ -93,6 +100,7 @@ pub struct SettingsDialog {
     application: Entity<Updates>,
     /// Of the appearance.
     scroll: ScrollHandle,
+    themes_scroll: ScrollHandle,
     on_erase: Rc<Erase>,
     /// Bytes that the logs take, once they are counted.
     logs_weight: Option<u64>,
@@ -132,6 +140,7 @@ impl SettingsDialog {
                 git,
                 application,
                 scroll: ScrollHandle::new(),
+                themes_scroll: ScrollHandle::new(),
                 on_erase: Rc::new(on_erase),
                 logs_weight: None,
                 identity: None,
@@ -145,7 +154,7 @@ impl SettingsDialog {
 
     fn render_entry(&self, page: Page, cx: &mut Context<Self>) -> AnyElement {
         let has_notice: bool = match page {
-            Page::Appearance | Page::Logs | Page::Reset => false,
+            Page::Appearance | Page::Themes | Page::Logs | Page::Reset => false,
             Page::Git => self.git.read(cx).notice().is_some(),
             Page::Application => self.application.read(cx).notice().is_some(),
         };
@@ -313,10 +322,10 @@ impl SettingsDialog {
 fn render_appearance(scroll: &ScrollHandle, cx: &App) -> AnyElement {
     let (switcher, place): (RepositorySwitcher, ActionsPlace) =
         (appearance(cx).repository_switcher, appearance(cx).actions_place);
-    let Appearance { has_own_layouts, interface, conflicts, animations, .. } = appearance(cx);
+    let Appearance { has_own_layouts, interface, conflicts, animations, title_bar, .. } = appearance(cx);
     // people who are not developers can do without the markers, unless they are already there
     let has_conflicts: bool = interface != Interface::Simple || conflicts == ConflictView::Markers;
-    let block = |width: f32, color: u32| div().flex_none().h(px(8.)).w(px(width)).rounded(px(3.)).bg(rgb(color));
+    let block = |width: f32, color: Color| div().flex_none().h(px(8.)).w(px(width)).rounded(px(3.)).bg(rgb(color));
     let bar = || div().flex().items_center().size_full().px(px(10.)).gap(px(5.));
     let actions = || div().flex().gap(px(5.)).children([ACCENT; 3].map(|color| block(22., color)));
     let section = |title: &'static str, choices: Vec<AnyElement>| {
@@ -417,8 +426,88 @@ fn render_appearance(scroll: &ScrollHandle, cx: &App) -> AnyElement {
                 update_appearance(cx, |appearance| appearance.animations = Animations::Off);
             })
             .into_any_element(),
+        ]))
+        .child(section(tr("Click on the title bar while a dialog is open"), vec![
+            choice(tr("Close the dialog"), title_bar == TitleBarPress::ClosesDialog, |cx| {
+                update_appearance(cx, |appearance| appearance.title_bar = TitleBarPress::ClosesDialog);
+            })
+            .into_any_element(),
+            choice(tr("Move the window"), title_bar == TitleBarPress::MovesWindow, |cx| {
+                update_appearance(cx, |appearance| appearance.title_bar = TitleBarPress::MovesWindow);
+            })
+            .into_any_element(),
         ]));
     div().relative().size_full().child(content).child(Scrollbar::vertical(scroll)).into_any_element()
+}
+
+/// Every theme as a small window, the dark ones first.
+fn render_themes(scroll: &ScrollHandle, cx: &App) -> AnyElement {
+    let chosen: Theme = appearance(cx).theme;
+    let group = |title: &'static str, has_dark: bool| {
+        let themes = Theme::ALL.into_iter().filter(move |&theme| is_dark(theme) == has_dark);
+        div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .gap(px(10.))
+            .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(title))
+            .child(div().grid().grid_cols(4).gap(px(10.)).children(themes.map(|theme| theme_card(theme, theme == chosen))))
+    };
+    let content = div()
+        .id("themes")
+        .flex()
+        .flex_col()
+        .size_full()
+        .pr(px(14.))
+        .overflow_y_scroll()
+        .track_scroll(scroll)
+        .gap(px(22.))
+        .child(group(tr("Dark"), true))
+        .child(group(tr("Light"), false));
+    div().relative().size_full().child(content).child(Scrollbar::vertical(scroll)).into_any_element()
+}
+
+/// Window in miniature with the colors of a theme, and its name.
+fn theme_card(theme: Theme, is_on: bool) -> Stateful<Div> {
+    let color = |color: Color| sample(theme, color);
+    let line = |width: f32, tone: Color| div().h(px(4.)).w(relative(width)).rounded(px(2.)).bg(color(tone));
+    let island = || div().flex().flex_col().justify_center().gap(px(6.)).px(px(7.)).rounded_t(px(5.)).bg(color(ISLAND));
+    div()
+        .id(theme.name())
+        .flex()
+        .flex_col()
+        .min_w_0()
+        .rounded(px(8.))
+        .overflow_hidden()
+        .border_2()
+        .border_color(rgb(if is_on { LINK } else { CONTROL_BORDER }))
+        .when(!is_on, |card| card.hover(|style| style.border_color(rgb(TEXT_FAINT))))
+        .bg(color(WINDOW))
+        .child(
+            div()
+                .flex()
+                .h(px(62.))
+                .pt(px(7.))
+                .px(px(7.))
+                .gap(px(4.))
+                .child(island().w(relative(0.34)).children([line(0.9, ACCENT), line(0.7, TEXT_DIM)]))
+                .child(island().flex_1().children([line(0.85, TEXT), line(0.5, CODE_KEYWORD), line(0.7, CODE_STRING)])),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_center()
+                .gap(px(5.))
+                .h(px(30.))
+                .text_color(color(TEXT))
+                .child(theme.name())
+                .when(is_on, |row| row.child(icon("check", px(14.), color(LINK)))),
+        )
+        .on_click(move |_, _, cx| {
+            logs::action(format_args!("Choice “{}”", theme.name()));
+            update_appearance(cx, |appearance| appearance.theme = theme);
+        })
 }
 
 /// Window in miniature, with a panel on the left and one at the bottom.
@@ -446,8 +535,8 @@ fn miniature(left: f32, bottom: f32) -> Div {
 }
 
 fn merge_miniature() -> Div {
-    let line = |width: f32, color: u32| div().h(px(4.)).w(relative(width)).rounded(px(2.)).bg(rgb(color));
-    let pane = |color: u32| {
+    let line = |width: f32, color: Color| div().h(px(4.)).w(relative(width)).rounded(px(2.)).bg(rgb(color));
+    let pane = |color: Color| {
         div()
             .flex()
             .flex_col()
@@ -463,7 +552,7 @@ fn merge_miniature() -> Div {
 }
 
 fn markers_miniature() -> Div {
-    let line = |text: &'static str, color: u32| div().line_height(px(11.)).text_color(rgb(color)).child(text);
+    let line = |text: &'static str, color: Color| div().line_height(px(11.)).text_color(rgb(color)).child(text);
     div()
         .flex()
         .flex_col()
@@ -568,6 +657,7 @@ impl Render for SettingsDialog {
         let content: AnyElement = match self.page {
             _ if found.is_empty() => empty_state(tr("Nothing found")).into_any_element(),
             Page::Appearance => render_appearance(&self.scroll, cx),
+            Page::Themes => render_themes(&self.themes_scroll, cx),
             Page::Git => self.render_git(),
             Page::Application => self.application.clone().into_any_element(),
             Page::Logs => self.render_logs(cx),
@@ -590,6 +680,9 @@ mod tests {
         assert!(Page::Appearance.matches("repositories drop"));
         assert!(Page::Appearance.matches("conflict marker"));
         assert!(Page::Appearance.matches("animation"));
+        assert!(Page::Themes.matches("jade"));
+        assert!(Page::Themes.matches("dark theme"));
+        assert!(!Page::Appearance.matches("jade"));
         assert!(Page::Logs.matches("keep log"));
     }
 }

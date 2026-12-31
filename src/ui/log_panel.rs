@@ -16,7 +16,7 @@ use gpui::{
     AnyElement, App, AppContext as _, Context, Div, Entity, FocusHandle, Focusable, InteractiveElement as _, IntoElement,
     KeyDownEvent, MouseButton, MouseDownEvent, ParentElement as _, Pixels, Point, Render, ScrollHandle, ScrollStrategy, SharedString,
     Stateful, StatefulInteractiveElement as _, Styled as _, Subscription, UniformListScrollHandle, Window, div,
-    point, prelude::FluentBuilder as _, px, rgb, uniform_list,
+    point, prelude::FluentBuilder as _, px, uniform_list,
 };
 use gpui_component::button::Button;
 use gpui_component::input::{InputEvent, InputState};
@@ -244,7 +244,7 @@ impl LogPanel {
         clear: fn(&mut Self, &mut Context<Self>),
         cx: &mut Context<Self>,
     ) -> Button {
-        let color: u32 = if is_active { LINK } else { TEXT_DIM };
+        let color: Color = if is_active { LINK } else { TEXT_DIM };
         let end: AnyElement = if is_active {
             close_button((id, 0_usize))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -479,13 +479,13 @@ impl LogPanel {
                 let lane: f32 = self.uncommitted.map_or(lane, |uncommitted| lane.max(uncommitted.lane(Some(visible))));
                 let is_selected: bool = model.selected == Some(commit.id);
                 let in_head: bool = snapshot.in_head(index);
-                let background: Option<u32> = match (is_selected, in_head) {
+                let background: Option<Color> = match (is_selected, in_head) {
                     (true, _) => Some(if is_focused { SELECTION } else { SELECTION_INACTIVE }),
                     (false, true) => Some(IN_HEAD),
                     (false, false) => None,
                 };
-                let hover: u32 = if in_head { IN_HEAD_HOVER } else { HOVER };
-                let text: u32 = if commit.is_merge() { TEXT_FAINT } else { TEXT };
+                let hover: Color = if in_head { IN_HEAD_HOVER } else { HOVER };
+                let text: Color = if commit.is_merge() { TEXT_FAINT } else { TEXT };
                 let id: ObjectId = commit.id;
                 div()
                     .id(visible)
@@ -556,7 +556,7 @@ impl LogPanel {
     fn render_changes(&self, uncommitted: &Uncommitted, is_focused: bool, cx: &Context<Self>) -> AnyElement {
         let model: &RepoModel = self.model.read(cx);
         let is_selected: bool = model.is_on_changes;
-        let selection: u32 = if is_focused { SELECTION } else { SELECTION_INACTIVE };
+        let selection: Color = if is_focused { SELECTION } else { SELECTION_INACTIVE };
         let select = |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
             this.focus.focus(window, cx);
             logs::action("Click on the uncommitted changes");
@@ -652,7 +652,7 @@ fn decorations(
     let is_current = |reference: &Reference| {
         reference.kind == RefKind::Local && snapshot.refs.current_branch() == Some(reference.name.as_str())
     };
-    let mut labels: Vec<(Vec<u32>, String)> = Vec::new();
+    let mut labels: Vec<(Vec<Color>, String)> = Vec::new();
     let mut paired: Vec<&str> = Vec::new();
     if is_detached {
         labels.push((vec![YELLOW], "HEAD".into()));
@@ -660,7 +660,7 @@ fn decorations(
     let mut locals: Vec<&Reference> = refs.iter().copied().filter(|reference| reference.kind == RefKind::Local).collect();
     locals.sort_by_key(|reference| !is_current(reference));
     for reference in locals {
-        let mut colors: Vec<u32> = vec![REF_GREEN];
+        let mut colors: Vec<Color> = vec![REF_GREEN];
         colors.extend(is_current(reference).then_some(YELLOW));
         let mut remotes = refs.iter().filter(|other| other.kind == RefKind::Remote);
         // the one that the branch follows, before another of the same name

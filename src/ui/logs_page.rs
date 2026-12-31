@@ -11,7 +11,7 @@ use gpui::{
     AnyElement, App, AppContext as _, Context, Div, Entity, InteractiveElement as _, IntoElement, MouseButton,
     ParentElement as _, Pixels, Render, ScrollHandle, ScrollStrategy, SharedString, Stateful,
     StatefulInteractiveElement as _, Styled as _, Subscription, Task, UniformListScrollHandle, Window, div,
-    prelude::FluentBuilder as _, px, rgb, rgba, uniform_list,
+    prelude::FluentBuilder as _, px, uniform_list,
 };
 use gpui_base::TextSelection;
 use gpui_component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
@@ -63,12 +63,12 @@ impl Level {
         }
     }
 
-    fn color(self) -> u32 {
+    fn color(self) -> Color {
         self.kinds().first().filter(|_| self != Self::All).map_or(TEXT_DIM, |kind| color_of(*kind))
     }
 }
 
-fn color_of(kind: Kind) -> u32 {
+fn color_of(kind: Kind) -> Color {
     match kind {
         Kind::Start => GREEN,
         Kind::Info => TEXT_DIM,
@@ -336,20 +336,20 @@ impl LogsPage {
     fn render_line(&self, day: &Day, row: usize, cx: &mut Context<Self>) -> AnyElement {
         let index: usize = self.rows[row] as usize;
         let Line { kind, is_first, process, .. } = day.lines[index];
-        let color: u32 = color_of(kind);
+        let color: Color = color_of(kind);
         let text: &str = day.text(index);
         let text: String = text[..text.floor_char_boundary(MAX_SHOWN)].to_owned();
         let entry: Range<usize> = self.selected.map_or(0..0, |selected| day.entry(selected));
         let is_selected: bool = entry.contains(&index);
         let is_pointed: bool = !is_selected && self.pointed.is_some_and(|pointed| day.entry(pointed).contains(&index));
-        let tint: Option<u32> = match kind {
-            Kind::Start => Some(0x73bd7914),
-            Kind::Warning => Some(0xf5d2730f),
-            Kind::Error => Some(0xe0716c1c),
-            Kind::Crash => Some(0xe0716c3d),
+        let tint: Option<Tint> = match kind {
+            Kind::Start => Some(GREEN_TINT),
+            Kind::Warning => Some(YELLOW_TINT),
+            Kind::Error => Some(RED_TINT),
+            Kind::Crash => Some(CRASH_TINT),
             _ => None,
         };
-        let text_color: u32 = match kind {
+        let text_color: Color = match kind {
             Kind::Info | Kind::Action | Kind::Git if is_first => TEXT,
             Kind::Info | Kind::Action | Kind::Git => TEXT_DIM,
             _ => color,

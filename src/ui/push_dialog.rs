@@ -6,14 +6,14 @@ use super::motion;
 use super::theme::*;
 use super::time;
 use super::widgets::{
-    MenuEntry as _, TextButton, banner, button, checkbox, clicks, closes_from_title_bar, icon, menu_button, notify, ref_label,
+    MenuEntry as _, TextButton, banner, button, checkbox, clicks, icon, menu_button, notify, ref_label,
     text_link,
 };
 use anyhow::bail;
 use gpui::{
     AnyElement, App, AppContext as _, ClickEvent, Context, Div, Entity, FocusHandle, InteractiveElement as _, IntoElement,
     ParentElement as _, Pixels, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task,
-    UniformListScrollHandle, Window, div, prelude::FluentBuilder as _, px, rgb, uniform_list,
+    UniformListScrollHandle, Window, div, prelude::FluentBuilder as _, px, uniform_list,
 };
 use gpui_component::button::ButtonVariants as _;
 use gpui_component::menu::{DropdownMenu as _, PopupMenuItem};
@@ -279,7 +279,7 @@ impl PushDialog {
                         .px(px(7.))
                         .py(px(1.))
                         .rounded(px(4.))
-                        .bg(gpui::rgba(BLUE_TINT))
+                        .bg(rgba(BLUE_TINT))
                         .text_size(SMALL_FONT_SIZE)
                         .text_color(rgb(LINK))
                         .child(tr("New on the server")),
@@ -499,7 +499,6 @@ impl Render for PushDialog {
             .pt(px(6.))
             .gap(px(12.))
             .occlude()
-            .child(closes_from_title_bar())
             .child(self.render_way(cx))
             .when(behind > 0, |body| {
                 let text: String = counted(

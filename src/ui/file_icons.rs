@@ -1,4 +1,10 @@
-use super::layers::{Drawing, Layers, drawing};
+use super::layers::{Drawing, Layers, brand, drawing};
+use super::theme::{
+    Color, ICON_BLUE as BLUE, ICON_CRIMSON as CRIMSON, ICON_FOREST as FOREST, ICON_GOLD as GOLD, ICON_GREEN as GREEN,
+    ICON_GREY as GREY, ICON_LIGHT as LIGHT, ICON_LIME as LIME, ICON_NAVY as NAVY, ICON_ORANGE as ORANGE,
+    ICON_PINK as PINK, ICON_PURPLE as PURPLE, ICON_RED as RED, ICON_RUST as RUST, ICON_SKY as SKY, ICON_TEAL as TEAL,
+    ICON_VIOLET as VIOLET, ICON_YELLOW as YELLOW, rgb,
+};
 use gpui::{AnyElement, IntoElement as _, Pixels, SharedString, px};
 use mx_git_viewer::images;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -6,26 +12,8 @@ use std::sync::LazyLock;
 
 const SIZE: Pixels = px(16.);
 
-const WHITE: u32 = 0xffffff;
-const DARK: u32 = 0x26282c;
-const GREY: u32 = 0x9aa0a8;
-const LIGHT: u32 = 0xd1d3d9;
-const BLUE: u32 = 0x5a9cf8;
-const NAVY: u32 = 0x3b76d6;
-const SKY: u32 = 0x4fc3e8;
-const TEAL: u32 = 0x3fb8a8;
-const GREEN: u32 = 0x73bd79;
-const FOREST: u32 = 0x3f9a56;
-const LIME: u32 = 0xa9c95c;
-const YELLOW: u32 = 0xf0c850;
-const GOLD: u32 = 0xc9a75a;
-const ORANGE: u32 = 0xe88a4a;
-const RUST: u32 = 0xd9794a;
-const RED: u32 = 0xe5645f;
-const CRIMSON: u32 = 0xc9444a;
-const PINK: u32 = 0xe57ab0;
-const PURPLE: u32 = 0xb086e8;
-const VIOLET: u32 = 0x8558d8;
+const WHITE: Color = brand(0xffffff);
+const DARK: Color = brand(0x26282c);
 
 /// Drawings of `assets/icons/files`, each one with its color.
 macro_rules! icon {
@@ -175,7 +163,7 @@ const NAMES: &[(Drawing, &[&str])] = &[
     (icon!("mountains" GREEN), &["nuxt.config", ".nuxtrc", ".nuxtignore"]),
     (icon!("svelte" RUST), &["svelte.config"]),
     (icon!("astro" ORANGE), &["astro.config"]),
-    (icon!("vue-outer" GREEN, "vue-inner" 0x42597a), &["vue.config", "quasar.config"]),
+    (icon!("vue-outer" GREEN, "vue-inner" brand(0x42597a)), &["vue.config", "quasar.config"]),
     (icon!("angular-shield" CRIMSON, "angular" WHITE), &["angular.json", ".angular-cli.json", "ng-package.json"]),
     (icon!("atom" SKY), &[
         "react-router.config", "remix.config", "gatsby-config.js", "gatsby-node.js", "metro.config",
@@ -208,7 +196,7 @@ const NAMES: &[(Drawing, &[&str])] = &[
     (icon!("backup" GREY), &[".bash_history", ".zsh_history", ".python_history", ".node_repl_history"]),
     (icon!("snowflake" SKY), &["flake.nix", "shell.nix", "default.nix"]),
     // projects of applications
-    (icon!("godot" 0x478cbf, "godot-eyes" WHITE), &["project.godot", "export_presets.cfg"]),
+    (icon!("godot" brand(0x478cbf), "godot-eyes" WHITE), &["project.godot", "export_presets.cfg"]),
     (icon!("unity" LIGHT), &["projectversion.txt", "projectsettings.asset"]),
     (icon!("android" GREEN), &["androidmanifest.xml", "proguard-rules.pro", "local.properties"]),
     (icon!("apple" GREY), &["info.plist", ".ds_store"]),
@@ -238,7 +226,7 @@ const EXTENSIONS: &[(Drawing, &[&str])] = &[
     ]),
     (icon!("angular-shield" CRIMSON, "angular" WHITE), &["component.ts", "directive.ts", "pipe.ts", "ng.html"]),
     (icon!("atom" SKY), &["tsx", "jsx"]),
-    (icon!("vue-outer" GREEN, "vue-inner" 0x42597a), &["vue"]),
+    (icon!("vue-outer" GREEN, "vue-inner" brand(0x42597a)), &["vue"]),
     (icon!("svelte" RUST), &["svelte", "svelte.ts", "svelte.js"]),
     (icon!("astro" ORANGE), &["astro"]),
     (icon!("shield" RUST, "html" WHITE), &["html", "htm", "xhtml", "shtml", "mhtml", "mht"]),
@@ -254,7 +242,7 @@ const EXTENSIONS: &[(Drawing, &[&str])] = &[
     (icon!("template" LIME), &["twig", "html.twig", "latte", "phtml"]),
     (icon!("template" VIOLET), &["cshtml", "vbhtml", "razor", "aspx", "ascx", "asax", "ashx", "master"]),
     (icon!("template" SKY), &["jsp", "jspx", "jsf", "templ"]),
-    (icon!("tile" 0xa86454, "letters-pug" WHITE), &["pug", "jade"]),
+    (icon!("tile" brand(0xa86454), "letters-pug" WHITE), &["pug", "jade"]),
     (icon!("wasm" VIOLET, "wasm-letters" WHITE), &["wasm", "wat", "wast"]),
     (icon!("graphql" PINK), &["graphql", "gql", "graphqls"]),
     (icon!("prisma" TEAL), &["prisma"]),
@@ -263,12 +251,12 @@ const EXTENSIONS: &[(Drawing, &[&str])] = &[
     // languages
     (icon!("rust" RUST), &["rs", "ron"]),
     (icon!("python-top" BLUE, "python-bottom" YELLOW), &["py", "pyw", "pyi", "pyx", "pxd", "pyc", "pyo", "pyz", "whl"]),
-    (icon!("tile" 0x39a9c9, "letters-go" WHITE), &["go"]),
+    (icon!("tile" brand(0x39a9c9), "letters-go" WHITE), &["go"]),
     (icon!("java" ORANGE), &["java", "jav", "jsh"]),
     (icon!("java" GREY), &["class", "jar", "war", "ear", "jmod"]),
     (icon!("kotlin-left" BLUE, "kotlin-right" PURPLE), &["kt", "kts", "ktm"]),
     (icon!("scala" RED), &["scala", "sc", "sbt"]),
-    (icon!("tile" 0x5f93b5, "letters-gr" WHITE), &["groovy", "gvy"]),
+    (icon!("tile" brand(0x5f93b5), "letters-gr" WHITE), &["groovy", "gvy"]),
     (icon!("tile" TEAL, "letters-g" WHITE), &["gradle", "gradle.kts"]),
     (icon!("clojure" GREEN), &["clj", "cljs", "cljc", "edn"]),
     (icon!("hexagon" NAVY, "letters-c" WHITE), &["c"]),
@@ -276,12 +264,12 @@ const EXTENSIONS: &[(Drawing, &[&str])] = &[
     (icon!("hexagon" VIOLET, "letters-csharp" WHITE), &["cs", "csx", "cake"]),
     (icon!("tile" VIOLET, "letters-h" WHITE), &["h"]),
     (icon!("tile" VIOLET, "letters-h-plus" WHITE), &["hpp", "hh", "hxx", "h++"]),
-    (icon!("tile" 0x378bba, "letters-f-sharp" WHITE), &["fs", "fsi", "fsx", "fsscript"]),
-    (icon!("tile" 0x4a7fc4, "letters-vb" WHITE), &["vb", "vbs", "bas", "vba", "frm"]),
+    (icon!("tile" brand(0x378bba), "letters-f-sharp" WHITE), &["fs", "fsi", "fsx", "fsscript"]),
+    (icon!("tile" brand(0x4a7fc4), "letters-vb" WHITE), &["vb", "vbs", "bas", "vba", "frm"]),
     (icon!("tile" NAVY, "letters-m" WHITE), &["m"]),
     (icon!("tile" NAVY, "letters-mm" WHITE), &["mm"]),
-    (icon!("php" 0x7a80c0, "php-letters" WHITE), &["php", "php3", "php4", "php5", "php8", "phps", "phpt"]),
-    (icon!("box" 0x7a80c0), &["phar"]),
+    (icon!("php" brand(0x7a80c0), "php-letters" WHITE), &["php", "php3", "php4", "php5", "php8", "phps", "phpt"]),
+    (icon!("box" brand(0x7a80c0)), &["phar"]),
     (icon!("ruby" RED), &["rb", "rbw", "rake", "gemspec", "ru", "rbs", "rbi"]),
     (icon!("swift" ORANGE), &["swift"]),
     (icon!("dart" SKY), &["dart"]),
@@ -293,27 +281,27 @@ const EXTENSIONS: &[(Drawing, &[&str])] = &[
     (icon!("elixir" PURPLE), &["ex", "exs"]),
     (icon!("tile" CRIMSON, "letters-er" WHITE), &["erl", "hrl", "escript", "app.src"]),
     (icon!("julia-top" GREEN, "julia-left" RED, "julia-right" PURPLE), &["jl"]),
-    (icon!("tile" 0x4a6fb0, "letters-pl" WHITE), &["pl", "pm", "pod", "raku", "rakumod", "p6", "perl"]),
-    (icon!("tile" 0x3f74c4, "letters-r" WHITE), &["r", "rdata", "rds", "rproj"]),
+    (icon!("tile" brand(0x4a6fb0), "letters-pl" WHITE), &["pl", "pm", "pod", "raku", "rakumod", "p6", "perl"]),
+    (icon!("tile" brand(0x3f74c4), "letters-r" WHITE), &["r", "rdata", "rds", "rproj"]),
     (icon!("matlab" ORANGE), &["mlx", "mlapp", "slx", "fig", "mex", "mltbx"]),
     (icon!("sigma" SKY), &["nb", "wl", "wls", "sage", "mw", "mpl", "oct"]),
     (icon!("crystal" LIGHT), &["cr"]),
     (icon!("nim" YELLOW), &["nim", "nims", "nimble"]),
     (icon!("zig" ORANGE), &["zig", "zon"]),
     (icon!("tile" CRIMSON, "letters-d" WHITE), &["d", "di"]),
-    (icon!("tile" 0x5d87bf, "letters-v" WHITE), &["v", "vv"]),
+    (icon!("tile" brand(0x5d87bf), "letters-v" WHITE), &["v", "vv"]),
     (icon!("tile" ORANGE, "letters-ml" WHITE), &["ml", "mli", "mll", "mly", "sml", "re", "rei", "resi"]),
     (icon!("tile" ORANGE, "letters-hx" WHITE), &["hx", "hxml", "hxproj"]),
     (icon!("tile" CRIMSON, "letters-as" WHITE), &["as", "swf", "fla"]),
     (icon!("tile" CRIMSON, "letters-pas" WHITE), &["pas", "pp", "dpr", "dfm", "lpr", "lfm", "dpk"]),
     (icon!("tile" VIOLET, "letters-f" WHITE), &["f", "for", "f77", "f90", "f95", "f03", "f08", "ftn"]),
-    (icon!("tile" 0x3f8f6b, "letters-ada" WHITE), &["ada", "adb", "ads"]),
-    (icon!("tile" 0x3a6ea5, "letters-co" WHITE), &["cob", "cbl", "cpy", "cobol"]),
-    (icon!("tile" 0x6a8a4a, "letters-tcl" WHITE), &["tcl", "tk"]),
+    (icon!("tile" brand(0x3f8f6b), "letters-ada" WHITE), &["ada", "adb", "ads"]),
+    (icon!("tile" brand(0x3a6ea5), "letters-co" WHITE), &["cob", "cbl", "cpy", "cobol"]),
+    (icon!("tile" brand(0x6a8a4a), "letters-tcl" WHITE), &["tcl", "tk"]),
     (icon!("tile" FOREST, "letters-ahk" WHITE), &["ahk", "ah2"]),
     (icon!("tile" NAVY, "letters-au" WHITE), &["au3"]),
-    (icon!("tile" 0x3f8fd0, "letters-al" WHITE), &["al"]),
-    (icon!("tile" 0x4a78b8, "letters-sas" WHITE), &["sas", "sas7bdat"]),
+    (icon!("tile" brand(0x3f8fd0), "letters-al" WHITE), &["al"]),
+    (icon!("tile" brand(0x4a78b8), "letters-sas" WHITE), &["sas", "sas7bdat"]),
     (icon!("chip" GREY), &[
         "asm", "s", "nasm", "masm", "a51", "ll", "bc", "hex", "ihex", "uf2", "elf", "ino", "pde", "vhd", "vhdl", "sv",
         "svh", "vh", "xdc", "sdc", "bit", "kicad_pcb", "kicad_sch", "kicad_pro", "brd", "sch", "gbr", "dts", "dtsi",
@@ -440,12 +428,12 @@ const EXTENSIONS: &[(Drawing, &[&str])] = &[
         "heics", "jp2", "j2k", "jpf", "jpx", "xcf", "kra", "ora", "clip", "sai", "procreate", "pdn", "xbm", "xpm",
         "pcx", "ktx", "ktx2", "astc", "basis", "pvr", "afphoto", "sgi", "rgbe",
     ]),
-    (icon!("tile" 0x1f4e79, "letters-ps" 0x6fc3ff), &["psd", "psb", "psdt", "atn", "abr"]),
-    (icon!("tile" 0x5a3512, "letters-ai" 0xffab4a), &["ai", "ait"]),
-    (icon!("tile" 0x5a1f3a, "letters-id" 0xff7ab0), &["indd", "indt", "idml", "indb"]),
-    (icon!("tile" 0x3b2c6e, "letters-ae" 0xc3a8ff), &["aep", "aepx", "aet", "ffx", "mogrt"]),
-    (icon!("tile" 0x3b2c6e, "letters-pr" 0xe0a0ff), &["prproj", "prel"]),
-    (icon!("tile" 0x5a1f52, "letters-xd" 0xff8ae8), &["xd"]),
+    (icon!("tile" brand(0x1f4e79), "letters-ps" brand(0x6fc3ff)), &["psd", "psb", "psdt", "atn", "abr"]),
+    (icon!("tile" brand(0x5a3512), "letters-ai" brand(0xffab4a)), &["ai", "ait"]),
+    (icon!("tile" brand(0x5a1f3a), "letters-id" brand(0xff7ab0)), &["indd", "indt", "idml", "indb"]),
+    (icon!("tile" brand(0x3b2c6e), "letters-ae" brand(0xc3a8ff)), &["aep", "aepx", "aet", "ffx", "mogrt"]),
+    (icon!("tile" brand(0x3b2c6e), "letters-pr" brand(0xe0a0ff)), &["prproj", "prel"]),
+    (icon!("tile" brand(0x5a1f52), "letters-xd" brand(0xff8ae8)), &["xd"]),
     (icon!("figma" PINK), &["figma", "figjam"]),
     (icon!("diamond" YELLOW), &["sketch"]),
     (icon!("palette" ORANGE), &[
@@ -503,10 +491,10 @@ const EXTENSIONS: &[(Drawing, &[&str])] = &[
     (icon!("template" SKY), &["uxml"]),
     (icon!("palette" SKY), &["uss", "tss"]),
     (icon!("gamepad" SKY), &["inputactions"]),
-    (icon!("meta" 0x6f737a), &["meta"]),
+    (icon!("meta" brand(0x6f737a)), &["meta"]),
     (icon!("unreal" LIGHT), &["uproject", "uplugin", "umap", "upk", "udk", "uc"]),
     (icon!("blueprint" BLUE), &["uasset", "uexp", "ubulk"]),
-    (icon!("godot" 0x478cbf, "godot-eyes" WHITE), &["godot", "gd", "gdextension", "gdnlib"]),
+    (icon!("godot" brand(0x478cbf), "godot-eyes" WHITE), &["godot", "gd", "gdextension", "gdnlib"]),
     (icon!("scene" SKY), &["tscn", "scn", "escn", "level", "ldtk", "vmap", "bsp"]),
     (icon!("data" SKY), &["tres", "res", "gdns", "import", "uid", "gdc", "pck"]),
     (icon!("shader" BLUE), &["gdshader", "gdshaderinc"]),
@@ -554,7 +542,7 @@ const EXTENSIONS: &[(Drawing, &[&str])] = &[
         "wapproj", "projitems", "proj", "csproj.user", "vcxproj.user", "vcxproj.filters", "suo", "user", "dsp", "dsw",
         "vstemplate", "ruleset", "runsettings", "pubxml",
     ]),
-    (icon!("tile" 0x2f3a55, "letters-ij" 0x7fb2ff), &["iml", "ipr", "iws", "idea", "dotsettings", "dotsettings.user"]),
+    (icon!("tile" brand(0x2f3a55), "letters-ij" brand(0x7fb2ff)), &["iml", "ipr", "iws", "idea", "dotsettings", "dotsettings.user"]),
     (icon!("window-stack" BLUE), &["code-workspace", "code-snippets", "code-profile", "vscodeignore"]),
     (icon!("window-stack" ORANGE), &[
         "sublime-project", "sublime-workspace", "sublime-settings", "sublime-syntax", "tmlanguage", "tmtheme", "kdev4",
@@ -640,11 +628,16 @@ impl FileKind {
     }
 }
 
+/// Shapes and colors of an icon, to find the ones that are the same.
+fn look_of(icon: Drawing) -> Vec<(&'static str, u32)> {
+    icon.iter().map(|layer| (layer.path, rgb(layer.color).into())).collect()
+}
+
 static KINDS: LazyLock<Vec<FileKind>> = LazyLock::new(|| {
     let mut places: FxHashMap<Vec<(&str, u32)>, usize> = FxHashMap::default();
     let mut kinds: Vec<(Drawing, Vec<String>)> = Vec::new();
     let mut add = |icon: Drawing, keys: Vec<String>| {
-        let look: Vec<(&str, u32)> = icon.iter().map(|layer| (layer.path, layer.color)).collect();
+        let look: Vec<(&str, u32)> = look_of(icon);
         let place: usize = *places.entry(look).or_insert(kinds.len());
         match kinds.get_mut(place) {
             Some((_, known)) => known.extend(keys),
@@ -711,7 +704,7 @@ mod tests {
     #[test]
     fn every_drawing_is_listed_once_and_found() {
         let looks: FxHashSet<Vec<(&str, u32)>> =
-            KINDS.iter().map(|kind| kind.icon.iter().map(|layer| (layer.path, layer.color)).collect()).collect();
+            KINDS.iter().map(|kind| look_of(kind.icon)).collect();
         assert_eq!(looks.len(), KINDS.len());
         assert!(KINDS.iter().all(|kind| !kind.keys.is_empty()));
         assert!(search("rs")[0].keys.contains(&".rs".to_owned()));

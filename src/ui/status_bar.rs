@@ -6,7 +6,7 @@ use super::viewer_panel::ViewerPanel;
 use super::widgets::{icon, open_folder, open_in_explorer, spinner};
 use gpui::{
     AnyElement, App, Context, Div, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Render, Rgba, SharedString,
-    Stateful, StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div, prelude::FluentBuilder as _, px, rgb, rgba,
+    Stateful, StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div, prelude::FluentBuilder as _, px,
 };
 use mx_git_viewer::git::files::repositories_along;
 use mx_git_viewer::language::{later, tr};

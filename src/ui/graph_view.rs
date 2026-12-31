@@ -1,7 +1,7 @@
-use super::theme::{ROW_HEIGHT, WINDOW, lane_color};
+use super::theme::{ROW_HEIGHT, WINDOW, lane_color, rgb};
 use gpui::{
     AnyElement, App, BorderStyle, Bounds, Hsla, IntoElement as _, PathBuilder, Pixels, Point, Styled as _,
-    UniformListDecoration, Window, canvas, fill, point, px, quad, rgb, size,
+    UniformListDecoration, Window, canvas, fill, point, px, quad, size,
 };
 use mx_git_viewer::git::graph::{Edge, RowGraph};
 use mx_git_viewer::git::log::Snapshot;

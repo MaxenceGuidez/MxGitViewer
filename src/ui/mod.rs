@@ -88,7 +88,7 @@ pub fn run(
     LazyLock::force(&motion::CLOCK);
     gpui_platform::application().with_assets(assets::Assets).run(move |cx: &mut App| {
         motion::apply(settings.appearance.animations, cx);
-        if let Err(error) = theme::install(cx) {
+        if let Err(error) = theme::install(settings.appearance.theme, cx) {
             logs::error(format_args!("Cannot load fonts: {error:#}"));
         }
         cx.set_global(layout::SharedLayout::new(settings.layout.clone(), settings.appearance));

@@ -12,7 +12,7 @@ use super::widgets::{MenuEntry as _, button, close_button, dragged_label, icon, 
 use gpui::{
     AnyElement, App, AppContext as _, ClickEvent, Context, DragMoveEvent, Entity, ExternalPaths, Focusable as _,
     InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Render, StatefulInteractiveElement as _,
-    Styled as _, Window, div, prelude::FluentBuilder as _, px, rgb, rgba,
+    Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::Disableable as _;
 use gpui_component::button::ButtonVariants as _;

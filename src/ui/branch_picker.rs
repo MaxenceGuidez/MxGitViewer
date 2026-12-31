@@ -9,7 +9,7 @@ use gpui::{
     AnyElement, App, AppContext as _, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable,
     InteractiveElement as _, IntoElement, ParentElement as _, Render, ScrollStrategy, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, UniformListScrollHandle, Window, div,
-    prelude::FluentBuilder as _, px, rgb, uniform_list,
+    prelude::FluentBuilder as _, px, uniform_list,
 };
 use gpui_component::input::{InputEvent, InputState, MoveDown, MoveUp};
 use gpui_component::scroll::Scrollbar;
@@ -128,7 +128,7 @@ impl BranchPicker {
             Row::Action(action) => Some(action.hint()),
             Row::Title(_) | Row::Branch { .. } => None,
         };
-        let drawn = |name: &str, color: u32| icon(name, px(14.), rgb(color)).into_any_element();
+        let drawn = |name: &str, color: Color| icon(name, px(14.), rgb(color)).into_any_element();
         let (glyph, label, upstream): (AnyElement, SharedString, Option<SharedString>) = match row {
             Row::Title(title) => {
                 return line().text_size(SMALL_FONT_SIZE).text_color(rgb(TEXT_FAINT)).child(title).into_any_element();

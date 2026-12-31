@@ -2,7 +2,7 @@ use super::motion;
 use super::theme::*;
 use gpui::{
     App, AppContext as _, BorrowAppContext as _, Context, Div, DragMoveEvent, Global, InteractiveElement as _, IntoElement, MouseButton,
-    MouseDownEvent, Pixels, Point, Render, Stateful, StatefulInteractiveElement as _, Styled as _, Window, div, px, rgb,
+    MouseDownEvent, Pixels, Point, Render, Stateful, StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
 use mx_git_viewer::language::Language;
 use mx_git_viewer::settings::{Appearance, Interface, Layout, Zone};
@@ -72,6 +72,7 @@ pub fn update_appearance(cx: &mut App, update: impl FnOnce(&mut Appearance)) {
         *shared = SharedLayout::new(shared.chosen.clone(), shared.appearance);
     });
     motion::apply(appearance(cx).animations, cx);
+    super::theme::apply(appearance(cx).theme, cx);
     let language: Language = appearance(cx).language;
     if language != before {
         language.apply();

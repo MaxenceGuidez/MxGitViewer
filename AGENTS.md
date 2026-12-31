@@ -87,7 +87,7 @@ Speed is the main feature: judge every change by its cost at startup, on refresh
   - `tab_strip.rs`: row of tabs that scrolls, shared by the title bar and the viewer
   - `workspace.rs`: title bar and open projects; `branch_picker.rs`: its list of branches
   - `branch_actions.rs`: what this list and the toolbar of the history both offer
-  - `settings_dialog.rs`: pages of the settings; add one to `Page`
+  - `settings_dialog.rs`: pages of the settings; add one to `Page`. Themes are drawn there in their own colors, as windows
   - `updates.rs`: page of the versions of a `Product`, Git or the application, and their installation
   - `help_dialog.rs`: words of Git, icons, colors and shortcuts. Every new one goes there too. `paged_dialog.rs`
     is the frame that it shares with the settings
@@ -133,6 +133,8 @@ Speed is the main feature: judge every change by its cost at startup, on refresh
   - Fetch asks the servers what is new. A click, and by itself about once a minute. Only its button turns
   - Check for updates looks for a new version of Git or of the application, in the settings. It is never named a refresh
 - Copy to the clipboard with `widgets::copy`, which tells the user
+- A click on the title bar closes the dialog on top, whichever it is: `closes_dialogs_from_title_bar` does it once for all
+  of them, in `workspace.rs`. A dialog adds nothing of its own. The user can prefer that it moves the window
 - Never write "origin" where something is pushed or fetched: `Refs::remotes` has the names, and `Refs::split_remote` takes a
   remote branch apart, since both names can have slashes
 - A tag never leaves without the user: pushing one can publish a version. `push::send` tells Git not to add any, and sends
@@ -201,10 +203,22 @@ What they all follow:
 - Nothing moves when `App::reduce_motion` is set, by Windows or by the "Animations" of the settings: what comes is there at
   once. `motion::apply` sets it, and anything that asks for frames by itself checks it. The spinner of the status bar hides,
   since it would look stuck
+- `motion::fade` takes the whole window from the colors of a theme to the ones of another, and nothing else uses it
 - Checkboxes never move, and the buttons of the commit have no icon: the user asked for both
 - Ask an answer to the button with `Asker::last`, before the work starts, then `answer`. `RepoModel::execute` already does
   for refusals, and `copy` for its check
 - A new button gets its press from `widgets.rs`. A new icon only gets a gesture of its own when it can act what it does
+
+## Themes
+
+- `src/ui/theme/` has one file per theme, with a color for each variable of `theme.rs`. Never write a color anywhere else,
+  except the ones of a logo, with `brand`. Use the `rgb` and `rgba` of `theme.rs`, never the ones of GPUI
+- A theme has the name of a mineral, in a single word, the same in every language, so that it never goes
+  through `tr`. Prefer the ones that people know, and do not end them all in "ite"
+- The first one is Graphite, and the application never follows the one of Windows
+- A new theme goes in `settings::Theme` and `palette_of`. `every_theme_can_be_read` measures the contrasts of all of them
+- Read colors while drawing. What an editor or a page keeps, as its decorations, would stay in the old theme: color it
+  again from `theme::on_change`
 
 ## Pull requests
 

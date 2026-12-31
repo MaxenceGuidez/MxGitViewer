@@ -19,7 +19,7 @@ use super::widgets::{self, MenuEntry as _, Presence, dragged_label, icon, icon_b
 use gpui::{
     AnyElement, App, AppContext as _, Context, Div, DragMoveEvent, Entity, FocusHandle, Focusable, InteractiveElement as _,
     IntoElement, KeyDownEvent, MouseButton, ParentElement as _, Pixels, Render, SharedString, Size,
-    StatefulInteractiveElement as _, StyleRefinement, Styled as _, Subscription, Window, div, prelude::FluentBuilder as _, px, relative, rgb, rgba, size,
+    StatefulInteractiveElement as _, StyleRefinement, Styled as _, Subscription, Window, div, prelude::FluentBuilder as _, px, relative, size,
 };
 use gpui_component::menu::{ContextMenuExt as _, PopupMenuItem};
 use mx_git_viewer::git::command;
@@ -281,7 +281,7 @@ impl RepoView {
                 this.quiet = Some(panel);
                 cx.notify();
             }))
-            .child(icon(glyph, px(18.), rgb(if is_on { 0xffffff } else { TEXT })))
+            .child(icon(glyph, px(18.), rgb(if is_on { ON_ACCENT } else { TEXT })))
             .on_click(cx.listener(move |this, _, _, cx| this.toggle(panel, cx)))
             .on_drag(DraggedPanel(panel), move |_, _, _, cx| {
                 view.update(cx, |view, _| view.is_moving = true);
@@ -333,8 +333,8 @@ impl RepoView {
             .py(px(4.))
             .gap(px(8.))
             .rounded(px(7.))
-            .when(self.is_moving, |area| area.bg(rgba(0x3871e11a)))
-            .drag_over::<DraggedPanel>(|style, _, _, _| style.bg(rgba(0x3871e140)))
+            .when(self.is_moving, |area| area.bg(rgba(DROP_AREA)))
+            .drag_over::<DraggedPanel>(|style, _, _, _| style.bg(rgba(DROP_TARGET)))
             .on_drop(move |moved: &DraggedPanel, _, cx| {
                 let moved: Panel = moved.0;
                 update_layout(cx, |layout| layout.move_panel(moved, zone, None));

@@ -3,7 +3,7 @@ use super::widgets::{empty_state, weight};
 use anyhow::Result;
 use gpui::{
     App, Bounds, Corners, Div, IntoElement, ParentElement as _, Pixels, Point, RenderImage, Size, Styled as _, SvgRenderer, SvgSize,
-    Window, canvas, div, fill, outline, point, px, rgb, size,
+    Window, canvas, div, fill, outline, point, px, size,
 };
 use image::{Frame, RgbaImage};
 use mx_git_viewer::git::contents::Version;
@@ -23,8 +23,6 @@ const VECTOR_SHOWN_SIDE: f32 = 512.;
 /// Wider than any page, on any screen.
 const INLINE_WIDTH: u32 = 1600;
 const CHECKER_SIDE: Pixels = px(8.);
-const CHECKER_DARK: u32 = 0x2b2d31;
-const CHECKER_LIGHT: u32 = 0x3a3d42;
 
 /// Picture ready to be drawn.
 pub struct Picture {

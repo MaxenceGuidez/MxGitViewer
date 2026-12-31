@@ -12,7 +12,7 @@ use gpui::{
     AnyElement, App, Bounds, ClickEvent, ContentMask, Context, Entity, EventEmitter, InteractiveElement as _, IntoElement,
     MouseMoveEvent, ParentElement as _, Pixels, Point, Render, ScrollEvent, SharedString, Size, StatefulInteractiveElement as _,
     Styled as _, Subscription, Task, TextAlign, TextRun, TruncateFrom, Window, anchored, canvas, deferred, div, fill, point,
-    prelude::FluentBuilder as _, px, rgb, rgba, size,
+    prelude::FluentBuilder as _, px, size,
 };
 use gpui_component::input::EditorState;
 use gpui_component::menu::{ContextMenuExt as _, PopupMenuItem};
@@ -263,7 +263,7 @@ impl BlameColumn {
 
     fn paint(&mut self, area: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let start: Pixels = area.left() + if self.is_after { GAP } else { px(0.) };
-        let write = |text: SharedString, left: Pixels, row: Bounds<Pixels>, color: u32, window: &mut Window, cx: &mut App| {
+        let write = |text: SharedString, left: Pixels, row: Bounds<Pixels>, color: Color, window: &mut Window, cx: &mut App| {
             if text.is_empty() { return; }
             let run: TextRun = TextRun {
                 len: text.len(),
@@ -294,7 +294,7 @@ impl BlameColumn {
             let top: Pixels = first.top().max(area.top()).min(last.top());
             let row: Bounds<Pixels> = Bounds::new(point(first.left(), top), first.size);
             let Some(time) = self.blame.origin(rank).map(|origin| origin.time) else { continue };
-            let color: u32 = if is_hovered { TEXT } else { TEXT_DIM };
+            let color: Color = if is_hovered { TEXT } else { TEXT_DIM };
             let name: SharedString = self.name_of(rank, cx);
             write(time::date(time).into(), DATE_LEFT, row, color, window, cx);
             write(name, NAME_LEFT, row, color, window, cx);

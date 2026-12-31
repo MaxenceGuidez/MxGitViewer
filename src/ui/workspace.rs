@@ -18,7 +18,9 @@ use super::theme::*;
 use super::tips::{is_explained, tip, tip_with};
 use super::updates::{Product, Updates};
 use super::welcome_dialog::WelcomeDialog;
-use super::widgets::{button, close_button, dragged_label, icon, icon_button, menu_button, notify, tell_crash};
+use super::widgets::{
+    button, close_button, closes_dialogs_from_title_bar, dragged_label, icon, icon_button, menu_button, notify, tell_crash,
+};
 use anyhow::Result;
 use futures::StreamExt as _;
 use futures::channel::mpsc::UnboundedReceiver;
@@ -27,7 +29,7 @@ use gpui::{
     AnyElement, App, AppContext as _, ClickEvent, Context, DismissEvent, Div, DragMoveEvent, Entity, ExternalPaths,
     Focusable as _, InputPreference, InteractiveElement as _, IntoElement, Keystroke, KeystrokeEvent, MouseButton, ParentElement as _, Pixels, Rgba,
     PathPromptOptions, Render, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Subscription, Svg, Task,
-    WeakEntity, Window, WindowBounds, div, prelude::FluentBuilder as _, px, rgb,
+    WeakEntity, Window, WindowBounds, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::button::ButtonVariants as _;
 use gpui_component::popover::Popover;
@@ -517,8 +519,8 @@ impl Workspace {
             .pr(px(5.))
             .gap(px(5.))
             .rounded(px(6.))
-            .when(is_active, |tab| tab.bg(rgb(0x3b3e44)))
-            .when(!is_active, |tab| tab.text_color(rgb(TEXT_DIM)).hover(|style| style.bg(rgb(0x313338))))
+            .when(is_active, |tab| tab.bg(rgb(TAB_ACTIVE)))
+            .when(!is_active, |tab| tab.text_color(rgb(TEXT_DIM)).hover(|style| style.bg(rgb(TAB_HOVER))))
             .tooltip(move |window, cx| Tooltip::new(path.clone()).build(window, cx))
             .child(div().max_w(px(240.)).truncate().child(tab.name.clone()))
             .child(
@@ -976,7 +978,7 @@ fn render_ways_out(
     window: &Window,
 ) -> Option<Div> {
     if operation.is_none() && conflicts == 0 { return None; }
-    let way = |name: &'static str, glyph: &str, count: u32, color: u32, tooltip: String, run: fn(&Entity<RepoModel>, Option<Operation>, &mut Window, &mut App)| {
+    let way = |name: &'static str, glyph: &str, count: u32, color: Color, tooltip: String, run: fn(&Entity<RepoModel>, Option<Operation>, &mut Window, &mut App)| {
         let model: Entity<RepoModel> = model.clone();
         title_button(name, title_icon(glyph), color, is_idle, window)
             .child(Counter { key: name.into(), count, is_news: false })
@@ -1012,11 +1014,11 @@ fn title_icon(name: &str) -> impl FnOnce(Rgba) -> Svg {
 fn title_button<G: IntoElement>(
     name: &'static str,
     glyph: impl FnOnce(Rgba) -> G,
-    color: u32,
+    color: Color,
     is_enabled: bool,
     window: &Window,
 ) -> Stateful<Div> {
-    let color: u32 = if is_enabled { color } else { DISABLED };
+    let color: Color = if is_enabled { color } else { DISABLED };
     let place: gpui::Point<Pixels> = motion::nudge(motion::playing(&name.into(), window));
     div()
         .id(name)
@@ -1059,5 +1061,6 @@ impl Render for Workspace {
                 TitleBar::new().h(TITLE_BAR_HEIGHT).bg(rgb(WINDOW)).child(bar),
             )
             .child(div().flex_1().min_h_0().child(content))
+            .child(closes_dialogs_from_title_bar())
     }
 }

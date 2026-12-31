@@ -4,7 +4,7 @@ use super::theme::*;
 use super::widgets::{button, checkbox, field};
 use gpui::{
     App, AppContext as _, Context, Div, Entity, Focusable as _, InteractiveElement as _, IntoElement, ParentElement as _, Render,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div, px, rgb,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div, px,
 };
 use gpui_component::button::ButtonVariants as _;
 use gpui_component::input::{InputEvent, InputState, Textarea, TextareaState};

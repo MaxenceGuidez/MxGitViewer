@@ -2,15 +2,13 @@
 //!
 //! Runs in one pass over a file, so opening a diff never waits for a grammar.
 
-use gpui::{HighlightStyle, rgb};
+use gpui::HighlightStyle;
 use std::ops::Range;
 
-const KEYWORD: u32 = 0xcf8e6d;
-const STRING: u32 = 0x6aab73;
-const NUMBER: u32 = 0x2aacb8;
-const COMMENT: u32 = 0x7a7e85;
-const TYPE: u32 = 0xc7a65d;
-const FUNCTION: u32 = 0x56a8f5;
+use super::theme::{
+    CODE_COMMENT as COMMENT, CODE_FUNCTION as FUNCTION, CODE_KEYWORD as KEYWORD, CODE_NUMBER as NUMBER, CODE_STRING as STRING,
+    CODE_TYPE as TYPE, Color, rgb,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Syntax {
@@ -121,7 +119,7 @@ impl Highlighter {
         text.bytes().enumerate().filter(|(_, byte)| is_bracket(*byte)).for_each(|(place, byte)| found(place, byte));
     }
 
-    fn scan(&mut self, text: &str, mut push: impl FnMut(Range<usize>, u32), mut bracket: impl FnMut(usize, u8)) {
+    fn scan(&mut self, text: &str, mut push: impl FnMut(Range<usize>, Color), mut bracket: impl FnMut(usize, u8)) {
         // minified lines cost a lot and nobody reads them
         if self.syntax.is_prose() || text.len() > 2_000 { return; }
         let (open, close): (&str, &str) = self.syntax.block_comment();
@@ -170,7 +168,7 @@ impl Highlighter {
                 _ if byte.is_ascii_alphabetic() || byte == b'_' => {
                     let end: usize = word_end(bytes, position);
                     let word: &str = &text[position..end];
-                    let color: Option<u32> = if is_keyword(word) {
+                    let color: Option<Color> = if is_keyword(word) {
                         Some(KEYWORD)
                     } else if bytes.get(end) == Some(&b'(') {
                         Some(FUNCTION)

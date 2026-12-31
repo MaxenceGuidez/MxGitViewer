@@ -7,7 +7,7 @@ use super::prompt::{self, Prompt};
 use super::rebase_dialog::RebaseDialog;
 use super::theme::*;
 use super::widgets::notify;
-use gpui::{App, Entity, ParentElement as _, SharedString, Styled as _, Task, Window, div, rgb};
+use gpui::{App, Entity, ParentElement as _, SharedString, Styled as _, Task, Window, div};
 use gpui_component::menu::PopupMenuItem;
 use mx_git_viewer::git::ObjectId;
 use mx_git_viewer::git::log::Commit;

@@ -1,11 +1,11 @@
 //! Everything that moves. Loops belong to what takes time, slides to what comes and goes, and cues to what was just done.
 
-use super::theme::{ACCENT, CONTROL_HEIGHT, DISABLED, LINK, TEXT_DIM, TURN};
+use super::theme::{ACCENT, CONTROL_HEIGHT, DISABLED, LINK, ON_ACCENT, TEXT_DIM, TURN, rgb};
 use super::widgets::{chevron, icon};
 use gpui::{
     AnyElement, App, Context, Div, Easing, ElementId, EntityId, Hsla, InteractiveElement as _, IntoElement,
     MouseButton, ParentElement as _, Pixels, Point, RenderOnce, Rgba, Stateful, Styled as _, Svg, Task,
-    TimedTransformation, Transformation, Window, canvas, div, percentage, point, prelude::FluentBuilder as _, px, rgb,
+    TimedTransformation, Transformation, Window, canvas, div, percentage, point, prelude::FluentBuilder as _, px,
     size,
 };
 use mx_git_viewer::git::ObjectId;
@@ -19,6 +19,9 @@ use std::time::{Duration, Instant};
 
 const SLIDE: Duration = Duration::from_millis(220);
 const UNFOLDING: Duration = Duration::from_millis(180);
+/// From the colors of a theme to the ones of another.
+const FADE: Duration = Duration::from_millis(400);
+const FRAME: Duration = Duration::from_millis(16);
 /// Turns of a number, and of what it sends around it when it is new.
 const ROLL: Duration = Duration::from_millis(320);
 const RIPPLE: Duration = Duration::from_millis(1_100);
@@ -135,6 +138,25 @@ impl Motion {
 fn period_at(elapsed: Duration) -> Duration {
     let turns: f32 = elapsed.div_duration_f32(TURN).round();
     if turns < 1. { TURN } else { elapsed / turns as u32 }
+}
+
+/// Calls `step` from 0 to 1 while everything on screen changes at once, or only with 1 when nothing moves. It stops with
+/// its task.
+pub fn fade(cx: &mut App, step: impl Fn(f32, &mut App) + 'static) -> Task<()> {
+    if cx.reduce_motion() {
+        step(1., cx);
+        return Task::ready(());
+    }
+    let start: Instant = Instant::now();
+    cx.spawn(async move |cx| {
+        loop {
+            let part: f32 = start.elapsed().div_duration_f32(FADE).min(1.);
+            // slow at both ends
+            cx.update(|cx| step(part * part * (3. - 2. * part), cx));
+            if part >= 1. { return; }
+            cx.background_executor().timer(FRAME).await;
+        }
+    })
 }
 
 /// Slides what is shown and hidden. It turns back from where it is when it is asked to on its way.
@@ -490,7 +512,7 @@ impl RenderOnce for Counter {
                     .bg(rgb(ACCENT))
                     .text_size(px(11.))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .text_color(rgb(0xffffff))
+                    .text_color(rgb(ON_ACCENT))
                     .child(number(if count > 0 { count } else { before }, if is_rolling { rises * (1. - part) } else { 0. }))
                     .when(is_rolling, |pill| {
                         pill.child(

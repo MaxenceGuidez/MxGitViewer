@@ -1,7 +1,7 @@
 //! Tooltips of the actions. The interface keeps the words of Git, and explains them there.
 
 use super::theme::*;
-use gpui::{AnyView, App, Div, ParentElement as _, SharedString, Styled as _, Window, div, prelude::FluentBuilder as _, px, rgb};
+use gpui::{AnyView, App, Div, ParentElement as _, SharedString, Styled as _, Window, div, prelude::FluentBuilder as _, px};
 use gpui_component::tooltip::Tooltip;
 use mx_git_viewer::language::{english, later, tr};
 

@@ -4,9 +4,10 @@ use super::branches_panel::ask_new_branch;
 use super::host_logos::{logo, requests_name};
 use super::model::RepoModel;
 use super::remotes_dialog::RemotesDialog;
+use super::theme::{Color, rgb};
 use super::tips::Hint;
 use super::widgets::{drawn_button, icon, icon_button};
-use gpui::{AnyElement, App, Div, Entity, IntoElement as _, Pixels, Stateful, StatefulInteractiveElement as _, Window, px, rgb};
+use gpui::{AnyElement, App, Div, Entity, IntoElement as _, Pixels, Stateful, StatefulInteractiveElement as _, Window, px};
 use mx_git_viewer::git::hosts::HostedRepository;
 use mx_git_viewer::git::refs::Refs;
 use mx_git_viewer::language::tr;
@@ -54,7 +55,7 @@ impl BranchAction {
         }
     }
 
-    pub fn draw(&self, size: Pixels, color: u32) -> AnyElement {
+    pub fn draw(&self, size: Pixels, color: Color) -> AnyElement {
         match self {
             Self::New => icon(NEW, size, rgb(color)).into_any_element(),
             Self::Remotes => icon(REMOTES, size, rgb(color)).into_any_element(),

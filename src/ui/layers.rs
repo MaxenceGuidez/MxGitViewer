@@ -1,8 +1,9 @@
 //! Drawings of several colors: the graphics card only keeps the shape of an icon, so each color is a layer.
 
+use super::theme::{Color, rgb};
 use gpui::{
     App, Bounds, Element, ElementId, GlobalElementId, InspectorElementId, LayoutId, Pixels, SharedString, Style,
-    TransformationMatrix, Window, rgb, size,
+    TransformationMatrix, Window, size,
 };
 use std::panic::Location;
 
@@ -10,11 +11,16 @@ use std::panic::Location;
 pub struct Layer {
     pub path: &'static str,
     pub content: &'static [u8],
-    pub color: u32,
+    pub color: Color,
 }
 
 /// Layers over each other, the first one at the back.
 pub type Drawing = &'static [Layer];
+
+/// Color of a logo, which no theme changes.
+pub const fn brand(color: u32) -> Color {
+    Color::Fixed(color)
+}
 
 /// Drawings of a folder of `assets/icons`, each one with its color.
 macro_rules! drawing {

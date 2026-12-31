@@ -6,7 +6,7 @@ use crate::memory;
 use gpui::{
     AnyElement, App, AppContext as _, Context, Div, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
     Render, ScrollHandle, ScrollStrategy, Stateful, StatefulInteractiveElement as _, Styled as _, Subscription, Task,
-    UniformListScrollHandle, Window, div, prelude::FluentBuilder as _, px, rgb, uniform_list,
+    UniformListScrollHandle, Window, div, prelude::FluentBuilder as _, px, uniform_list,
 };
 use gpui_component::scroll::Scrollbar;
 use mx_git_viewer::language::{counted, tr};

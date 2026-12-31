@@ -5,7 +5,7 @@ use futures::StreamExt as _;
 use futures::channel::mpsc;
 use gpui::{
     App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions, Render,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div, prelude::FluentBuilder as _, px, rgb,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::button::ButtonVariants as _;
 use gpui_component::input::{InputEvent, InputState};
@@ -17,6 +17,9 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+
+/// One clone at a time: its dialog covers the window.
+static IS_CLONING: AtomicBool = AtomicBool::new(false);
 
 type Done = dyn Fn(PathBuf, &mut Window, &mut App);
 
@@ -36,7 +39,12 @@ pub struct CloneDialog {
 impl Drop for CloneDialog {
     fn drop(&mut self) {
         self.cancel();
+        IS_CLONING.store(false, Ordering::Relaxed);
     }
+}
+
+pub fn is_cloning() -> bool {
+    IS_CLONING.load(Ordering::Relaxed)
 }
 
 impl CloneDialog {
@@ -114,6 +122,7 @@ impl CloneDialog {
         let Some((url, directory)) = self.request(cx) else { return };
         let is_cancelled: Arc<AtomicBool> = Arc::default();
         self.running = Some(is_cancelled.clone());
+        IS_CLONING.store(true, Ordering::Relaxed);
         self.status = Some((tr("Connecting…").into(), false));
         cx.notify();
         let (sender, mut progress) = mpsc::unbounded::<String>();
@@ -133,6 +142,7 @@ impl CloneDialog {
             let result: Result<()> = work.await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.running = None;
+                IS_CLONING.store(false, Ordering::Relaxed);
                 cx.notify();
                 match result {
                     Ok(()) => {

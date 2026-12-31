@@ -48,6 +48,74 @@ pub enum ActionsPlace {
     Right,
 }
 
+/// Colors of the interface. Each one has the name of a mineral, in a single word.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Theme {
+    #[default]
+    #[serde(alias = "Dark", alias = "System")]
+    Graphite,
+    Onyx,
+    Silex,
+    Lapis,
+    Cobalt,
+    Tanzanite,
+    Agate,
+    Tourmaline,
+    Vanadinite,
+    Pyrite,
+    Olivine,
+    Malachite,
+    Turquoise,
+    Fluorite,
+    #[serde(alias = "Light")]
+    Quartz,
+    Talc,
+    Citrine,
+    Mica,
+    Morganite,
+    Kunzite,
+    Larimar,
+    Jade,
+}
+
+impl Theme {
+    /// In the order of the settings.
+    pub const ALL: [Self; 22] = [
+        Self::Graphite, Self::Onyx, Self::Silex, Self::Lapis, Self::Cobalt, Self::Tanzanite, Self::Agate,
+        Self::Tourmaline, Self::Vanadinite, Self::Pyrite, Self::Olivine, Self::Malachite, Self::Turquoise,
+        Self::Fluorite, Self::Quartz, Self::Talc, Self::Citrine, Self::Mica, Self::Morganite, Self::Kunzite,
+        Self::Larimar, Self::Jade,
+    ];
+
+    /// The same in every language.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Graphite => "Graphite",
+            Self::Onyx => "Onyx",
+            Self::Silex => "Silex",
+            Self::Lapis => "Lapis",
+            Self::Cobalt => "Cobalt",
+            Self::Tanzanite => "Tanzanite",
+            Self::Agate => "Agate",
+            Self::Tourmaline => "Tourmaline",
+            Self::Vanadinite => "Vanadinite",
+            Self::Pyrite => "Pyrite",
+            Self::Olivine => "Olivine",
+            Self::Malachite => "Malachite",
+            Self::Turquoise => "Turquoise",
+            Self::Fluorite => "Fluorite",
+            Self::Quartz => "Quartz",
+            Self::Talc => "Talc",
+            Self::Citrine => "Citrine",
+            Self::Mica => "Mica",
+            Self::Morganite => "Morganite",
+            Self::Kunzite => "Kunzite",
+            Self::Larimar => "Larimar",
+            Self::Jade => "Jade",
+        }
+    }
+}
+
 /// How a file in conflict is shown.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ConflictView {
@@ -64,6 +132,7 @@ pub enum ConflictView {
 pub struct Appearance {
     /// English for the ones who never chose, except the very first time: it is then the one of Windows.
     pub language: Language,
+    pub theme: Theme,
     #[serde(alias = "project_switcher")]
     pub repository_switcher: RepositorySwitcher,
     pub actions_place: ActionsPlace,
@@ -73,6 +142,7 @@ pub struct Appearance {
     pub interface: Interface,
     pub conflicts: ConflictView,
     pub animations: Animations,
+    pub title_bar: TitleBarPress,
     pub logs: LogsLife,
 }
 
@@ -103,6 +173,14 @@ pub enum Animations {
     #[default]
     On,
     Off,
+}
+
+/// What a click on the title bar does while a dialog is open.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TitleBarPress {
+    #[default]
+    ClosesDialog,
+    MovesWindow,
 }
 
 /// How many options the interface has.
@@ -483,6 +561,7 @@ mod tests {
         assert_eq!(read("{}"), Interface::Complete);
         assert_eq!(serde_json::from_str::<Appearance>("{}").unwrap().language, Language::English);
         assert_eq!(serde_json::from_str::<Appearance>("{}").unwrap().animations, Animations::On);
+        assert_eq!(serde_json::from_str::<Appearance>("{}").unwrap().title_bar, TitleBarPress::ClosesDialog);
         let expert: Appearance = Appearance { interface: Interface::Expert, ..Appearance::default() };
         assert_eq!(read(&serde_json::to_string(&expert).unwrap()), Interface::Expert);
     }

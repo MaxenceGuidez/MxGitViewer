@@ -13,7 +13,7 @@ use gpui::{
     AnyElement, App, AppContext as _, BorderStyle, Bounds, ClickEvent, ContentMask, Context, Div, Entity, EventEmitter,
     Focusable as _, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Point, Render, ScrollEvent,
     SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task, TransformationMatrix, Window, canvas, div,
-    fill, point, prelude::FluentBuilder as _, px, quad, rgb, size, transparent_black,
+    fill, point, prelude::FluentBuilder as _, px, quad, size, transparent_black,
 };
 use gpui_component::input::{
     EditorState, InputEvent, LineDecoration, LineDecorationProvider, RangeDecoration, RangeDecorationCollection,
@@ -329,13 +329,13 @@ impl BoxKind {
     /// Same look as `widgets::checkbox`.
     fn paint(self, row: Bounds<Pixels>, is_checked: bool, is_partial: bool, window: &mut Window, cx: &App) {
         let bounds: Bounds<Pixels> = self.bounds(row);
-        let (border, background): (u32, u32) = if is_checked { (ACCENT, ACCENT) } else { (0x5a5d63, RAISED) };
+        let (border, background): (Color, Color) = if is_checked { (ACCENT, ACCENT) } else { (CHECK_BORDER, RAISED) };
         window.paint_quad(fill(bounds, rgb(background)).corner_radii(px(3.)));
         window.paint_quad(quad(bounds, px(3.), transparent_black(), px(1.), rgb(border), BorderStyle::Solid));
         if !is_checked { return; }
         let glyph: &str = if is_partial { "icons/minus.svg" } else { "icons/check.svg" };
         let mark: Bounds<Pixels> = Bounds::centered_at(bounds.center(), size(px(11.), px(11.)));
-        let color: Hsla = rgb(0xffffff).into();
+        let color: Hsla = rgb(ON_ACCENT).into();
         let _ = window.paint_svg(mark, SharedString::new_static(glyph), None, TransformationMatrix::unit(), color, cx);
     }
 }
@@ -394,6 +394,7 @@ impl DiffView {
         cx: &mut Context<Self>,
     ) -> Self {
         cx.observe(&model, |_, _, cx| cx.notify()).detach();
+        on_change(cx, Self::color);
         let release: Subscription = cx.on_release(|this, cx| give_back(this.shown.take(), cx));
         let mut view: Self = Self {
             model,
@@ -611,6 +612,13 @@ impl DiffView {
         let path: Option<String> = (self.source == DiffSource::Worktree).then(|| self.change.path.clone());
         let old: Shown = self.shown.replace(Shown { path, ..Shown::new(diff, lines) });
         give_back(old, cx);
+        self.color(cx);
+        self.arrange_blame(cx);
+        cx.notify();
+    }
+
+    /// Marks the words that changed, and what has nothing beside it.
+    fn color(&mut self, cx: &mut Context<Self>) {
         let shown = self.shown.clone();
         let shown = shown.borrow();
         for (side, pane) in self.panes.iter().enumerate() {
@@ -632,9 +640,6 @@ impl DiffView {
             pane.words.set(words, cx);
             pane.state.update(cx, |state, cx| state.refresh_spacers(cx));
         }
-        drop(shown);
-        self.arrange_blame(cx);
-        cx.notify();
     }
 
     /// Version whose commits are named beside a side. None when no commit has it.

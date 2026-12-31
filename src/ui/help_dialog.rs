@@ -13,7 +13,7 @@ use super::widgets::{checkbox, empty_state, icon, ref_label};
 use gpui::{
     AnyElement, App, AppContext as _, Context, Div, Entity, Hsla, InteractiveElement as _, IntoElement,
     ParentElement as _, Pixels, Point, Render, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Subscription, UniformListScrollHandle, Window, canvas, div, px, rgb, rgba, uniform_list,
+    Subscription, UniformListScrollHandle, Window, canvas, div, px, uniform_list,
 };
 use gpui_component::WindowExt as _;
 use gpui_component::input::InputState;
@@ -53,17 +53,19 @@ enum Page {
 #[derive(Clone, Copy)]
 enum Sample {
     /// Labels over each other.
-    Refs(&'static [u32]),
-    Icon(&'static str, u32),
+    Refs(&'static [Color]),
+    Icon(&'static str, Color),
     /// Logos of the sites that host repositories.
     Hosts,
     Commit,
     CurrentCommit,
     /// Color of the name of a file that changed.
     Change(ChangeKind),
-    Text(u32),
-    /// With its opacity.
-    Background(u32),
+    Text(Color),
+    Background(Color),
+    /// Half as strong.
+    Faded(Color),
+    Tint(Tint),
     Mark(LineChangeKind),
     Guide,
     Box { is_checked: bool, is_partial: bool },
@@ -86,10 +88,6 @@ struct Section {
 
 const fn topic(sample: Sample, name: &'static str, text: &'static str) -> Topic {
     Topic { sample, name, text }
-}
-
-const fn solid(color: u32) -> Sample {
-    Sample::Background(color << 8 | 0xff)
 }
 
 const BRANCHES: &[Section] = &[
@@ -132,7 +130,7 @@ const BRANCHES: &[Section] = &[
                 "Where you are",
                 "Uncommitted changes, or the current commit when there are none. Its message is in bold",
             ),
-            topic(solid(IN_HEAD), "Blue row", "The current branch contains this commit"),
+            topic(Sample::Background(IN_HEAD), "Tinted row", "The current branch contains this commit"),
             topic(Sample::Text(TEXT_FAINT), "Faint message", "A merge, which joins two branches"),
         ],
     },
@@ -381,38 +379,38 @@ const COLORS: &[Section] = &[
     Section {
         title: "Background: tabs, banners and rows",
         topics: &[
-            topic(solid(ORANGE_ACTIVE), "Orange", "This file is outside of the repository"),
-            topic(Sample::Background(BLUE_TINT), "Blue banner", "Both sides of the diff are the same"),
-            topic(solid(IN_HEAD), "Dark blue", "In the history, the current branch contains this commit"),
-            topic(solid(SELECTION), "Blue", "Selected"),
-            topic(solid(SELECTION_INACTIVE), "Grey", "Selected, while you are working somewhere else"),
+            topic(Sample::Background(ORANGE_ACTIVE), "Orange", "This file is outside of the repository"),
+            topic(Sample::Tint(BLUE_TINT), "Tinted banner", "Both sides of the diff are the same"),
+            topic(Sample::Background(IN_HEAD), "Faint tint", "In the history, the current branch contains this commit"),
+            topic(Sample::Background(SELECTION), "Strong tint", "Selected"),
+            topic(Sample::Background(SELECTION_INACTIVE), "Grey", "Selected, while you are working somewhere else"),
         ],
     },
     Section {
         title: "Background: lines of a diff",
         topics: &[
-            topic(solid(DIFF_ADDED), "Green", "Added lines"),
-            topic(solid(DIFF_REMOVED), "Red", "Removed lines"),
-            topic(solid(DIFF_CHANGED), "Blue", "Changed lines"),
-            topic(solid(DIFF_CHANGED_WORD), "Bright blue", "What changed in the line"),
-            topic(solid(DIFF_EMPTY), "Grey", "The other side has lines that are not here"),
-            topic(Sample::Background(DIFF_CHANGED << 8 | 0x80), "Paler", "Lines left out of the next commit"),
+            topic(Sample::Background(DIFF_ADDED), "Green", "Added lines"),
+            topic(Sample::Background(DIFF_REMOVED), "Red", "Removed lines"),
+            topic(Sample::Background(DIFF_CHANGED), "Blue", "Changed lines"),
+            topic(Sample::Background(DIFF_CHANGED_WORD), "Bright blue", "What changed in the line"),
+            topic(Sample::Background(DIFF_EMPTY), "Grey", "The other side has lines that are not here"),
+            topic(Sample::Faded(DIFF_CHANGED), "Paler", "Lines left out of the next commit"),
         ],
     },
     Section {
         title: "Background: lines of a file in conflict",
         topics: &[
-            topic(solid(CONFLICT), "Red", "Conflict that waits for your choice"),
-            topic(solid(CONFLICT_WORD), "Bright red", "What differs between yours and theirs"),
-            topic(solid(RESOLVED), "Green", "Conflict that you resolved, and the side that you accepted"),
-            topic(solid(DIFF_CHANGED), "Blue", "Changed by one side only, already in the result"),
+            topic(Sample::Background(CONFLICT), "Red", "Conflict that waits for your choice"),
+            topic(Sample::Background(CONFLICT_WORD), "Bright red", "What differs between yours and theirs"),
+            topic(Sample::Background(RESOLVED), "Green", "Conflict that you resolved, and the side that you accepted"),
+            topic(Sample::Background(DIFF_CHANGED), "Blue", "Changed by one side only, already in the result"),
         ],
     },
     Section {
         title: "Background: search",
         topics: &[
-            topic(solid(FOUND_CURRENT), "Blue", "The result you are on"),
-            topic(solid(FOUND), "Grey", "Other results"),
+            topic(Sample::Background(FOUND_CURRENT), "Strong tint", "The result you are on"),
+            topic(Sample::Background(FOUND), "Other tint", "Other results"),
         ],
     },
 ];
@@ -437,8 +435,8 @@ const EDITOR: &[Section] = &[
                 "Show blame",
                 "Beside the text of a file, or both sides of a diff: when each line last changed, and by whom",
             ),
-            topic(Sample::Background(BLAME_LATEST), "Strong blue", "Lines of the latest commits. The older a commit, the fainter"),
-            topic(solid(SELECTION), "Bright blue", "Lines of the commit under the mouse. Click to see it in the history"),
+            topic(Sample::Tint(BLAME_LATEST), "Strong tint", "Lines of the latest commits. The older a commit, the fainter"),
+            topic(Sample::Background(SELECTION), "Bright tint", "Lines of the commit under the mouse. Click to see it in the history"),
             topic(Sample::Nothing, "Nothing", "Lines that are not committed yet"),
         ],
     },
@@ -703,6 +701,10 @@ fn render_kind(index: usize, kind: &'static FileKind) -> impl IntoElement {
         })
 }
 
+fn swatch(color: gpui::Rgba) -> AnyElement {
+    div().w(px(66.)).h(px(20.)).rounded(px(4.)).bg(color).into_any_element()
+}
+
 fn render_sample(sample: Sample, index: usize) -> AnyElement {
     let name = |color: gpui::Rgba| div().text_color(color).child("file.txt");
     let node = |is_ring: bool| {
@@ -727,11 +729,10 @@ fn render_sample(sample: Sample, index: usize) -> AnyElement {
         Sample::CurrentCommit => node(true),
         Sample::Change(kind) => name(change_color(kind)).into_any_element(),
         Sample::Text(color) => name(rgb(color)).into_any_element(),
-        Sample::Background(color) => {
-            // most of them are over the background of the panels
-            let color: gpui::Rgba = rgb(ISLAND).blend(rgba(color));
-            div().w(px(66.)).h(px(20.)).rounded(px(4.)).bg(color).into_any_element()
-        }
+        // over the background of the panels
+        Sample::Background(color) => swatch(rgb(color)),
+        Sample::Faded(color) => swatch(rgb(ISLAND).blend(rgb(color).alpha(0.5))),
+        Sample::Tint(tint) => swatch(rgb(ISLAND).blend(rgba(tint))),
         Sample::Mark(kind) => {
             canvas(|_, _, _| (), move |bounds, (), window, _| paint_mark_sample(kind, bounds, window))
                 .w(px(10.))

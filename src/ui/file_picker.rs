@@ -3,13 +3,13 @@ use super::motion::{Slide, Unfold, tucked};
 use super::theme::*;
 use super::tree::{Located, Node, TreeRow, flat_rows, tree_rows};
 use super::widgets::{
-    button, checkbox, closes_from_title_bar, empty_state, icon, icon_button, path_icon, search_field, separator,
+    button, checkbox, empty_state, icon, icon_button, path_icon, search_field, separator,
     toggle_button, TextButton,
 };
 use gpui::{
     AnyElement, App, AppContext as _, Context, Div, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Render, Rgba,
     SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Subscription, Task, UniformListScrollHandle, Window, div,
-    prelude::FluentBuilder as _, px, rgb, uniform_list,
+    prelude::FluentBuilder as _, px, uniform_list,
 };
 use gpui_component::button::ButtonVariants as _;
 use gpui_component::input::{InputEvent, InputState};
@@ -483,7 +483,6 @@ impl Render for PickerView {
             .pt(px(6.))
             .gap(px(12.))
             .occlude()
-            .child(closes_from_title_bar())
             .when_some(self.options.message.clone(), |body, message| {
                 body.child(div().text_color(rgb(TEXT_DIM)).child(message))
             })

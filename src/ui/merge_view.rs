@@ -13,7 +13,7 @@ use gpui::{
     AnyElement, App, AppContext as _, AvailableSpace, Bounds, ContentMask, Context, Div, Entity, EventEmitter, FontWeight,
     InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Point, Render, ScrollEvent, SharedString, Stateful,
     StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, canvas, div, fill, point,
-    prelude::FluentBuilder as _, px, rgb, size,
+    prelude::FluentBuilder as _, px, size,
 };
 use gpui_component::Disableable as _;
 use gpui_component::button::ButtonVariants as _;
@@ -121,7 +121,7 @@ impl Shown {
     }
 
     /// Behind the lines of a block, and behind the rows that it lacks.
-    fn colors(&self, block: &Block, pane: usize) -> (Option<u32>, u32) {
+    fn colors(&self, block: &Block, pane: usize) -> (Option<Color>, Color) {
         match block.kind {
             BlockKind::Same => (None, DIFF_EMPTY),
             BlockKind::Conflict(index) => match self.answers[index] {
@@ -134,7 +134,7 @@ impl Shown {
             BlockKind::Changed(author) => {
                 let is_there: bool = pane == RESULT || author == Some(pane / 2);
                 let is_deleted: bool = block.lines[RESULT].is_empty();
-                let color: Option<u32> = if is_there { Some(DIFF_CHANGED) } else { is_deleted.then_some(DIFF_EMPTY) };
+                let color: Option<Color> = if is_there { Some(DIFF_CHANGED) } else { is_deleted.then_some(DIFF_EMPTY) };
                 (color, DIFF_EMPTY)
             }
         }
@@ -171,7 +171,7 @@ impl SpacerProvider for Level {
         let shown = self.shown.borrow();
         let count: usize = shown.lines[self.pane];
         let mut spacers: Vec<Spacer> = Vec::new();
-        let mut add = |line: usize, rows: usize, color: u32| {
+        let mut add = |line: usize, rows: usize, color: Color| {
             if rows == 0 || count == 0 { return; }
             let spacer: Spacer =
                 if line < count { Spacer::above(line, rows) } else { Spacer::below(count - 1, rows) };
@@ -181,7 +181,7 @@ impl SpacerProvider for Level {
         };
         for block in shown.blocks_in(self.pane, &lines) {
             let own: &Range<usize> = &block.lines[self.pane];
-            let (color, blank): (Option<u32>, u32) = shown.colors(block, self.pane);
+            let (color, blank): (Option<Color>, Color) = shown.colors(block, self.pane);
             add(own.start, heads(block), color.unwrap_or(blank));
             add(own.end, height(block) - heads(block) - own.len(), blank);
         }
@@ -262,6 +262,7 @@ impl MergeView {
             };
             cx.background_executor().spawn(work).detach();
         });
+        on_change(cx, Self::color);
         let mut view: Self = Self {
             model,
             path,
@@ -374,6 +375,15 @@ impl MergeView {
     fn set_shown(&mut self, shown: Shown, cx: &mut Context<Self>) {
         let is_first: bool = self.shown.borrow().blocks.is_empty();
         self.shown.replace(shown);
+        self.color(cx);
+        // a large one was not ready when the view opened
+        if is_first {
+            self.go_to(0, cx);
+        }
+        cx.notify();
+    }
+
+    fn color(&mut self, cx: &mut Context<Self>) {
         for (index, pane) in self.panes.iter().enumerate() {
             if index != RESULT {
                 let words: Vec<RangeDecoration> = self.shown.borrow().words[index / 2]
@@ -387,11 +397,6 @@ impl MergeView {
             }
             pane.state.update(cx, |state, cx| state.refresh_spacers(cx));
         }
-        // a large one was not ready when the view opened
-        if is_first {
-            self.go_to(0, cx);
-        }
-        cx.notify();
     }
 
     /// Conflicts that the arrows go through: the ones without an answer, or all of them once there are none left.
@@ -486,7 +491,7 @@ impl MergeView {
         let shown = self.shown.borrow();
         let (count, open): (usize, usize) = (shown.answers.len(), shown.open());
         let has_stops: bool = count > 0;
-        let (glyph, color, text): (&str, u32, String) = match (open, count) {
+        let (glyph, color, text): (&str, Color, String) = match (open, count) {
             (0, _) => ("circle-check", GREEN, tr("No conflict left").to_owned()),
             (1, 1) => ("triangle-alert", RED, tr("1 conflict").to_owned()),
             (open, count) if open == count => ("triangle-alert", RED, text!("{count} conflicts", count)),
@@ -618,9 +623,9 @@ impl MergeView {
         let visible: Bounds<Pixels> = Bounds::from_corners(point(area.right(), area.top()), bounds.bottom_right());
         let shown = self.shown.borrow();
         for (row, block) in shown.on_screen(first..first + count) {
-            let (color, blank): (Option<u32>, u32) = shown.colors(block, pane);
+            let (color, blank): (Option<Color>, Color) = shown.colors(block, pane);
             let filled: usize = heads(block) + block.lines[pane].len();
-            let mut paint = |rows: Range<usize>, color: Option<u32>| {
+            let mut paint = |rows: Range<usize>, color: Option<Color>| {
                 let Some(color) = color.filter(|_| !rows.is_empty()) else { return };
                 let at = |rows: usize| top + LINE_HEIGHT * (row + rows) as f32;
                 let part: Bounds<Pixels> =
@@ -697,7 +702,7 @@ impl MergeView {
             Answer::Edited => tr("Edited").to_owned(),
         };
         let is_open: bool = answer == Answer::Open;
-        let (glyph, color): (&str, u32) = if is_open { ("triangle-alert", RED) } else { ("check", GREEN) };
+        let (glyph, color): (&str, Color) = if is_open { ("triangle-alert", RED) } else { ("check", GREEN) };
         let keep: (&str, &str) = if is_empty {
             (tr("Neither"), tr("Leave out the lines of both sides"))
         } else {

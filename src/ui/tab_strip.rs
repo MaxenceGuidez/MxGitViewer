@@ -4,7 +4,7 @@ use super::widgets::{Presence, icon, menu_button};
 use gpui::{
     AnyElement, App, Bounds, Context, Div, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, ScrollHandle,
     StatefulInteractiveElement as _, Styled as _, Window, canvas, div, fill, linear_color_stop, linear_gradient, point,
-    prelude::FluentBuilder as _, px, rgb, rgba, size,
+    prelude::FluentBuilder as _, px, size,
 };
 use gpui_component::popover::Popover;
 use mx_git_viewer::language::tr;
@@ -53,7 +53,7 @@ pub struct Behavior<T> {
     /// Tells rows apart.
     pub id: &'static str,
     /// Color behind the tabs, that they fade into.
-    pub background: u32,
+    pub background: Color,
     pub strip: fn(&mut T) -> &mut TabStrip<T>,
     /// A tab in the list of the ones out of sight.
     pub describe: fn(&T, usize, &App) -> AnyElement,
@@ -251,7 +251,7 @@ impl<T: 'static> TabStrip<T> {
                     point(bounds.left() + hidden * factor, bounds.top()),
                     size(width * factor, SCROLLBAR_HEIGHT),
                 );
-                window.paint_quad(fill(thumb, rgb(0x4b4d52)));
+                window.paint_quad(fill(thumb, rgb(THUMB)));
             },
         );
         div().absolute().inset_0().child(bar.size_full())
@@ -288,7 +288,7 @@ impl<T: 'static> TabStrip<T> {
                 let (limit, hidden): (Pixels, Pixels) = (scroll.max_offset().x, -scroll.offset().x);
                 if limit <= px(0.) { return; }
                 let shade = |left: Pixels| Bounds::new(point(left, bounds.top()), size(SHADE_WIDTH, bounds.size.height));
-                let (solid, clear) = (rgb(background), rgba(background << 8));
+                let (solid, clear) = (rgb(background), rgb(background).alpha(0.));
                 if hidden > px(0.) {
                     let fade = linear_gradient(90., linear_color_stop(solid, 0.), linear_color_stop(clear, 1.));
                     window.paint_quad(fill(shade(bounds.left()), fade));

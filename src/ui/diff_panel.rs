@@ -16,7 +16,7 @@ use anyhow::{Context as _, Result};
 use gpui::{
     AnyElement, AnyWindowHandle, App, AppContext as _, Context, Div, Entity, FocusHandle, Focusable, InteractiveElement as _,
     IntoElement, ParentElement as _, Pixels, Render, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Subscription,
-    Task, Window, div, prelude::FluentBuilder as _, px, rgb,
+    Task, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::resizable::{h_resizable, resizable_panel};
 use gpui_component::tooltip::Tooltip;

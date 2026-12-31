@@ -5,7 +5,7 @@ use super::widgets::{button, field, notify};
 use anyhow::Result;
 use gpui::{
     App, AppContext as _, Context, Div, Entity, IntoElement, InteractiveElement as _, ParentElement as _, Render, Styled as _,
-    Subscription, Task, Window, div, px, rgb,
+    Subscription, Task, Window, div, px,
 };
 use gpui_component::button::ButtonVariants as _;
 use gpui_component::input::{InputEvent, InputState};

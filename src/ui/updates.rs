@@ -4,7 +4,7 @@ use super::widgets::{TextButton, button, empty_state, icon, running_button};
 use anyhow::{Context as _, Result};
 use gpui::{
     AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement as _, Render, ScrollHandle,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Task, WeakEntity, Window, div, prelude::FluentBuilder as _, px, rgb,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Task, WeakEntity, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::button::ButtonVariants as _;
 use gpui_component::scroll::Scrollbar;
@@ -285,7 +285,7 @@ impl Updates {
     fn render_version(&self, index: usize, release: &Release, cx: &mut Context<Self>) -> AnyElement {
         let version: Version = release.version;
         let is_shown: bool = self.shown().is_some_and(|shown| shown.version == version);
-        let mark: Option<(&str, u32)> = match index {
+        let mark: Option<(&str, Color)> = match index {
             _ if self.installed == Some(version) => Some((tr("Installed"), GREEN)),
             0 => Some((tr("Latest"), LINK)),
             _ => None,
