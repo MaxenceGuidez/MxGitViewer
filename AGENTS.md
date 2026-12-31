@@ -405,7 +405,9 @@ What they all follow:
 - Every published version works on its own, since anyone can download any of them. Never publish one with a known bug
   because the next one fixes it: the fix goes in the first one that has the bug, before its tag. When work is split in
   several versions, each one is built, tested and tried alone, from its own commit
-- Tags are pushed one at a time, in order, once the release of the one before is published
+- Several versions can be sent in a row: GitHub builds them at the same time, and publishes each one once the one before it
+  is. When one fails, the next ones are not published. Give each tag its own `git push`, in order: GitHub ignores more
+  than three tags in the same one
 - The plugin has its own version, in `plugin.xml`
 
 ## Commands

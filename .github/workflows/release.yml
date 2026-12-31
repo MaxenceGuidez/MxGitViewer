@@ -1,4 +1,5 @@
-# Publishes the version of a tag, once its tests pass. Started by hand on a branch, it only tests and builds
+# Publishes the version of a tag, once its tests pass and the version before it is out: several tags can be pushed in a row,
+# they are built at the same time and published in order. Started by hand on a branch, it only tests and builds
 name: Release
 
 on:
@@ -87,14 +88,41 @@ jobs:
     # the only job that can write to the repository
     permissions:
       contents: write
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
     steps:
+      - name: Wait for the version before this one
+        timeout-minutes: 300
+        run: |
+          before=$(gh api --paginate "repos/$GH_REPO/git/matching-refs/tags/v" --jq '.[].ref | sub("refs/tags/"; "")' \
+            | sort --version-sort | grep --line-regexp --fixed-strings --before-context=1 "$GITHUB_REF_NAME" | head -1)
+          if [ -z "$before" ]; then echo "::error::Cannot list the tags"; exit 1; fi
+          # the very first one
+          if [ "$before" = "$GITHUB_REF_NAME" ]; then exit 0; fi
+          refuse() {
+            echo "::error::$before is not published: $1. Run its failed jobs again, then the ones of $GITHUB_REF_NAME"
+            exit 1
+          }
+          silences=0
+          until gh release view "$before" --json tagName > /dev/null 2>&1; do
+            # empty when GitHub does not answer, or does not know the tag yet
+            state=$(gh run list --workflow release.yml --branch "$before" --event push --limit 1 \
+              --json status,conclusion --jq '.[] | "\(.status) \(.conclusion)"' || true)
+            case "$state" in
+              "completed success") sleep 10; gh release view "$before" --json tagName > /dev/null && break; refuse "it has no release" ;;
+              completed*) refuse "its workflow ended with ${state#completed }" ;;
+              "") silences=$((silences + 1)); [ "$silences" -lt 10 ] || refuse "it has no workflow" ;;
+              *) silences=0; echo "$before is $state" ;;
+            esac
+            sleep 60
+          done
+          echo "$before is published"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           merge-multiple: true
       - name: Publish the release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
         run: |
           gh release create "$GITHUB_REF_NAME" MxGitViewer-Setup.exe --verify-tag \
             --title "MxGitViewer ${GITHUB_REF_NAME#v}" --notes-file notes.md
