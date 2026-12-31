@@ -144,6 +144,55 @@ pub struct Appearance {
     pub animations: Animations,
     pub title_bar: TitleBarPress,
     pub logs: LogsLife,
+    pub copy_names: CopyNames,
+}
+
+/// What is added to the name of a copy when the one of the original is taken.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CopyNames {
+    #[default]
+    Parentheses,
+    TightParentheses,
+    Brackets,
+    Space,
+    SpacedDash,
+    Dash,
+    Underscore,
+    TwoDigits,
+    Dot,
+    /// The one of the Explorer.
+    Word,
+    DashWord,
+    UnderscoreWord,
+}
+
+impl CopyNames {
+    /// In the order of the settings.
+    pub const ALL: [Self; 12] = [
+        Self::Parentheses, Self::TightParentheses, Self::Brackets, Self::Space, Self::SpacedDash, Self::Dash,
+        Self::Underscore, Self::TwoDigits, Self::Dot, Self::Word, Self::DashWord, Self::UnderscoreWord,
+    ];
+
+    /// End of the name of a copy, before its extension. The first one is 1.
+    pub fn suffix(self, rank: u32) -> String {
+        match self {
+            Self::Parentheses => format!(" ({rank})"),
+            Self::TightParentheses => format!("({rank})"),
+            Self::Brackets => format!(" [{rank}]"),
+            Self::Space => format!(" {rank}"),
+            Self::SpacedDash => format!(" - {rank}"),
+            Self::Dash => format!("-{rank}"),
+            Self::Underscore => format!("_{rank}"),
+            Self::TwoDigits => format!("_{rank:02}"),
+            Self::Dot => format!(".{rank}"),
+            Self::Word if rank == 1 => " - Copy".to_owned(),
+            Self::Word => format!(" - Copy ({rank})"),
+            Self::DashWord if rank == 1 => "-copy".to_owned(),
+            Self::DashWord => format!("-copy-{rank}"),
+            Self::UnderscoreWord if rank == 1 => "_copy".to_owned(),
+            Self::UnderscoreWord => format!("_copy_{rank}"),
+        }
+    }
 }
 
 /// How long the logs of a day are kept.

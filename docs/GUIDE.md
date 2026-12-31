@@ -6,9 +6,9 @@ application, with `F1`.
 ## Simple interface
 
 **Settings > Appearance** or `Ctrl+Shift+M` leaves on screen only what it takes to look at changes, commit, pull, push,
-roll back and switch branches. Everything else comes back as it was with the complete interface. Hidden files are not
-listed until asked for with the eye of the **Files** panel. A filter of the history that was on stays visible, so that it
-can be cleared.
+roll back and switch branches. Everything else comes back as it was with the complete interface. The changes are a single
+list there, without changelists, and new files are green. Hidden files are not listed until asked for with the eye of the
+**Files** panel. A filter of the history that was on stays visible, so that it can be cleared.
 
 ## Expert interface
 

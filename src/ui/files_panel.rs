@@ -295,6 +295,7 @@ impl FilesPanel {
             }
             "c" if is_secondary && has_selection => file_menu::copy(&self.model, &selected, false, cx),
             "x" if is_secondary && has_selection => file_menu::copy(&self.model, &selected, true, cx),
+            "d" if is_secondary && has_selection => file_menu::duplicate(&self.model, &selected, cx),
             "delete" if has_selection => file_menu::ask_delete(&self.model, &selected, window, cx),
             "f2" if selected.len() == 1 => file_menu::ask_rename(&self.model, &selected[0], window, cx),
             _ => return,
@@ -472,11 +473,11 @@ impl FilesPanel {
         cx.notify();
     }
 
-    fn color(&self, row: &Row) -> Rgba {
+    fn color(&self, row: &Row, cx: &App) -> Rgba {
         if row.is_ignored { return rgb(IGNORED); }
         match self.kinds.get(&row.path) {
-            Some(&kind) => change_color(kind),
-            None if self.changed_directories.contains(&row.path) => change_color(ChangeKind::Modified),
+            Some(&kind) => change_color(kind, cx),
+            None if self.changed_directories.contains(&row.path) => change_color(ChangeKind::Modified, cx),
             None => rgb(TEXT),
         }
     }
@@ -535,7 +536,7 @@ impl FilesPanel {
                 };
                 let directory: Option<&str> =
                     row.path.strip_suffix(&row.name).filter(|directory| self.was_flat && !directory.is_empty());
-                base.child(div().truncate().text_color(self.color(row)).child(row.name.clone()))
+                base.child(div().truncate().text_color(self.color(row, cx)).child(row.name.clone()))
                     .children(directory.map(|directory| {
                         let directory: String = directory.trim_end_matches('/').to_owned();
                         div().flex_1().min_w_0().truncate().text_color(rgb(TEXT_FAINT)).child(directory)

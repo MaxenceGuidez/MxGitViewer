@@ -239,10 +239,10 @@ impl ViewerPanel {
     /// Color of the name of a tab. The files from outside have their own background instead.
     fn color_of(&self, tab: &DiffPanel, cx: &App) -> gpui::Rgba {
         match &tab.document {
-            Document::Diff { source: DiffSource::Commit { .. }, change } => change_color(change.kind),
+            Document::Diff { source: DiffSource::Commit { .. }, change } => change_color(change.kind, cx),
             document if document.is_outside() => rgb(TEXT),
             _ if tab.is_ignored => rgb(IGNORED),
-            document => self.model.read(cx).change_of(document.path()).map_or(rgb(TEXT), |change| change_color(change.kind)),
+            document => self.model.read(cx).change_of(document.path()).map_or(rgb(TEXT), |change| change_color(change.kind, cx)),
         }
     }
 

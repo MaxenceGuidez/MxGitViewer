@@ -1,5 +1,6 @@
 use super::operation::{HAS_CONFLICTS, has_conflicts};
 use super::inclusion::Inclusion;
+use super::layout::appearance;
 use super::motion::{Asker, Cue};
 use super::rewriting;
 use super::theme::TURN;
@@ -30,6 +31,7 @@ use mx_git_viewer::git::{ObjectId, init};
 use mx_git_viewer::language::{counted, later, tr};
 use mx_git_viewer::text;
 use mx_git_viewer::logs::{self, Noted as _};
+use mx_git_viewer::settings::CopyNames;
 use notify::event::ModifyKind;
 use notify::{EventKind, Watcher as _};
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -1514,11 +1516,14 @@ impl RepoModel {
     }
 
     pub fn delete_entries(&mut self, paths: Vec<String>, cx: &mut Context<Self>) {
+        let added: Vec<String> = self.added_among(&paths);
         self.change_files(
             later("Deleting…"),
             move |workdir| {
                 let files: Vec<PathBuf> = paths.iter().map(|path| native_path(workdir, path)).collect();
-                shell::recycle(&files).map(|()| paths)
+                shell::recycle(&files)?;
+                forget_added(workdir, &added);
+                Ok(paths)
             },
             |paths, cx| paths.into_iter().for_each(|from| cx.emit(ModelEvent::Moved { from, to: None })),
             cx,
@@ -1527,21 +1532,38 @@ impl RepoModel {
 
     /// Same, for files only, with the folders that they leave empty.
     pub fn delete_files(&mut self, paths: Vec<String>, cx: &mut Context<Self>) {
+        let added: Vec<String> = self.added_among(&paths);
         self.change_files(
             later("Deleting…"),
-            move |workdir| filesystem::delete_files(workdir, &paths).map(|()| paths),
+            move |workdir| {
+                filesystem::delete_files(workdir, &paths)?;
+                forget_added(workdir, &added);
+                Ok(paths)
+            },
             |paths, cx| paths.into_iter().for_each(|from| cx.emit(ModelEvent::Moved { from, to: None })),
             cx,
         );
     }
 
+    /// Files that Git follows without any commit that has them, among some files and folders.
+    fn added_among(&self, paths: &[String]) -> Vec<String> {
+        let is_among = |added: &str| paths.iter().any(|path| added == path || path.ends_with('/') && added.starts_with(path.as_str()));
+        self.status
+            .changes
+            .iter()
+            .filter(|change| change.kind == ChangeKind::Added && is_among(&change.path))
+            .map(|change| change.path.clone())
+            .collect()
+    }
+
     /// Puts the files of the clipboard in a directory.
     pub fn paste_files(&mut self, directory: String, cx: &mut Context<Self>) {
+        let names: CopyNames = appearance(cx).copy_names;
         self.change_files(
             later("Pasting files…"),
             move |workdir| {
                 let copied: Copied = shell::copied_files().context(later("There is no file in the clipboard"))?;
-                let pasted: Vec<Pasted> = filesystem::paste(workdir, &copied.paths, &directory, copied.is_cut)?;
+                let pasted: Vec<Pasted> = filesystem::paste(workdir, &copied.paths, &directory, copied.is_cut, names)?;
                 if copied.is_cut {
                     shell::forget_files();
                 }
@@ -1552,11 +1574,23 @@ impl RepoModel {
         );
     }
 
+    /// Copies files and folders beside themselves.
+    pub fn duplicate_entries(&mut self, paths: Vec<String>, cx: &mut Context<Self>) {
+        let names: CopyNames = appearance(cx).copy_names;
+        self.change_files(
+            later("Duplicating files…"),
+            move |workdir| filesystem::duplicate(workdir, &paths, names),
+            Self::tell_pasted,
+            cx,
+        );
+    }
+
     /// Puts files dropped by the user in a directory.
     pub fn drop_files(&mut self, paths: Vec<PathBuf>, directory: String, is_move: bool, cx: &mut Context<Self>) {
+        let names: CopyNames = appearance(cx).copy_names;
         self.change_files(
             if is_move { later("Moving files…") } else { later("Copying files…") },
-            move |workdir| filesystem::paste(workdir, &paths, &directory, is_move),
+            move |workdir| filesystem::paste(workdir, &paths, &directory, is_move, names),
             Self::tell_pasted,
             cx,
         );
@@ -1805,6 +1839,12 @@ pub fn native_path(workdir: &Path, path: &str) -> PathBuf {
 }
 
 /// Every repository has this file, and it is among the first ones to go away with it.
+/// Git would keep the ones that are deleted before any commit, and put them in the commit of a merge.
+fn forget_added(workdir: &Path, added: &[String]) {
+    let _ = command::run_on_paths(workdir, &["rm", "--cached", "--quiet", "--force", "--ignore-unmatch"], added)
+        .noted("Git still follows deleted files");
+}
+
 fn has_head_file(git_dir: &Path) -> bool {
     git_dir.join("HEAD").is_file()
 }

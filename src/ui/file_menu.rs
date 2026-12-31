@@ -115,6 +115,9 @@ pub fn file_menu(
                     .item(entry(tr("Copy"), missing, |model, path, _, cx| copy(model, &[path.to_owned()], false, cx)))
             })
             .item(entry(tr("Paste"), (!shell::has_files()).then_some(tr("The clipboard has no file")), |model, path, _, cx| paste(model, path, cx)))
+            .when(!is_root, |menu| {
+                menu.item(entry(tr("Duplicate"), missing, |model, path, _, cx| duplicate(model, &[path.to_owned()], cx)))
+            })
             .separator();
     }
     if !is_root {
@@ -146,6 +149,7 @@ pub fn entries_menu(
         .when(has_files, |menu| menu.item(entry(tr("Open"), |model, paths, _, cx| open_files(model, paths, cx))).separator())
         .item(entry(tr("Cut"), |model, paths, _, cx| copy(model, paths, true, cx)))
         .item(entry(tr("Copy"), |model, paths, _, cx| copy(model, paths, false, cx)))
+        .item(entry(tr("Duplicate"), |model, paths, _, cx| duplicate(model, paths, cx)))
         .separator()
         .item(entry(tr("Delete"), ask_delete))
         .separator();
@@ -190,6 +194,10 @@ pub fn copy(model: &Entity<RepoModel>, paths: &[String], is_cut: bool, cx: &mut 
 /// Puts the files of the clipboard next to a file, or inside of a folder.
 pub fn paste(model: &Entity<RepoModel>, path: &str, cx: &mut App) {
     model.update(cx, |model, cx| model.paste_files(directory_of(path).to_owned(), cx));
+}
+
+pub fn duplicate(model: &Entity<RepoModel>, paths: &[String], cx: &mut App) {
+    model.update(cx, |model, cx| model.duplicate_entries(paths.to_vec(), cx));
 }
 
 /// Icon that a name being typed gives.

@@ -14,7 +14,7 @@ use super::tree::{Node, TreeRow, flat_rows, tree_rows};
 use super::widgets::{
     hinted_text,
     DraggedLabel, MenuEntry as _, NOT_ON_DISK, button, checkbox, clicks, dragged_label, drawn_button, empty_state, file_label, icon, icon_button, panel_header,
-    change_icon, close_button, path_menus, refresh_button, selected_row, separator, toggle_button, toolbar, TextButton,
+    change_icon, close_button, labelled_checkbox, path_menus, refresh_button, selected_row, separator, toggle_button, toolbar, TextButton,
 };
 use anyhow::{Context as _, Result};
 use gpui::{
@@ -45,8 +45,8 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 /// Why entries and buttons are greyed out.
-pub const NO_NEW_FILE: &str = later("There is no new file");
-pub const NOTHING_TO_ROLL_BACK: &str = later("There is nothing to roll back");
+const NO_NEW_FILE: &str = later("There is no new file");
+const NOTHING_TO_ROLL_BACK: &str = later("There is nothing to roll back");
 
 const FORM_MIN_HEIGHT: f32 = 120.;
 const STASHING: &str = later("Stashing…");
@@ -89,8 +89,9 @@ pub struct CommitPanel {
     /// The user does not want these submodules.
     is_missing_hidden: bool,
     unfold: Unfold,
-    /// Grouping the rows were made with.
+    /// Grouping and interface the rows were made with.
     was_flat: bool,
+    was_simple: bool,
     folding: Slide,
     /// Size of the panel, given by the one that places it.
     pub size: Size<f32>,
@@ -117,7 +118,7 @@ impl CommitPanel {
             }),
             cx.observe(&model, |_, _, cx| cx.notify()),
             cx.observe_global::<SharedLayout>(|this, cx| {
-                if this.was_flat != layout(cx).is_changes_flat {
+                if this.was_flat != layout(cx).is_changes_flat || this.was_simple != is_simple(cx) {
                     this.rebuild(cx);
                 }
             }),
@@ -141,6 +142,7 @@ impl CommitPanel {
             is_missing_hidden: false,
             unfold: Unfold::default(),
             was_flat: false,
+            was_simple: false,
             folding: Slide::new(!layout(cx).is_changes_flat),
             size: Size::default(),
             resize: None,
@@ -158,9 +160,23 @@ impl CommitPanel {
 
     fn rebuild(&mut self, cx: &mut Context<Self>) {
         self.was_flat = layout(cx).is_changes_flat;
+        self.was_simple = is_simple(cx);
         let model: &RepoModel = self.model.read(cx);
         let changes: &[FileChange] = &model.status.changes;
         self.selected.retain(|path| model.change_of(path).is_some());
+
+        let tree_of = |files: &[usize]| -> Vec<TreeRow> {
+            match self.was_flat {
+                true => flat_rows(files),
+                false => tree_rows(changes, files, &|path| !self.collapsed.contains(path)),
+            }
+        };
+        if self.was_simple {
+            let every: Vec<usize> = (0..changes.len()).collect();
+            self.rows = tree_of(&every).into_iter().map(|row| Row::Tree { row }).collect();
+            cx.notify();
+            return;
+        }
 
         let mut files: Vec<Vec<usize>> = vec![Vec::new(); model.changelists.lists.len()];
         let mut unversioned: Vec<usize> = Vec::new();
@@ -172,12 +188,7 @@ impl CommitPanel {
         }
         let mut rows: Vec<Row> = Vec::new();
         let mut push = |list: Option<usize>, key: String, files: Vec<usize>| {
-            let is_open: bool = !self.collapsed.contains(&key);
-            let tree: Vec<TreeRow> = match (is_open, self.was_flat) {
-                (false, _) => Vec::new(),
-                (true, true) => flat_rows(&files),
-                (true, false) => tree_rows(changes, &files, &|path| !self.collapsed.contains(path)),
-            };
+            let tree: Vec<TreeRow> = if self.collapsed.contains(&key) { Vec::new() } else { tree_of(&files) };
             rows.push(Row::Section { list, files });
             rows.extend(tree.into_iter().map(|row| Row::Tree { row }));
         };
@@ -368,20 +379,18 @@ impl CommitPanel {
         cx.notify();
     }
 
-    /// Files of a directory, in the changelist that its row is in.
+    /// Files of a directory, in the changelist that its row is in when they are shown.
     fn files_under<'a>(&self, row: usize, directory: &str, model: &'a RepoModel) -> Vec<&'a FileChange> {
-        self.rows[..row]
-            .iter()
-            .rev()
-            .find_map(|row| match row {
-                Row::Section { files, .. } => Some(files),
-                Row::Tree { .. } => None,
-            })
-            .into_iter()
-            .flatten()
-            .filter_map(|&file| model.status.changes.get(file))
-            .filter(|change| change.path.starts_with(directory))
-            .collect()
+        let changes: &[FileChange] = &model.status.changes;
+        let section: Option<&Vec<usize>> = self.rows[..row].iter().rev().find_map(|row| match row {
+            Row::Section { files, .. } => Some(files),
+            Row::Tree { .. } => None,
+        });
+        let is_inside = |change: &&FileChange| change.path.starts_with(directory);
+        match section {
+            Some(files) => files.iter().filter_map(|&file| changes.get(file)).filter(is_inside).collect(),
+            None => changes.iter().filter(is_inside).collect(),
+        }
     }
 
     fn click_directory(&mut self, index: usize, path: &str, event: &ClickEvent, cx: &mut Context<Self>) {
@@ -512,11 +521,7 @@ impl CommitPanel {
         let model: &RepoModel = self.model.read(cx);
         let changelist: Option<&Changelist> = list.and_then(|list| model.changelists.lists.get(list));
         let key: String = section_key(changelist);
-        let name: String = changelist.map_or_else(|| tr("Unversioned files").to_owned(), |list| match list.name.as_str() {
-            // the one that JetBrains creates, which nobody named
-            "Changes" => tr("Changes").to_owned(),
-            name => name.to_owned(),
-        });
+        let name: String = changelist.map_or_else(|| tr("Unversioned files").to_owned(), |list| list.name.clone());
         let label: String = name.clone();
         let is_active: bool = changelist.is_some_and(|list| list.is_active);
         let is_open: bool = !self.collapsed.contains(&key);
@@ -608,7 +613,8 @@ impl CommitPanel {
             .items_center()
             .h(TREE_ROW_HEIGHT)
             .w_full()
-            .pl(px(22. + 16. * row.depth as f32))
+            // under the title of its changelist, when there is one
+            .pl(px(if self.was_simple { 6. } else { 22. } + 16. * row.depth as f32))
             .pr(px(8.))
             .gap(px(6.))
             .rounded(px(5.))
@@ -667,7 +673,7 @@ impl CommitPanel {
                         this.include(paths, !is_all, cx);
                     })))
                     .child(change_icon(change))
-                    .child(file_label(change))
+                    .child(file_label(change, cx))
                     .child(secondary_label(change, self.was_flat))
                     .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
                         this.context = Some(MenuTarget::Files);
@@ -685,6 +691,22 @@ impl CommitPanel {
                     .into_any_element()
             }
         }
+    }
+
+    /// Box of every file, for the interface that shows no changelist to check at once.
+    fn render_pick_all(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let model: &RepoModel = self.model.read(cx);
+        // a repository inside of this one is only committed on purpose
+        let changes: Vec<&FileChange> =
+            model.status.changes.iter().filter(|change| change.is_committable() && !change.is_repository()).collect();
+        if changes.is_empty() { return None; }
+        let (is_any, is_all): (bool, bool) = included_among(model, &changes);
+        let paths: Vec<String> = changes.iter().map(|change| change.path.clone()).collect();
+        let name: &str = if is_all { tr("Leave every file out of the commit") } else { tr("Put every file in the commit") };
+        let every: Stateful<Div> = labelled_checkbox("pick-all", is_any, is_all, tr("All files"))
+            .tooltip(move |window, cx| Tooltip::new(name).build(window, cx))
+            .on_click(cx.listener(move |this, _, _, cx| this.include(paths.clone(), !is_all, cx)));
+        Some(div().flex().items_center().child(separator()).child(every))
     }
 
     /// What the changelists are shared with, and the color telling how it goes.
@@ -715,7 +737,7 @@ impl CommitPanel {
             .child(icon_button("rollback", "undo-2", if has_tracked { tr("Rollback") } else { tr(NOTHING_TO_ROLL_BACK) }, has_tracked).on_click(cx.listener(
                 |this, _, window, cx| this.rollback(this.selected_changes(cx), window, cx),
             )));
-        if is_simple(cx) { return bar; }
+        if is_simple(cx) { return bar.children(self.render_pick_all(cx)); }
         let stash_name: &str = stash_refusal.unwrap_or(tr("Stash all changes"));
         let stash: Stateful<Div> = match self.stashing.is_on() {
             true => drawn_button("stash", self.stashing.draw(&STASH, px(15.), rgb(TEXT)), stash_name, false),
@@ -865,12 +887,24 @@ fn section_key(list: Option<&Changelist>) -> String {
     list.map_or_else(|| "//unversioned".to_owned(), |list| format!("//{}", list.id))
 }
 
+/// Entries about all of the changes at once.
+pub fn everything_entries(menu: PopupMenu, model: &Entity<RepoModel>, cx: &App) -> PopupMenu {
+    let changes: &[FileChange] = &model.read(cx).status.changes;
+    let has_tracked: bool = tracked(changes).next().is_some();
+    let has_new: bool = new_files(changes).next().is_some();
+    let entry = |label: &'static str, refusal: Option<&'static str>, ask: fn(&Entity<RepoModel>, &mut Window, &mut App)| {
+        let model: Entity<RepoModel> = model.clone();
+        PopupMenuItem::new(label).on_choose(move |_, window, cx| ask(&model, window, cx)).unless(refusal)
+    };
+    menu.item(entry(tr("Rollback"), (!has_tracked).then_some(NOTHING_TO_ROLL_BACK), ask_roll_back_all))
+        .item(entry(tr("Delete new files"), (!has_new).then_some(NO_NEW_FILE), ask_delete_new))
+}
+
 /// Asks before every local modification is lost.
-pub fn ask_roll_back_all(model: &Entity<RepoModel>, window: &mut Window, cx: &mut App) {
+fn ask_roll_back_all(model: &Entity<RepoModel>, window: &mut Window, cx: &mut App) {
     let prompt: Prompt = Prompt::new(tr("Roll back every change?"), tr("Rollback"))
         .message(
-            tr("All files go back to the last commit. Your versions go to the recycle bin, and new files are kept as \
-             unversioned."),
+            tr("All files go back to the last commit. Your versions go to the recycle bin, and new files stay."),
         )
         .danger();
     let model: Entity<RepoModel> = model.clone();
@@ -883,7 +917,7 @@ pub fn ask_roll_back_all(model: &Entity<RepoModel>, window: &mut Window, cx: &mu
 }
 
 /// Asks which new files to delete, starting with all of them.
-pub fn ask_delete_new(model: &Entity<RepoModel>, window: &mut Window, cx: &mut App) {
+fn ask_delete_new(model: &Entity<RepoModel>, window: &mut Window, cx: &mut App) {
     let entries: Vec<Entry> = new_files(&model.read(cx).status.changes).map(Entry::from).collect();
     if entries.is_empty() { return; }
     let paths: Vec<String> = entries.iter().map(|entry| entry.path.clone()).collect();
@@ -1105,7 +1139,7 @@ fn changes_actions(
 }
 
 fn background_menu(menu: PopupMenu, panel: &Entity<CommitPanel>, cx: &App) -> PopupMenu {
-    if is_simple(cx) { return menu; }
+    if is_simple(cx) { return everything_entries(menu, &panel.read(cx).model, cx); }
     let panel: Entity<CommitPanel> = panel.clone();
     menu.item(PopupMenuItem::new(tr("New changelist")).on_choose(move |_, window, cx| {
         panel.update(cx, |panel, cx| panel.new_changelist(Vec::new(), window, cx));
@@ -1131,7 +1165,6 @@ fn section_menu(
         );
         return changes_actions(menu, panel, changes, None, window, cx);
     };
-    if is_simple(cx) { return changes_actions(menu, panel, changes, Some(&changelist.id), window, cx); }
     let is_only: bool = lists.len() == 1;
     let edit = |label: &'static str, edit: Edit| {
         let model: Entity<RepoModel> = model.clone();

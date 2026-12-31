@@ -19,7 +19,7 @@ use mx_git_viewer::git::identity::Identity;
 use mx_git_viewer::language::{Language, english, later, tr};
 use mx_git_viewer::text;
 use mx_git_viewer::logs;
-use mx_git_viewer::settings::{ActionsPlace, Animations, Appearance, ConflictView, Interface, Layout, LogsLife, RepositorySwitcher, Theme, TitleBarPress};
+use mx_git_viewer::settings::{ActionsPlace, Animations, Appearance, ConflictView, CopyNames, Interface, Layout, LogsLife, RepositorySwitcher, Theme, TitleBarPress};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -68,7 +68,7 @@ impl Page {
     /// What the search finds the page by, in lowercase.
     fn keywords(self) -> &'static str {
         match self {
-            Self::Appearance => later("appearance design interface simple simplified complete mode layout repositories repository tabs menu dropdown git actions center right panels size shared same own conflicts merge three panes markers animations motion on off title bar click dialog close move window language english french"),
+            Self::Appearance => later("appearance design interface simple simplified complete mode layout repositories repository tabs menu dropdown git actions center right panels size shared same own conflicts merge three panes markers animations motion on off title bar click dialog close move window name copy duplicate paste file number language english french"),
             Self::Themes => later("themes colors light dark appearance minerals"),
             Self::Git => later("git version update release installer download name e-mail email author identity commits signed user"),
             Self::Application => later("mxgitviewer application version update release installer download new"),
@@ -322,7 +322,7 @@ impl SettingsDialog {
 fn render_appearance(scroll: &ScrollHandle, cx: &App) -> AnyElement {
     let (switcher, place): (RepositorySwitcher, ActionsPlace) =
         (appearance(cx).repository_switcher, appearance(cx).actions_place);
-    let Appearance { has_own_layouts, interface, conflicts, animations, title_bar, .. } = appearance(cx);
+    let Appearance { has_own_layouts, interface, conflicts, animations, title_bar, copy_names, .. } = appearance(cx);
     // people who are not developers can do without the markers, unless they are already there
     let has_conflicts: bool = interface != Interface::Simple || conflicts == ConflictView::Markers;
     let block = |width: f32, color: Color| div().flex_none().h(px(8.)).w(px(width)).rounded(px(3.)).bg(rgb(color));
@@ -415,6 +415,7 @@ fn render_appearance(scroll: &ScrollHandle, cx: &App) -> AnyElement {
             .child(div().flex().gap(px(8.)).children([miniature(0.35, 0.), miniature(0.2, 0.45)]))
             .into_any_element(),
         ]))
+        .child(section(tr("Names of copies"), vec![copy_names_menu(copy_names).into_any_element()]))
         .child(section(tr("Animations"), vec![
             choice(tr("On"), animations == Animations::On, |cx| {
                 update_appearance(cx, |appearance| appearance.animations = Animations::On);
@@ -610,6 +611,25 @@ pub fn language_menu() -> impl IntoElement {
     })
 }
 
+/// Every way to name copies, each one with the names that it gives.
+fn copy_names_menu(current: CopyNames) -> impl IntoElement {
+    let example = |names: CopyNames| [1, 2].map(|rank| format!("photo{}.png", names.suffix(rank))).join(", ");
+    let label: Div = div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .w(px(300.))
+        .text_size(FONT_SIZE)
+        .child(example(current))
+        .child(icon("chevron-down", px(12.), rgb(TEXT_DIM)));
+    menu_button("copy-names", label).border_1().border_color(rgb(CONTROL_BORDER)).px(px(10.)).dropdown_menu(move |menu, _, _| {
+        CopyNames::ALL.into_iter().fold(menu.min_w(px(320.)), |menu, names| {
+            let entry: PopupMenuItem = PopupMenuItem::new(example(names)).checked(names == current);
+            menu.item(entry.on_choose(move |_, _, cx| update_appearance(cx, |appearance| appearance.copy_names = names)))
+        })
+    })
+}
+
 /// Option of a setting, shown as a card with its preview.
 pub fn choice(label: &'static str, is_on: bool, pick: impl Fn(&mut App) + 'static) -> Stateful<Div> {
     div()
@@ -680,6 +700,7 @@ mod tests {
         assert!(Page::Appearance.matches("repositories drop"));
         assert!(Page::Appearance.matches("conflict marker"));
         assert!(Page::Appearance.matches("animation"));
+        assert!(Page::Appearance.matches("name copy"));
         assert!(Page::Themes.matches("jade"));
         assert!(Page::Themes.matches("dark theme"));
         assert!(!Page::Appearance.matches("jade"));

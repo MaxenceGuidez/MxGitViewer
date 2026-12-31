@@ -1,3 +1,4 @@
+use super::layout::is_simple;
 use super::motion;
 use std::rc::Rc;
 use std::sync::{Arc, PoisonError, RwLock, RwLockReadGuard};
@@ -283,8 +284,10 @@ pub const CONTROL_HEIGHT: Pixels = px(28.);
 pub const CONTROL_RADIUS: Pixels = px(6.);
 pub const ISLAND_RADIUS: Pixels = px(9.);
 
-pub fn change_color(kind: ChangeKind) -> Rgba {
+pub fn change_color(kind: ChangeKind, cx: &App) -> Rgba {
     rgb(match kind {
+        // the simple interface does not tell the files that Git follows from the others
+        ChangeKind::Untracked if is_simple(cx) => GREEN,
         ChangeKind::Modified | ChangeKind::Renamed => MODIFIED,
         ChangeKind::Added => GREEN,
         ChangeKind::Deleted => TEXT_FAINT,

@@ -498,6 +498,7 @@ const SHORTCUTS: &[Section] = &[
             topic(Sample::Keys(&["F2"]), "Rename", "In the files"),
             topic(Sample::Keys(&["Delete"]), "Delete", "In the files. They go to the recycle bin"),
             topic(Sample::Keys(&["Ctrl+C", "Ctrl+X", "Ctrl+V"]), "Copy, cut or paste", "In the files, also from and to the Explorer"),
+            topic(Sample::Keys(&["Ctrl+D"]), "Duplicate", "In the files. The copy goes beside the original"),
             topic(Sample::Keys(&["Enter"]), "Open the change", "In the history of a file"),
         ],
     },
@@ -705,7 +706,7 @@ fn swatch(color: gpui::Rgba) -> AnyElement {
     div().w(px(66.)).h(px(20.)).rounded(px(4.)).bg(color).into_any_element()
 }
 
-fn render_sample(sample: Sample, index: usize) -> AnyElement {
+fn render_sample(sample: Sample, index: usize, cx: &App) -> AnyElement {
     let name = |color: gpui::Rgba| div().text_color(color).child("file.txt");
     let node = |is_ring: bool| {
         let paint = move |bounds: gpui::Bounds<Pixels>, (), window: &mut Window, _: &mut App| {
@@ -727,7 +728,7 @@ fn render_sample(sample: Sample, index: usize) -> AnyElement {
             .into_any_element(),
         Sample::Commit => node(false),
         Sample::CurrentCommit => node(true),
-        Sample::Change(kind) => name(change_color(kind)).into_any_element(),
+        Sample::Change(kind) => name(change_color(kind, cx)).into_any_element(),
         Sample::Text(color) => name(rgb(color)).into_any_element(),
         // over the background of the panels
         Sample::Background(color) => swatch(rgb(color)),
@@ -766,7 +767,7 @@ fn render_sample(sample: Sample, index: usize) -> AnyElement {
     }
 }
 
-fn render_page(page: Page, query: &str, scroll: &ScrollHandle) -> AnyElement {
+fn render_page(page: Page, query: &str, scroll: &ScrollHandle, cx: &App) -> AnyElement {
     let sections = page.sections().iter().filter_map(|section| {
         let topics: Vec<&Topic> = section.matching(query);
         if topics.is_empty() { return None; }
@@ -776,7 +777,7 @@ fn render_page(page: Page, query: &str, scroll: &ScrollHandle) -> AnyElement {
                 .items_center()
                 .min_h(px(26.))
                 .gap(px(12.))
-                .child(div().flex().flex_none().items_center().w(page.sample_width()).child(render_sample(topic.sample, index)))
+                .child(div().flex().flex_none().items_center().w(page.sample_width()).child(render_sample(topic.sample, index, cx)))
                 .child(div().flex_none().w(px(160.)).child(tr(topic.name)))
                 .child(div().flex_1().min_w_0().text_color(rgb(TEXT_DIM)).child(tr(topic.text)))
         });
@@ -826,7 +827,7 @@ impl Render for HelpDialog {
                 None => empty_state(tr("There is no folder for the logs")).into_any_element(),
             },
             Page::Licenses => self.licenses.clone().map_or_else(|| div().into_any_element(), IntoElement::into_any_element),
-            page => render_page(page, query, &self.page_scroll),
+            page => render_page(page, query, &self.page_scroll, cx),
         };
         let entries: Vec<AnyElement> = found
             .into_iter()

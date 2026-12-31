@@ -640,6 +640,22 @@ pub fn checkbox(id: impl Into<ElementId>, is_checked: bool, is_partial: bool) ->
         .when(is_checked, |check| check.child(icon(if is_partial { "minus" } else { "check" }, px(11.), rgb(ON_ACCENT))))
 }
 
+/// Checkbox of a toolbar, with its name.
+pub fn labelled_checkbox(id: &'static str, is_any: bool, is_all: bool, label: impl IntoElement) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex()
+        .flex_none()
+        .items_center()
+        .h(CONTROL_HEIGHT)
+        .px(px(8.))
+        .gap(px(8.))
+        .rounded(CONTROL_RADIUS)
+        .hover(|style| style.bg(rgb(CONTROL_HOVER)))
+        .child(checkbox((id, 0_usize), is_any, !is_all))
+        .child(label)
+}
+
 /// Title row of a panel.
 pub fn panel_header(title: &'static str) -> Div {
     div()
@@ -695,10 +711,10 @@ pub fn change_icon(change: &FileChange) -> AnyElement {
     path_icon(&change.path)
 }
 
-pub fn file_label(change: &FileChange) -> Div {
+pub fn file_label(change: &FileChange, cx: &App) -> Div {
     div()
         .flex_none()
-        .text_color(change_color(change.kind))
+        .text_color(change_color(change.kind, cx))
         .when(change.kind == ChangeKind::Deleted, |label| label.line_through())
         .child(change.file_name().to_owned())
 }

@@ -244,7 +244,7 @@ impl DetailsPanel {
                             .when(!is_selected, |row| row.hover(|style| style.bg(rgb(HOVER))))
                             .child(div().flex_none().w(px(if self.was_flat { 0. } else { 14. })))
                             .child(change_icon(change))
-                            .child(file_label(change))
+                            .child(file_label(change, cx))
                             .child(secondary_label(change, self.was_flat))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.selected = Some(file);

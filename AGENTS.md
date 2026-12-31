@@ -241,6 +241,7 @@ What they all follow:
 - Words of Git are never translated: commit, push, pull, fetch, merge, rebase, stash, tag, remote, checkout, cherry-pick,
   revert, reset, rollback, changelist, blame, diff, hash, repository… Branch, file, conflict and history are. The user
   insists on it
+- The name of a changelist is never translated, "Changes" included: it is a name, even when nobody chose it
 - `tests/languages.rs` fails on a text without its translation, and on a translation that nothing uses
 - What keeps a text while the language changes follows `LanguageChanged`, as `widgets::hinted` does for the fields
 
@@ -321,7 +322,9 @@ What they all follow:
   `git add` and `git commit --only` would take it back
 - Several rows can be selected in the files and in the changes, with their background drawn by `widgets::selected_row`.
   Only rows on screen are, so that nothing is deleted or moved unseen. A selected folder takes along what is in it
-- Deleting goes to the recycle bin; renaming a tracked file goes through `git mv`
+- Deleting goes to the recycle bin; renaming a tracked file goes through `git mv`. Git also forgets a deleted file that was
+  added and never committed, or it stays in the index without showing anywhere: `forget_added`
+- A copy is never named by hand: `CopyNames` of `settings.rs` has every way that the user can choose
 - The gutter follows JetBrains: numbers, folding arrows, marks of changes, separator, text
 - `outline.rs` finds the blocks from the brackets, comments, tags, titles or indentation of a text, without parsing its
   language. Texts over 128 KB are read in the background
@@ -378,6 +381,8 @@ What they all follow:
 - Lines picked for a commit stay in the memory of the IDE: only blocks assigned to different changelists are saved, in
   the component `LineStatusTrackerManager`, which this application does not read
 - When the plugin answers, the store reads and edits the lists of the IDE through it, and the two rules above do not apply
+- The simple interface shows every change in a single list, without any changelist nor "Unversioned files". New files are
+  green there. What is checked is the same in every interface, and new files are not until the user checks them
 - The order of the lists on screen is only ours: `.git/mx-git-viewer/changelist-order.json`
 - Repositories without `.idea` use `.git/mx-git-viewer/changelists.xml`
 

@@ -374,7 +374,7 @@ impl PickerView {
                 let entry: &Entry = &self.entries[file];
                 let is_selected: bool = self.selected.contains(&file);
                 let (directory, name): (&str, &str) = split_path(&entry.path);
-                let color: Rgba = entry.kind.map_or(rgb(TEXT), change_color);
+                let color: Rgba = entry.kind.map_or(rgb(TEXT), |kind| change_color(kind, cx));
                 let is_flat: bool = layout(cx).is_picker_flat;
                 base.when(!is_flat, |row| row.child(div().flex_none().w(px(14.))))
                     .child(checkbox(("file", index), is_selected, false))

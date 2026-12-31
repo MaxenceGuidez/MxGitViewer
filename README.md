@@ -96,6 +96,7 @@ GitHub to look for new versions.
 | `Ctrl+R` | Replace in the open file |
 | `F2`, `Delete` | In the files, rename or delete |
 | `Ctrl+C`, `Ctrl+X`, `Ctrl+V` | In the files, copy, cut or paste them |
+| `Ctrl+D` | In the files, duplicate them |
 | `Ctrl+S` | Save the open file now |
 | `Enter` or double click | In the history of a file, open what the commit changed in it |
 | `F5` | Refresh |

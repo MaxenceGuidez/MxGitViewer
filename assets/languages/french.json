@@ -103,7 +103,6 @@
   "Continue": "Continuer",
   "Abort": "Abandonner",
   "Roll back every change?": "Faire un rollback de tout ?",
-  "All files go back to the last commit. Your versions go to the recycle bin, and new files are kept as unversioned.": "Tous les fichiers reviennent au dernier commit. Vos versions vont à la corbeille, et les nouveaux fichiers restent, non versionnés.",
   "The selected files go to the recycle bin. They are in no commit: Git cannot bring them back.": "Les fichiers sélectionnés vont à la corbeille. Ils ne sont dans aucun commit : Git ne pourra pas les ramener.",
   "Delete new files": "Supprimer les nouveaux fichiers",
   "Delete {value}?": "Supprimer {value} ?",
@@ -533,7 +532,7 @@
   "Appearance": "Apparence",
   "Updates": "Mises à jour",
   "Reset": "Réinitialiser",
-  "appearance design interface simple simplified complete mode layout repositories repository tabs menu dropdown git actions center right panels size shared same own conflicts merge three panes markers animations motion on off title bar click dialog close move window language english french": "apparence barre de titre clic fermer déplacer fenêtre design interface simple simplifiée complète expert mode disposition dépôts dépôt onglets menu liste git actions centre droite panneaux taille partagée propre conflits merge trois volets marqueurs animations mouvement langue anglais français repositories repository",
+  "appearance design interface simple simplified complete mode layout repositories repository tabs menu dropdown git actions center right panels size shared same own conflicts merge three panes markers animations motion on off title bar click dialog close move window name copy duplicate paste file number language english french": "nom copie dupliquer coller fichier numéro apparence barre de titre clic fermer déplacer fenêtre design interface simple simplifiée complète expert mode disposition dépôts dépôt onglets menu liste git actions centre droite panneaux taille partagée propre conflits merge trois volets marqueurs animations mouvement langue anglais français repositories repository",
   "git version update release installer download name e-mail email author identity commits signed user": "git version mise à jour installer installation télécharger nom e-mail email auteur identité commits utilisateur",
   "mxgitviewer application version update release installer download new": "mxgitviewer application version mise à jour installer télécharger nouveautés nouvelle",
   "logs log files keep days week month year errors crashes debug folder size": "logs journaux fichiers garder jours semaine mois année erreurs plantages dossier taille",
@@ -1085,5 +1084,13 @@
   "Folder that is a repository, or a submodule of this one": "Dossier qui est un repository, ou un submodule de celui-ci",
   "Faint tint": "Teinte légère",
   "Bright tint": "Teinte vive",
-  "Other tint": "Autre teinte"
+  "Other tint": "Autre teinte",
+  "Put every file in the commit": "Mettre tous les fichiers dans le commit",
+  "Leave every file out of the commit": "Ne mettre aucun fichier dans le commit",
+  "All files": "Tous les fichiers",
+  "All files go back to the last commit. Your versions go to the recycle bin, and new files stay.": "Tous les fichiers reviennent au dernier commit. Vos versions vont à la corbeille, et les nouveaux fichiers restent.",
+  "Duplicate": "Dupliquer",
+  "Duplicating files…": "Duplication des fichiers…",
+  "In the files. The copy goes beside the original": "Dans les fichiers. La copie se place à côté de l'original",
+  "Names of copies": "Nom des copies"
 }

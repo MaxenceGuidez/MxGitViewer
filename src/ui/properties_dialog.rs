@@ -157,7 +157,7 @@ impl PropertiesDialog {
         if tracking.is_ignored { return (tr("Ignored").into(), rgb(IGNORED)); }
         if self.path.is_empty() || self.path.ends_with('/') {
             let changes = model.status.changes.iter().filter(|change| change.path.starts_with(&self.path));
-            let color: gpui::Rgba = change_color(ChangeKind::Modified);
+            let color: gpui::Rgba = change_color(ChangeKind::Modified, cx);
             return match changes.count() {
                 0 => (tr("Unchanged").into(), rgb(TEXT)),
                 count => (many(count, "1 file changed", "{count} files changed"), color),
@@ -173,7 +173,7 @@ impl PropertiesDialog {
             Some(ChangeKind::Conflicted) => tr("In conflict"),
             Some(ChangeKind::Renamed) => tr("Renamed"),
         };
-        (label.into(), change.map_or(rgb(TEXT), |change| change_color(change.kind)))
+        (label.into(), change.map_or(rgb(TEXT), |change| change_color(change.kind, cx)))
     }
 
     fn render_git(&self, tracking: &Tracking, cx: &mut Context<Self>) -> Vec<Div> {

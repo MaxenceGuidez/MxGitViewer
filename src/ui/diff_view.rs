@@ -6,7 +6,7 @@ use super::inclusion::Inclusion;
 use super::layout::is_simple;
 use super::model::RepoModel;
 use super::theme::*;
-use super::widgets::{checkbox, empty_state, icon_button, separator, toolbar};
+use super::widgets::{empty_state, icon_button, labelled_checkbox, separator, toolbar};
 use crate::memory;
 use anyhow::{Result, bail};
 use gpui::{
@@ -887,22 +887,10 @@ impl DiffView {
                     _ => text!("{included} of {count} lines in the commit", included, count),
                 };
                 bar.child(separator()).child(
-                    div()
-                        .id("pick-file")
-                        .flex()
-                        .flex_none()
-                        .items_center()
-                        .h(CONTROL_HEIGHT)
-                        .px(px(8.))
-                        .gap(px(8.))
-                        .rounded(CONTROL_RADIUS)
-                        .hover(|style| style.bg(rgb(CONTROL_HOVER)))
-                        .child(checkbox("pick-file-box", included > 0, !is_all))
-                        .child(label)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            let rows: usize = this.shown.borrow().diff.rows.len();
-                            this.include_rows(0..rows, !is_all, cx);
-                        })),
+                    labelled_checkbox("pick-file", included > 0, is_all, label).on_click(cx.listener(move |this, _, _, cx| {
+                        let rows: usize = this.shown.borrow().diff.rows.len();
+                        this.include_rows(0..rows, !is_all, cx);
+                    })),
                 )
             })
             .child(div().flex_1())

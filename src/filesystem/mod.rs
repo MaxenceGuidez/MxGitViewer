@@ -5,10 +5,13 @@ pub mod shell;
 pub mod text;
 
 use crate::git::command;
+use crate::settings::CopyNames;
 use anyhow::{Context as _, Result, bail, ensure};
 use std::path::{Component, Path, PathBuf};
 
 const RESERVED_NAMES: [&str; 4] = ["con", "prn", "aux", "nul"];
+/// Copies of a same file that are recognized by their number.
+const MAX_COPIES: u32 = 999;
 
 /// Fails with the reason why a file cannot have this name.
 pub fn check_name(name: &str) -> Result<()> {
@@ -104,7 +107,7 @@ pub fn path_in(workdir: &Path, path: &Path) -> String {
 }
 
 /// Copies files and folders into a directory, or moves them. Nothing there is ever replaced.
-pub fn paste(workdir: &Path, sources: &[PathBuf], directory: &str, is_move: bool) -> Result<Vec<Pasted>> {
+pub fn paste(workdir: &Path, sources: &[PathBuf], directory: &str, is_move: bool, names: CopyNames) -> Result<Vec<Pasted>> {
     let target: PathBuf = workdir.join(directory);
     ensure!(target.is_dir(), "This folder is not there anymore");
     let mut pasted: Vec<Pasted> = Vec::new();
@@ -113,7 +116,7 @@ pub fn paste(workdir: &Path, sources: &[PathBuf], directory: &str, is_move: bool
         let is_directory: bool = source.metadata().with_context(|| format!("{name} is not there anymore"))?.is_dir();
         ensure!(!(is_directory && is_inside(&target, source)), "{name} cannot go into itself");
         if is_move && source.parent().is_some_and(|parent| is_same(parent, &target)) { continue; }
-        let name: String = free_name(&target, &name, is_directory);
+        let name: String = free_name(&target, &name, is_directory, names);
         let slash: &str = if is_directory { "/" } else { "" };
         let path: String = format!("{directory}{name}");
         let from: Option<String> = relative_to(workdir, source).filter(|_| is_move);
@@ -125,6 +128,17 @@ pub fn paste(workdir: &Path, sources: &[PathBuf], directory: &str, is_move: bool
         pasted.push(Pasted { path: format!("{path}{slash}"), from: from.map(|from| format!("{from}{slash}")) });
     }
     Ok(pasted)
+}
+
+/// Copies files and folders beside themselves, under a name that nothing has yet.
+pub fn duplicate(workdir: &Path, paths: &[String], names: CopyNames) -> Result<Vec<Pasted>> {
+    let mut made: Vec<Pasted> = Vec::with_capacity(paths.len());
+    for path in paths {
+        let path: &str = path.trim_end_matches('/');
+        let directory: &str = path.rfind('/').map_or("", |end| &path[..=end]);
+        made.extend(paste(workdir, &[workdir.join(path)], directory, false, names)?);
+    }
+    Ok(made)
 }
 
 fn normalized(path: &Path) -> String {
@@ -145,18 +159,22 @@ fn relative_to(workdir: &Path, path: &Path) -> Option<String> {
     (!parts.is_empty()).then(|| parts.join("/"))
 }
 
-/// Name that nothing has yet in a folder, made the way the Explorer does.
-fn free_name(folder: &Path, name: &str, is_directory: bool) -> String {
+/// Name that nothing has yet in a folder. The copy of a copy goes on with its numbers.
+fn free_name(folder: &Path, name: &str, is_directory: bool, names: CopyNames) -> String {
     let is_free = |name: &str| !folder.join(name).exists();
     if is_free(name) { return name.to_owned(); }
     // a leading dot starts the name
     let dot: Option<usize> = name.rfind('.').filter(|&dot| dot > 0 && !is_directory);
     let (stem, extension): (&str, &str) = dot.map_or((name, ""), |dot| name.split_at(dot));
+    // "report_7" only is a copy when "report" is there too, and a number can look like an extension
+    let (stem, extension): (&str, &str) = (1..=MAX_COPIES)
+        .map(|rank| names.suffix(rank))
+        .flat_map(|suffix| [(stem, extension), (name, "")].map(|(stem, extension)| Some((stem.strip_suffix(&suffix)?, extension))))
+        .flatten()
+        .find(|(original, extension)| !original.is_empty() && !is_free(&format!("{original}{extension}")))
+        .unwrap_or((stem, extension));
     (1..)
-        .map(|rank: u32| match rank {
-            1 => format!("{stem} - Copy{extension}"),
-            _ => format!("{stem} - Copy ({rank}){extension}"),
-        })
+        .map(|rank: u32| format!("{stem}{}{extension}", names.suffix(rank)))
         .find(|name| is_free(name))
         .unwrap_or_default()
 }
@@ -280,19 +298,60 @@ mod tests {
     }
 
     #[test]
+    fn duplicates_stay_beside_what_they_copy() -> Result<()> {
+        let folder: tempfile::TempDir = tempfile::tempdir()?;
+        let workdir: &Path = folder.path();
+        create_file(workdir, "", ".env")?;
+        create_file(workdir, "a/b/", "one.rs")?;
+        std::fs::write(workdir.join("a/b/one.rs"), "fn one() {}")?;
+        let paths: [String; 3] = [".env".into(), "a/b/one.rs".into(), "a/b/".into()];
+        let names: CopyNames = CopyNames::default();
+        let made: Vec<String> = duplicate(workdir, &paths, names)?.into_iter().map(|made| made.path).collect();
+        assert_eq!(made, [".env (1)", "a/b/one (1).rs", "a/b (1)/"]);
+        assert_eq!(std::fs::read_to_string(workdir.join("a/b (1)/one.rs"))?, "fn one() {}");
+        assert_eq!(duplicate(workdir, &paths[1..2], names)?[0].path, "a/b/one (2).rs");
+        assert!(duplicate(workdir, &["gone.rs".into()], names).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn copies_of_copies_go_on_with_their_numbers() -> Result<()> {
+        for names in CopyNames::ALL {
+            let folder: tempfile::TempDir = tempfile::tempdir()?;
+            let workdir: &Path = folder.path();
+            let named = |rank: u32| format!("one{}.rs", names.suffix(rank));
+            create_file(workdir, "", "one.rs")?;
+            for rank in 1..=12 {
+                let source: String = if rank == 1 { "one.rs".into() } else { named(rank - 1) };
+                assert_eq!(duplicate(workdir, &[source], names)?[0].path, named(rank), "{names:?}");
+            }
+        }
+        let folder: tempfile::TempDir = tempfile::tempdir()?;
+        create_file(folder.path(), "", "LICENSE")?;
+        create_file(folder.path(), "", "LICENSE.1")?;
+        assert_eq!(duplicate(folder.path(), &["LICENSE.1".into()], CopyNames::Dot)?[0].path, "LICENSE.2");
+        create_file(folder.path(), "", "log_20.txt")?;
+        // it is not the copy of anything
+        let made: Vec<Pasted> = duplicate(folder.path(), &["log_20.txt".into()], CopyNames::Underscore)?;
+        assert_eq!(made[0].path, "log_20_1.txt");
+        Ok(())
+    }
+
+    #[test]
     fn pasting_finds_a_free_name() -> Result<()> {
         let folder: tempfile::TempDir = tempfile::tempdir()?;
+        let names: CopyNames = CopyNames::Word;
         let workdir: &Path = folder.path();
         create_file(workdir, "a/", "one.tar.gz")?;
         create_folder(workdir, "a/", "in.side")?;
         let sources: [PathBuf; 2] = [workdir.join("a").join("one.tar.gz"), workdir.join("a").join("in.side")];
         let paths = |pasted: Vec<Pasted>| pasted.into_iter().map(|pasted| pasted.path).collect::<Vec<String>>();
-        assert_eq!(paths(paste(workdir, &sources, "a/", false)?), ["a/one.tar - Copy.gz", "a/in.side - Copy/"]);
-        assert_eq!(paths(paste(workdir, &sources[..1], "a/", false)?), ["a/one.tar - Copy (2).gz"]);
-        assert_eq!(paste(workdir, &sources[..1], "a/", true)?, []);
-        let moved: Vec<Pasted> = paste(workdir, &sources[..1], "", true)?;
+        assert_eq!(paths(paste(workdir, &sources, "a/", false, names)?), ["a/one.tar - Copy.gz", "a/in.side - Copy/"]);
+        assert_eq!(paths(paste(workdir, &sources[..1], "a/", false, names)?), ["a/one.tar - Copy (2).gz"]);
+        assert_eq!(paste(workdir, &sources[..1], "a/", true, names)?, []);
+        let moved: Vec<Pasted> = paste(workdir, &sources[..1], "", true, names)?;
         assert_eq!(moved, [Pasted { path: "one.tar.gz".into(), from: Some("a/one.tar.gz".into()) }]);
-        assert!(paste(workdir, &[workdir.join("a")], "a/in.side/", false).is_err());
+        assert!(paste(workdir, &[workdir.join("a")], "a/in.side/", false, names).is_err());
         Ok(())
     }
 }
