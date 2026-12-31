@@ -53,6 +53,9 @@ Speed is the main feature: judge every change by its cost at startup, on refresh
   - `writer.rs`: files, their size and their end; `mask.rs`: hides passwords; `crash.rs`: panics and faults of Windows
   - `read.rs`: lines of a day, for the page of the help
 - `src/instance.rs`: gives the folder of an application that starts to the one already open, through a named pipe
+- `README.md` only shows what the application is. How it behaves goes in `docs/GUIDE.md`, how it is built and published in
+  `docs/DEVELOPMENT.md`. None of them gives a value that changes, as a number of themes or a version: point to where it is
+  written. The captures are in `docs/images`, 1920×1080, in Graphite and in Quartz, with a made up repository
 - `installer/`: `setup.iss` for Inno Setup, and `build.ps1`, which builds it
 - `.github/workflows/release.yml`: tests, builds and publishes the version of every tag that is pushed. Started by hand,
   it does not publish: `gh workflow run release.yml`
